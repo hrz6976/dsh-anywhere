@@ -1,0 +1,20 @@
+{
+  "name": "dsh-browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "100% browser-native DeepSeek Harness PWA built on upstream @deepseek-ai/dsh-experimental-webworker-runtime",
+  "scripts": {
+    "patch:upstream": "bash scripts/apply-upstream-patch.sh",
+    "build": "node --import ../deepseek-harness/node_modules/tsx/dist/loader.mjs scripts/build.ts",
+    "serve": "BASE_PREFIX=/dsh node scripts/serve.mjs",
+    "typecheck": "../deepseek-harness/node_modules/.bin/tsc -p tsconfig.json --noEmit",
+    "test": "node tests/e2e.mjs",
+    "deploy": "bash scripts/deploy-pages.sh"
+  },
+  "dependencies": {
+    "diff": "9.0.0",
+    "isomorphic-git": "1.44.13",
+    "just-bash": "3.6.0"
+  }
+}

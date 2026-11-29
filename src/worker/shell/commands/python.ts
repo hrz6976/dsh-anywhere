@@ -1,0 +1,267 @@
+/**
+ * `python3` / `python` / `pip` as just-bash custom commands, on Pyodide (CPython → WebAssembly).
+ *
+ * - Loaded from jsDelivr on first use (~5.5 MB) and kept for the Worker's lifetime; packages that a
+ *   script imports (numpy, pandas, …) are loaded automatically, and `pip install` uses micropip.
+ * - Python sees the harness filesystem directly: a small Emscripten filesystem driver backed by the
+ *   Worker's MemoryVfs is mounted at `/dsh`, so files Python writes persist like any other write.
+ * - Runs in the host Worker, outside the shell sandbox (demo scope, by decision).
+ * - Runs are serialized (one interpreter); output is returned when the run finishes.
+ */
+import { defineCommand } from 'just-bash/browser'
+import { requireActiveVfs } from '../../../../../deepseek-harness/packages/experimental/webworker-runtime/src/storage/active.ts'
+import type { MemoryVfs } from '../../../../../deepseek-harness/packages/experimental/webworker-runtime/src/index.ts'
+
+const PYODIDE_VERSION = '0.29.5'
+const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
+
+/* Minimal views of the Pyodide / Emscripten APIs used here. */
+interface EmNode { name: string; parent: EmNode; mount: { opts: { root: string } }; id: number; mode: number; node_ops: object; stream_ops: object }
+interface EmStream { node: EmNode; flags: number; position: number; vfsFile?: ReturnType<MemoryVfs['openFileSync']> }
+interface EmFS {
+  createNode(parent: EmNode | null, name: string, mode: number, dev?: number): EmNode
+  isDir(mode: number): boolean
+  mkdirTree(path: string): void
+  mount(type: object, opts: object, mountpoint: string): void
+  ErrnoError: new (errno: number) => Error
+}
+interface Pyodide {
+  FS: EmFS
+  runPython(code: string, options?: { globals?: unknown }): unknown
+  runPythonAsync(code: string): Promise<unknown>
+  loadPackagesFromImports(code: string, options?: { messageCallback?: (message: string) => void }): Promise<unknown>
+  loadPackage(names: string | string[]): Promise<unknown>
+  setStdout(options: { write: (bytes: Uint8Array) => number }): void
+  setStderr(options: { write: (bytes: Uint8Array) => number }): void
+  setStdin(options: { stdin: () => string | undefined }): void
+  globals: { set(name: string, value: unknown): void }
+  toPy(value: unknown): unknown
+}
+
+// Emscripten (WASI) errno values.
+const ERRNO: Record<string, number> = { ENOENT: 44, EEXIST: 20, ENOTDIR: 54, EISDIR: 31, ENOTEMPTY: 55, EINVAL: 28, EACCES: 2, EPERM: 63, EBADF: 8 }
+const S_IFDIR = 0o040000
+
+/** An Emscripten filesystem type whose nodes are paths in the Worker VFS. */
+function vfsFilesystem(FS: EmFS, vfs: () => MemoryVfs) {
+  const errno = (error: unknown): Error => new FS.ErrnoError(ERRNO[(error as { code?: string }).code ?? ''] ?? ERRNO.EINVAL!)
+  const guard = <T>(fn: () => T): T => { try { return fn() } catch (error) { if (error instanceof FS.ErrnoError) throw error; throw errno(error) } }
+  const realPath = (node: EmNode): string => {
+    const parts: string[] = []
+    while (node.parent !== node) { parts.push(node.name); node = node.parent }
+    const root = node.mount.opts.root
+    return parts.length === 0 ? root : `${root}/${parts.reverse().join('/')}`
+  }
+  const statOf = (path: string) => vfs().statSync(path) as unknown as { mode: number; size: number; mtimeMs?: number; ctimeMs?: number; atimeMs?: number; mtime?: Date }
+
+  const type: Record<string, unknown> = {}
+  const createNode = (parent: EmNode | null, name: string, mode: number): EmNode => {
+    const node = FS.createNode(parent, name, mode)
+    node.node_ops = nodeOps
+    node.stream_ops = streamOps
+    return node
+  }
+  const nodeOps = {
+    getattr: (node: EmNode) => guard(() => {
+      const st = statOf(realPath(node))
+      const mtime = new Date(Number(st.mtimeMs ?? st.mtime?.getTime() ?? 0))
+      const at = (ms: number | undefined): Date => (ms === undefined ? mtime : new Date(Number(ms)))
+      return { dev: 1, ino: node.id, mode: Number(st.mode), nlink: 1, uid: 0, gid: 0, rdev: 0, size: Number(st.size), atime: at(st.atimeMs), mtime, ctime: at(st.ctimeMs), blksize: 4096, blocks: Math.ceil(Number(st.size) / 4096) }
+    }),
+    setattr: (node: EmNode, attr: { mode?: number; size?: number }) => guard(() => {
+      const path = realPath(node)
+      if (attr.mode !== undefined) { vfs().chmodSync(path, attr.mode); node.mode = attr.mode }
+      if (attr.size !== undefined) vfs().truncateSync(path, attr.size)
+    }),
+    lookup: (parent: EmNode, name: string) => guard(() => {
+      const path = `${realPath(parent)}/${name}`
+      if (!vfs().existsSync(path)) throw new FS.ErrnoError(ERRNO.ENOENT!)
+      return createNode(parent, name, Number(statOf(path).mode))
+    }),
+    mknod: (parent: EmNode, name: string, mode: number) => guard(() => {
+      const node = createNode(parent, name, mode)
+      const path = realPath(node)
+      if (FS.isDir(mode)) vfs().mkdirSync(path, { mode: mode & 0o7777 })
+      else vfs().writeFileSync(path, new Uint8Array(), { mode: mode & 0o7777 })
+      return node
+    }),
+    rename: (oldNode: EmNode, newDir: EmNode, newName: string) => guard(() => {
+      vfs().renameSync(realPath(oldNode), `${realPath(newDir)}/${newName}`)
+      oldNode.name = newName
+    }),
+    unlink: (parent: EmNode, name: string) => guard(() => { vfs().unlinkSync(`${realPath(parent)}/${name}`) }),
+    rmdir: (parent: EmNode, name: string) => guard(() => {
+      const path = `${realPath(parent)}/${name}`
+      if ((vfs().readdirSync(path) as string[]).length > 0) throw new FS.ErrnoError(ERRNO.ENOTEMPTY!)
+      vfs().rmSync(path, { recursive: false })
+    }),
+    readdir: (node: EmNode) => guard(() => ['.', '..', ...vfs().readdirSync(realPath(node)) as string[]]),
+    symlink: () => { throw new FS.ErrnoError(ERRNO.EPERM!) },
+    readlink: () => { throw new FS.ErrnoError(ERRNO.EINVAL!) },
+  }
+  const O_ACCMODE = 3
+  const O_TRUNC = 512
+  const O_APPEND = 1024
+  const streamOps = {
+    open: (stream: EmStream) => guard(() => {
+      if (FS.isDir(stream.node.mode)) return
+      const access = stream.flags & O_ACCMODE
+      const flags = access === 0 ? 'r' : stream.flags & O_APPEND ? (access === 2 ? 'a+' : 'a') : access === 2 ? 'r+' : 'r+'
+      stream.vfsFile = vfs().openFileSync(realPath(stream.node), flags)
+      if (stream.flags & O_TRUNC && access !== 0) stream.vfsFile.truncate(0)
+    }),
+    close: () => {},
+    read: (stream: EmStream, buffer: Uint8Array, offset: number, length: number, position: number) => guard(() => {
+      const bytes = stream.vfsFile!.read(position, length)
+      buffer.set(bytes, offset)
+      return bytes.byteLength
+    }),
+    write: (stream: EmStream, buffer: Uint8Array, offset: number, length: number, position: number) => guard(() => {
+      const at = stream.flags & O_APPEND ? Number(statOf(realPath(stream.node)).size) : position
+      return stream.vfsFile!.write(at, buffer.slice(offset, offset + length))
+    }),
+    llseek: (stream: EmStream, offset: number, whence: number) => {
+      let position = offset
+      if (whence === 1) position += stream.position
+      else if (whence === 2 && !FS.isDir(stream.node.mode)) position += Number(statOf(realPath(stream.node)).size)
+      if (position < 0) throw new FS.ErrnoError(ERRNO.EINVAL!)
+      return position
+    },
+  }
+  type.mount = () => createNode(null, '/', S_IFDIR | 0o755)
+  type.createNode = createNode
+  type.node_ops = nodeOps
+  type.stream_ops = streamOps
+  return type
+}
+
+let pyodidePromise: Promise<Pyodide> | undefined
+
+/** Load Pyodide once. The runtime's Node-like `process` global must read as a browser while it loads. */
+function loadPython(): Promise<Pyodide> {
+  pyodidePromise ??= (async () => {
+    const p = globalThis.process as unknown as Record<string, unknown>
+    const saved = { browser: p.browser, type: p.type }
+    p.browser = true
+    p.type = 'renderer'
+    let py: Pyodide
+    try {
+      const module = await import(/* @vite-ignore */ `${INDEX_URL}pyodide.mjs`) as { loadPyodide(o: object): Promise<Pyodide> }
+      py = await module.loadPyodide({ indexURL: INDEX_URL, env: { HOME: '/dsh/home' } })
+    } finally {
+      p.browser = saved.browser
+      p.type = saved.type
+    }
+    const fsType = vfsFilesystem(py.FS, () => requireActiveVfs() as MemoryVfs)
+    py.FS.mkdirTree('/dsh')
+    py.FS.mount(fsType, { root: '/dsh' }, '/dsh')
+    return py
+  })()
+  pyodidePromise.catch(() => { pyodidePromise = undefined })
+  return pyodidePromise
+}
+
+let queue: Promise<unknown> = Promise.resolve()
+const serialize = <T>(task: () => Promise<T>): Promise<T> => {
+  const run = queue.then(task, task)
+  queue = run.catch(() => undefined)
+  return run
+}
+
+const RUNNER = `
+import os, sys, runpy, traceback
+def __dsh_run(mode, target, argv, cwd, env):
+    os.chdir(cwd)
+    os.environ.clear(); os.environ.update(env)
+    sys.argv = list(argv)
+    code = 0
+    try:
+        if mode == "code":
+            g = {"__name__": "__main__", "__builtins__": __builtins__}
+            exec(compile(target, "<string>", "exec"), g)
+        elif mode == "module":
+            runpy.run_module(target, run_name="__main__", alter_sys=True)
+        else:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
+            try:
+                runpy.run_path(target, run_name="__main__")
+            finally:
+                sys.path.pop(0)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else (print(e.code, file=sys.stderr) or 1))
+    except BaseException:
+        traceback.print_exc()
+        code = 1
+    finally:
+        sys.stdout.flush(); sys.stderr.flush()
+    return code
+`
+
+const decoder = new TextDecoder()
+
+async function runPython(args: string[], cwd: string, env: Record<string, string>, stdin: string) {
+  if (args[0] === '--version' || args[0] === '-V') return { stdout: 'Python 3.13 (Pyodide)\n', stderr: '', exitCode: 0 }
+  let mode: 'code' | 'module' | 'path' = 'code'
+  let target: string
+  let argv: string[]
+  const flagless = args.filter(a => a !== '-u' && a !== '-B' && a !== '-I')
+  if (flagless[0] === '-c') { mode = 'code'; target = flagless[1] ?? ''; argv = ['-c', ...flagless.slice(2)] }
+  else if (flagless[0] === '-m') {
+    if (flagless[1] === 'pip') return await pip(flagless.slice(2))
+    mode = 'module'; target = flagless[1] ?? ''; argv = [target, ...flagless.slice(2)]
+  } else if (flagless[0] !== undefined && flagless[0] !== '-') { mode = 'path'; target = flagless[0]; argv = flagless }
+  else { mode = 'code'; target = stdin; argv = [''] ; stdin = '' }
+
+  return await serialize(async () => {
+    const py = await loadPython()
+    let stdout = ''
+    let stderr = ''
+    py.setStdout({ write: (bytes) => { stdout += decoder.decode(bytes); return bytes.length } })
+    py.setStderr({ write: (bytes) => { stderr += decoder.decode(bytes); return bytes.length } })
+    let pending = stdin
+    py.setStdin({ stdin: () => { const s = pending; pending = ''; return s === '' ? undefined : s } })
+    // Auto-load packages the script imports (numpy, pandas, …).
+    let source = target
+    if (mode === 'path') {
+      try { source = decoder.decode(requireActiveVfs().readFileSync(target.startsWith('/') ? target : `${cwd}/${target}`) as Uint8Array) } catch { source = '' }
+    }
+    await py.loadPackagesFromImports(source, { messageCallback: (m: string) => { stderr += `${m}\n` } }).catch(() => undefined)
+    py.runPython(RUNNER)
+    py.globals.set('__dsh_args', py.toPy({ mode, target, argv, cwd, env }))
+    const code = py.runPython('__dsh_run(__dsh_args["mode"], __dsh_args["target"], __dsh_args["argv"], __dsh_args["cwd"], __dsh_args["env"])') as number
+    return { stdout, stderr, exitCode: typeof code === 'number' ? code : 1 }
+  })
+}
+
+async function pip(args: string[]) {
+  const [sub, ...rest] = args
+  if (sub !== 'install') return { stdout: '', stderr: 'pip: only `pip install <pkg>…` is supported (micropip)\n', exitCode: 2 }
+  const packages = rest.filter(a => !a.startsWith('-'))
+  return await serialize(async () => {
+    const py = await loadPython()
+    await py.loadPackage('micropip')
+    py.globals.set('__dsh_pkgs', py.toPy(packages))
+    try {
+      await py.runPythonAsync('import micropip\nawait micropip.install(list(__dsh_pkgs))')
+      return { stdout: `Successfully installed ${packages.join(' ')}\n`, stderr: '', exitCode: 0 }
+    } catch (error) {
+      return { stdout: '', stderr: `${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
+    }
+  })
+}
+
+const execute = async (args: string[], ctx: { cwd: string; env: Map<string, string>; stdin: unknown }) => {
+  const stdin = typeof ctx.stdin === 'string' ? ctx.stdin : ''
+  try {
+    return await runPython(args, ctx.cwd, Object.fromEntries(ctx.env), stdin)
+  } catch (error) {
+    return { stdout: '', stderr: `python: ${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
+  }
+}
+
+export const pythonCommands = [
+  defineCommand('python3', (args, ctx) => execute(args, ctx)),
+  defineCommand('python', (args, ctx) => execute(args, ctx)),
+  defineCommand('pip', async (args) => await pip(args)),
+  defineCommand('pip3', async (args) => await pip(args)),
+]

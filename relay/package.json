@@ -1,0 +1,10 @@
+{
+  "name": "dsh-cors-relay",
+  "private": true,
+  "type": "module",
+  "description": "CORS relay Cloudflare Worker for the DeepSeek Harness PWA",
+  "scripts": {
+    "dev": "npx wrangler@4.40.0 dev",
+    "deploy": "npx wrangler@4.40.0 deploy"
+  }
+}

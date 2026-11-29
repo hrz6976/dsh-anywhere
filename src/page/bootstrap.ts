@@ -1,0 +1,72 @@
+/**
+ * Pre-Cordis PWA bootstrap for dsh-browser, spliced ahead of upstream `apps/web`'s entry tag.
+ *
+ * Spawns the persistent host Worker, opens the private control channel, and connects upstream's
+ * WorkerTunnel. The UI for browser-only features lives in the packed client plugin
+ * `plugins/browser-workspace`, which reaches this page through `window.__DSH_BROWSER__`.
+ */
+import '../shared/polyfills.ts'
+import {
+  chooseWorkerHostSource,
+  connectWorkerHost,
+  IMAGE_FILE_NAME,
+} from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/client/index.ts'
+import {
+  deliverCallback, listenForBroadcastCallbacks, resolveHostConfig,
+} from './account-bridge.ts'
+import { createBrowserApi, createControlClient } from './control.ts'
+import { runSandboxedJs } from './sandbox-eval.ts'
+import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+
+// `?v=<build digest>` on this module's URL (see scripts/build.ts) pins the Worker and image
+// to the same build, so the Service Worker cannot serve a previous deploy's copies.
+const buildQuery = new URL(import.meta.url).search
+const image = `./vfs/${IMAGE_FILE_NAME}${buildQuery}`
+const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
+
+if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
+
+if ('serviceWorker' in navigator) {
+  const registerSw = (): void => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
+      console.warn('[dsh-browser] Service Worker registration skipped:', err)
+    })
+  }
+  if (document.readyState === 'complete') registerSw()
+  else window.addEventListener('load', registerSw, { once: true })
+}
+
+// The upstream preview chooser only appears when a fixture is requested explicitly.
+let overlays: readonly (string | URL)[] = []
+if (new URLSearchParams(location.search).has('preview-fixture')) {
+  overlays = (await chooseWorkerHostSource({ image })).overlays
+}
+
+const config = resolveHostConfig()
+const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
+const ctrl = createControlClient(worker, config)
+const api = createBrowserApi(ctrl)
+const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)
+
+/** Page API used by the browser-workspace client plugin, tests and the console. */
+;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
+  ...api,
+  config,
+  runSandboxedJs,
+  onEvent: ctrl.onEvent,
+  storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),
+  exportWorkspaceZip: async (dir?: string) => {
+    const { files } = await api.exportDirectory(dir)
+    return { blob: new Blob([buildWorkspaceZip(files) as Uint8Array<ArrayBuffer>], { type: 'application/zip' }), files: files.length }
+  },
+  importIntoWorkspace: async (files: readonly File[], dir?: string) => await api.importFiles(await filesToWorkspaceEntries(files), dir),
+  deliverCallback: (href: string) => deliverCallback(ctrl, href),
+}
+
+// Flush durable storage whenever the page backgrounds or unloads (mobile suspends aggressively).
+const flush = (): void => { void api.flush().catch(() => {}) }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
+window.addEventListener('pagehide', flush)
+
+await connectWorkerHost(worker, { image, overlays })
+listenForBroadcastCallbacks(ctrl)

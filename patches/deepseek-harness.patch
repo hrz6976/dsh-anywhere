@@ -1,0 +1,96 @@
+diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
+index c064fb294..56a026993 100644
+--- a/packages/core/tools/src/json-schema.ts
++++ b/packages/core/tools/src/json-schema.ts
+@@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
++      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
+   } catch {
+     return false
+   }
+diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
+index 788120c22..b0d760d60 100644
+--- a/packages/experimental/webworker-runtime/src/index.ts
++++ b/packages/experimental/webworker-runtime/src/index.ts
+@@ -51,5 +51,6 @@ export { packTar, parseTar, type TarEntry } from './storage/tar.ts'
+ export { requireActiveVfs, setActiveVfs } from './storage/active.ts'
+ export {
+   type VfsDeferredArchive, type VfsDeferredFile, type VfsDir, type VfsDirent, type VfsEncoding, type VfsError,
+-  type VfsFileHandle, type VfsReadOptions, type VfsStats, type VfsWriteOptions,
++  type VfsFileHandle, type VfsMutation, type VfsMutationListener, type VfsMutationSink,
++  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
+ } from './storage/types.ts'
+diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
+index eaf801ac1..bc9098825 100644
+--- a/packages/experimental/webworker-runtime/src/worker-host.ts
++++ b/packages/experimental/webworker-runtime/src/worker-host.ts
+@@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
+ import { TunnelServer, type TunnelPort } from './transport/tunnel.ts'
+ import { inflateImage, inflateImageStream } from './storage/image-gzip.ts'
+ import { loadVfsImage, loadVfsOverlay, MemoryVfs } from './storage/memory.ts'
++import type { VfsMutationSink } from './storage/types.ts'
+ import { setActiveVfs } from './storage/active.ts'
+ import { setTextViewer } from './shell/process/xdg-open.ts'
+ import { packPackageAssets } from './package-assets.ts'
+@@ -124,6 +125,10 @@ export interface WorkerHostOptions {
+   readonly unaryApiLane?: 'route' | 'direct'
+   /** Channel back to the page; defaults to the worker global scope. */
+   readonly channel?: TunnelPort
++  /** Optional durable write-behind sink attached to the VFS before boot. */
++  readonly sink?: VfsMutationSink
++  /** Optional pre-boot hydration hook; runs after base/overlay seeding and before app-boot. */
++  readonly hydrate?: (vfs: MemoryVfs, root: string) => Promise<void> | void
+ }
+ 
+ /** The assembled worker host. */
+@@ -192,13 +197,20 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+         readImage(options.image),
+         Promise.all((options.overlays ?? []).map(readImage)),
+       ])
+-      const mounted = loadVfsImage(bytes, root)
++      const mounted = loadVfsImage(
++        bytes,
++        root,
++        options.sink === undefined ? undefined : new MemoryVfs({ sink: options.sink }),
++      )
+       for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
+       // Belt and braces over the image's own empty-directory entries: a hand
+       // -built image without them still boots.
+       for (const directory of IMAGE_EMPTY_DIRECTORIES) {
+         mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
+       }
++      if (options.hydrate !== undefined) {
++        await options.hydrate(mounted, root)
++      }
+       setActiveVfs(mounted)
+       vfs = mounted
+ 
+diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
+index 9dc53b6ee..43ed1d0ad 100644
+--- a/packages/extensions/cordis-host-runner/src/guard.ts
++++ b/packages/extensions/cordis-host-runner/src/guard.ts
+@@ -49,7 +49,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
++      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
+   } catch {
+     return false
+   }
+diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
+index e3dfede70..8c1a648bc 100644
+--- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
++++ b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
+@@ -87,7 +87,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === `function ${name}() { [native code] }`
++      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === intrinsicReflectApply(intrinsicFunctionToString, name === 'Array' ? Array : Object, [])
+   } catch {
+     return false
+   }

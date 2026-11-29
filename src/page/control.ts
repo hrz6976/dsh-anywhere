@@ -1,0 +1,63 @@
+/** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
+import type {
+  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, StorageStatus, WorkspaceFile,
+} from '../shared/protocol.ts'
+
+export interface ControlClient {
+  call<T = unknown>(op: string, payload?: unknown): Promise<T>
+  onEvent(listener: (event: ControlEvent) => void): () => void
+}
+
+export function createControlClient(worker: Worker, config: BrowserHostConfig): ControlClient {
+  const channel = new MessageChannel()
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+  const listeners = new Set<(event: ControlEvent) => void>()
+  let nextId = 1
+
+  channel.port1.addEventListener('message', (event: MessageEvent<ControlResponse | ControlEvent>) => {
+    const data = event.data
+    if ('event' in data) {
+      for (const listener of listeners) listener(data)
+      return
+    }
+    const entry = pending.get(data.id)
+    if (entry === undefined) return
+    pending.delete(data.id)
+    if (data.ok) entry.resolve(data.result)
+    else entry.reject(new Error(data.error))
+  })
+  channel.port1.start()
+  const handshake: ControlHandshake = { t: 'dsh-browser-ctrl', port: channel.port2, config }
+  worker.postMessage(handshake, [channel.port2])
+
+  return {
+    call<T>(op: string, payload?: unknown): Promise<T> {
+      const id = nextId++
+      return new Promise<T>((resolve, reject) => {
+        pending.set(id, { resolve: resolve as (v: unknown) => void, reject })
+        channel.port1.postMessage({ id, op, payload })
+      })
+    },
+    onEvent(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+
+/** Typed facade over the control channel, also exposed as `window.__DSH_BROWSER__`. */
+export function createBrowserApi(ctrl: ControlClient) {
+  return {
+    flush: () => ctrl.call<{ flushed: boolean; backend: string }>('flush'),
+    storageStatus: () => ctrl.call<StorageStatus>('storageStatus'),
+    resetStorage: () => ctrl.call<{ reset: boolean; backend: string }>('resetStorage'),
+    writeFile: (path: string, bytes: Uint8Array, mode?: number) => ctrl.call<{ path: string; size: number }>('writeFile', { path, bytes, mode }),
+    readFile: (path: string) => ctrl.call<Uint8Array | null>('readFile', { path }),
+    /** Files under `dir` (default `~/workspaces/default`), paths relative to it. */
+    exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
+    /** Write files under `dir` (default `~/workspaces/default`). */
+    importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
+  }
+}
+
+export type BrowserApi = ReturnType<typeof createBrowserApi>

@@ -1,0 +1,293 @@
+/**
+ * Client face of `@dsh-browser/browser-workspace`: dsh-browser's browser-only features rendered
+ * through the upstream UI's own slots and primitives, so they look and behave like the rest of
+ * Settings instead of floating over the app.
+ *
+ * - General → Data: browser storage status, import files/ZIP into the workspace, export it as ZIP,
+ *   clear this browser's data.
+ * - Overlay: when a sign-in redirect lands on a loopback address nothing listens on (GitHub Pages,
+ *   Home Screen app), a native modal asks for that address and finishes the sign-in.
+ *
+ * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+
+interface StorageStatus { backend: 'opfs' | 'memory'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
+interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
+interface BrowserApi {
+  storageStatus(): Promise<StorageStatus>
+  resetStorage(): Promise<unknown>
+  exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
+  importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
+  deliverCallback(href: string): Promise<void>
+  onEvent(listener: (event: SignInEvent) => void): () => void
+}
+
+const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: BrowserApi }).__DSH_BROWSER__
+
+const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
+const T = zh
+  ? {
+      storage: '浏览器存储', storageOpfs: '工作区、会话与设置保存在此浏览器的私有存储（OPFS）中，刷新或离线后仍在。',
+      storageMemory: '此浏览器无法使用持久存储（例如隐私模式），刷新或关闭页面后数据会丢失。',
+      usage: (files: number, size: string) => `${String(files)} 个文件 · ${size}`, persisted: '已申请持久化', notPersisted: '浏览器可能在空间不足时清理',
+      import: '导入到工作区', importDesc: '把文件或 ZIP 压缩包放入默认工作区（~/workspaces/default）。也可在文件面板中右键任意文件夹上传。', importBtn: '选择文件…',
+      imported: (n: number) => `已导入 ${String(n)} 个文件`,
+      export: '导出工作区', exportDesc: '把默认工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '下载 ZIP',
+      reset: '清空浏览器数据', resetDesc: '删除此浏览器中保存的工作区文件、会话、设置与密钥，然后重新加载。', resetBtn: '清空…',
+      resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
+      finishTitle: '完成 DeepSeek 登录', finishBody: '在登录页确认后，浏览器会跳转到一个无法打开的 http://127.0.0.1:… 页面。复制它的完整地址，粘贴到下面。',
+      finish: '完成登录', close: '关闭', working: '处理中…',
+      menuUpload: '上传文件到此处…', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
+    }
+  : {
+      storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
+      storageMemory: 'Persistent storage is unavailable in this browser (e.g. private mode); data is lost on reload or when the page closes.',
+      usage: (files: number, size: string) => `${String(files)} files · ${size}`, persisted: 'persistence granted', notPersisted: 'may be evicted under storage pressure',
+      import: 'Import into workspace', importDesc: 'Copy files or a ZIP archive into the default workspace (~/workspaces/default). You can also right-click any folder in the Files panel.', importBtn: 'Choose files…',
+      imported: (n: number) => `Imported ${String(n)} file(s)`,
+      export: 'Export workspace', exportDesc: 'Download the default workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Download ZIP',
+      reset: 'Clear browser data', resetDesc: 'Delete the workspace files, sessions, settings and keys saved in this browser, then reload.', resetBtn: 'Clear…',
+      resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
+      finishTitle: 'Finish DeepSeek sign-in', finishBody: 'After you approve, the sign-in tab lands on an http://127.0.0.1:… page that fails to load. Copy its full address and paste it below.',
+      finish: 'Finish sign-in', close: 'Close', working: 'Working…',
+      menuUpload: 'Upload files here…', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
+    }
+
+// ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
+const row: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, padding: '16px 0', borderBottom: '0.5px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap' }
+const rowText: CSSProperties = { flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4, paddingRight: 16 }
+const title: CSSProperties = { fontSize: 14, lineHeight: '22px', color: 'var(--dsw-alias-label-primary)' }
+const desc: CSSProperties = { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' }
+const note = (error: boolean): CSSProperties => ({ fontSize: 12, lineHeight: '18px', color: error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' })
+
+function Row({ heading, description, children, message }: { heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null }) {
+  return (
+    <div style={row}>
+      <div style={rowText}>
+        <div style={title}>{heading}</div>
+        <div style={desc}>{description}</div>
+        {message ? <div role="status" style={note(message.error)}>{message.text}</div> : null}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+const formatBytes = (n: number): string => n < 1024 ? `${String(n)} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
+const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
+
+function useAction() {
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const run = (task: () => Promise<string | void>): void => {
+    setBusy(true)
+    setMessage(null)
+    task().then((text) => { if (text) setMessage({ text, error: false }) }, (error: unknown) => { setMessage({ text: errorText(error), error: true }) })
+      .finally(() => { setBusy(false) })
+  }
+  return { message, busy, run }
+}
+
+// ── General → Data rows ─────────────────────────────────────────────────────
+const STORAGE_CHANGED = 'dsh-browser:storage-changed'
+
+function StorageRow() {
+  const [status, setStatus] = useState<StorageStatus | null>(null)
+  useEffect(() => {
+    const refresh = (): void => { void api()?.storageStatus().then(setStatus, () => {}) }
+    refresh()
+    window.addEventListener(STORAGE_CHANGED, refresh)
+    return () => { window.removeEventListener(STORAGE_CHANGED, refresh) }
+  }, [])
+  const detail = status === null ? '…'
+    : [status.backend === 'opfs' ? T.storageOpfs : T.storageMemory,
+        status.usage ? T.usage(status.usage.files, formatBytes(status.usage.bytes)) : '',
+        status.backend === 'opfs' && status.persisted !== null ? (status.persisted ? T.persisted : T.notPersisted) : '',
+      ].filter(Boolean).join(' · ')
+  return <Row heading={`${T.storage}${status ? ` · ${status.backend.toUpperCase()}` : ''}`} description={detail} />
+}
+
+function ImportRow() {
+  const input = useRef<HTMLInputElement>(null)
+  const { message, busy, run } = useAction()
+  return (
+    <Row heading={T.import} description={T.importDesc} message={message}>
+      <input ref={input} type="file" multiple hidden onChange={(event) => {
+        const files = Array.from(event.currentTarget.files ?? [])
+        event.currentTarget.value = ''
+        if (files.length > 0) {
+          run(async () => {
+            const { imported } = await api()!.importIntoWorkspace(files)
+            window.dispatchEvent(new Event(STORAGE_CHANGED))
+            return T.imported(imported)
+          })
+        }
+      }} />
+      <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}>{busy ? T.working : T.importBtn}</Button>
+    </Row>
+  )
+}
+
+function downloadBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+  setTimeout(() => { URL.revokeObjectURL(url) }, 10_000)
+}
+
+/** Ask for files with a transient input (menus have no persistent DOM to host one). */
+function pickFiles(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.addEventListener('change', () => { resolve(Array.from(input.files ?? [])) }, { once: true })
+    input.addEventListener('cancel', () => { resolve([]) }, { once: true })
+    input.click()
+  })
+}
+
+function ExportRow() {
+  const { message, busy, run } = useAction()
+  return (
+    <Row heading={T.export} description={T.exportDesc} message={message}>
+      <Button variant="outline" disabled={busy} onClick={() => {
+        run(async () => {
+          const { blob } = await api()!.exportWorkspaceZip()
+          downloadBlob(blob, 'dsh-workspace.zip')
+        })
+      }}>{busy ? T.working : T.exportBtn}</Button>
+    </Row>
+  )
+}
+
+function ResetRow() {
+  const [open, setOpen] = useState(false)
+  const { message, busy, run } = useAction()
+  return (
+    <Row heading={T.reset} description={T.resetDesc} message={message}>
+      <Button variant="outline" onClick={() => { setOpen(true) }} style={{ color: 'var(--dsw-alias-state-error-primary)' }}>{T.resetBtn}</Button>
+      <Modal open={open} onClose={() => { setOpen(false) }} title={T.resetTitle} closeLabel={T.close} tone="warning" description={T.resetBody}
+        footer={<>
+          <Button variant="outline" onClick={() => { setOpen(false) }}>{T.cancel}</Button>
+          <Button variant="primary" disabled={busy} onClick={() => { run(async () => { await api()!.resetStorage(); location.reload() }) }}>{T.confirmReset}</Button>
+        </>} />
+    </Row>
+  )
+}
+
+function DataRows() {
+  return <><StorageRow /><ImportRow /><ExportRow /><ResetRow /></>
+}
+
+// ── Overlay: paste the loopback callback address ────────────────────────────
+const pending = (() => {
+  let current: SignInEvent | null = null
+  const listeners = new Set<() => void>()
+  return {
+    get: () => current,
+    set: (value: SignInEvent | null) => { current = value; for (const l of listeners) l() },
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+})()
+
+function FinishSignInModal() {
+  const event = useSyncExternalStore(pending.subscribe, pending.get)
+  const [value, setValue] = useState('')
+  const { message, busy, run } = useAction()
+  const close = (): void => { setValue(''); pending.set(null) }
+  return (
+    <Modal open={event !== null} onClose={close} title={T.finishTitle} closeLabel={T.close} description={T.finishBody}
+      footer={<>
+        <Button variant="outline" onClick={close}>{T.cancel}</Button>
+        <Button variant="primary" disabled={busy || value.trim() === ''} onClick={() => { run(async () => { await api()!.deliverCallback(value); close() }) }}>{busy ? T.working : T.finish}</Button>
+      </>}>
+      <Input type="url" autoFocus value={value} placeholder={`${event?.callbackOrigin ?? 'http://127.0.0.1'}/oauth/callback?code=…`}
+        onChange={(e) => { setValue(e.currentTarget.value) }} style={{ width: '100%' }} />
+      {message ? <div role="status" style={{ ...note(message.error), marginTop: 8 }}>{message.text}</div> : null}
+    </Modal>
+  )
+}
+
+// ── Files panel: right-click a folder → upload here / download as ZIP ───────
+type Unregister = () => void
+interface DirectoryTarget { sessionId: string; path: string }
+interface ContextMenus {
+  register(input: {
+    id: string; target: 'directory'; order: number
+    resolve: (target: DirectoryTarget) => { id: string; label: string; separatorBefore?: boolean; failureLabel?: string; run: () => void | Promise<void> }[]
+  }): Unregister
+}
+interface Sessions {
+  binding(id: string): { session: { projections: { faceOf(key: string): { getSnapshot(): unknown } } } } | undefined
+  list: { getSnapshot(): { byId: Record<string, { cwd?: string } | undefined> } }
+}
+
+/** The session's working directory (mirrors upstream `sessionDirectory`). */
+function sessionDirectory(sessions: Sessions, sessionId: string): string | undefined {
+  const live = sessions.binding(sessionId)?.session.projections.faceOf('workingDirectory').getSnapshot()
+  return typeof live === 'string' ? live : sessions.list.getSnapshot().byId[sessionId]?.cwd
+}
+
+function absoluteDirectory(sessions: Sessions, target: DirectoryTarget): string {
+  if (target.path.startsWith('/')) return target.path
+  const cwd = sessionDirectory(sessions, target.sessionId) ?? ''
+  const relative = target.path.replace(/^(?:\.?\/)+/, '')
+  return relative === '' || relative === '.' ? cwd : `${cwd.replace(/\/+$/, '')}/${relative}`
+}
+
+const inBrowserStorage = (dir: string): boolean => /^\/dsh\/(?:home|workspace)(?:\/|$)/.test(dir)
+
+export const inject = ['slots', 'contextMenus', 'sessions']
+
+export function apply(ctx: Context): void {
+  const slots = (ctx as unknown as { slots: {
+    inject(name: string, register: () => () => void): void
+    register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
+  } }).slots
+
+  slots.inject('settings.general.group.data.item', () => slots.register({
+    name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,
+  }, DataRows))
+  slots.inject('shell.overlay', () => slots.register({
+    name: 'shell.overlay', id: 'dsh-browser-finish-sign-in',
+  }, FinishSignInModal))
+
+  const { contextMenus, sessions } = ctx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
+  const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
+  effect(() => contextMenus.register({
+    id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
+    resolve: (target) => {
+      const dir = absoluteDirectory(sessions, target)
+      if (!inBrowserStorage(dir)) return []
+      const name = dir.split('/').filter(Boolean).at(-1) ?? 'folder'
+      return [
+        {
+          id: 'upload', label: T.menuUpload, separatorBefore: true, failureLabel: T.menuOutside,
+          run: async () => {
+            const files = await pickFiles()
+            if (files.length > 0) await api()!.importIntoWorkspace(files, dir)
+            window.dispatchEvent(new Event(STORAGE_CHANGED))
+          },
+        },
+        {
+          id: 'download', label: T.menuDownload,
+          run: async () => { downloadBlob((await api()!.exportWorkspaceZip(dir)).blob, `${name}.zip`) },
+        },
+      ]
+    },
+  }), 'dsh-browser: directory upload/download')
+
+  const browser = api()
+  if (browser === undefined) return
+  const stop = browser.onEvent((event) => {
+    // Only a rewritten (non-loopback page) callback needs the paste step.
+    if (event.event === 'account-sign-in-started' && event.rewritten) pending.set(event)
+  })
+  effect(() => stop, 'dsh-browser: sign-in events')
+}

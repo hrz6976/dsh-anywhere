@@ -1,0 +1,71 @@
+/**
+ * Wire contract between the page (`src/page/*`) and the host Worker (`src/worker/*`) for the
+ * dsh-browser control channel. The upstream WorkerTunnel stays untouched; this channel rides a
+ * separate MessagePort handed over in the very first `dsh-browser-ctrl` frame.
+ */
+
+/** First frame the page posts to the Worker, before upstream's `init` frame. */
+export interface ControlHandshake {
+  readonly t: 'dsh-browser-ctrl'
+  readonly port: MessagePort
+  readonly config: BrowserHostConfig
+}
+
+/** Page-decided settings the Worker needs before boot. */
+export interface BrowserHostConfig {
+  /**
+   * Loopback origin handed to DeepSeek as the OAuth `redirect_uri` origin when the page itself is
+   * not served from loopback HTTP (for example GitHub Pages or an iPhone Home Screen app).
+   * `null` keeps the page origin.
+   */
+  readonly loopbackCallbackOrigin: string | null
+}
+
+export interface ControlRequest {
+  readonly id: number
+  readonly op: string
+  readonly payload?: unknown
+}
+
+export type ControlResponse =
+  | { readonly id: number; readonly ok: true; readonly result: unknown }
+  | { readonly id: number; readonly ok: false; readonly error: string }
+
+/** Unsolicited Worker → page notifications on the control port. */
+export type ControlEvent =
+  | { readonly event: 'account-sign-in-started'; readonly callbackOrigin: string; readonly rewritten: boolean }
+
+export interface StorageStatus {
+  readonly backend: 'opfs' | 'memory'
+  readonly usage: { files: number; directories: number; bytes: number } | null
+}
+
+export interface WorkspaceFile {
+  readonly path: string
+  readonly bytes: Uint8Array
+}
+
+/** Origins whose account endpoints lack CORS and must go through the relay. */
+export const RELAYED_ACCOUNT_ORIGINS: Readonly<Record<string, string>> = {
+  'https://platform.deepseek.com': 'platform',
+  'https://harness.deepseek.com': 'harness',
+}
+
+declare const __DSH_RELAY__: string | undefined
+
+/**
+ * The CORS relay (relay/, deployed on Cloudflare) for the DeepSeek account API and git smart-HTTP.
+ * Fixed at build time: `DSH_RELAY=<url> npm run build` (empty disables both).
+ */
+export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : 'https://dsh-cors-relay.1919114.xyz'
+
+/** Default loopback port for the pasted-callback sign-in flow (unused by anything real). */
+export const DEFAULT_LOOPBACK_CALLBACK_ORIGIN = 'http://127.0.0.1:41917'
+
+/** BroadcastChannel name the local dev server's `/oauth/callback` page posts the callback URL on. */
+export const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
+
+/** Whether an origin is loopback HTTP that DeepSeek accepts as an OAuth redirect origin. */
+export function isLoopbackHttpOrigin(origin: string): boolean {
+  return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):[0-9]+$/i.test(origin)
+}

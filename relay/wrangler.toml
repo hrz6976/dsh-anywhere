@@ -1,0 +1,8 @@
+name = "dsh-cors-relay"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+routes = [
+  { pattern = "dsh-cors-relay.1919114.xyz", custom_domain = true }
+]
