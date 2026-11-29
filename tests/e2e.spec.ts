@@ -254,6 +254,34 @@ test.describe('chrome-only', () => {
     expect(results[2]!.text).toContain('Line 1')
   })
 
+  test('deliverablesHostAndReadImage', async ({ page }) => {
+    // 1x1 red PNG (68 bytes)
+    const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'img', name: 'read_image', input: { file_path: 'pixel.png' } },
+      { type: 'tool_use', id: 'pres', name: 'present', input: { files: [{ path: 'pixel.png' }] } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await page.evaluate((b64) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+      { path: 'pixel.png', bytes: Uint8Array.from(atob(b64), c => c.charCodeAt(0)) },
+    ]), pngB64)
+    // Verify `/api/present.host` routes through the Worker tunnel instead of 404ing on the static host.
+    const hostInfo = await page.evaluate(async () => {
+      const res = await fetch('api/present.host')
+      return { ok: res.ok, status: res.status, body: await res.json() }
+    })
+    expect(hostInfo.ok).toBe(true)
+    expect(hostInfo.body).toMatchObject({ name: expect.any(String), available: expect.any(Boolean) })
+    await send(page, 'check image and present')
+    await expect.poll(() => results.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2)
+    const imgResult = results.find(r => r.id === 'img')!
+    expect(imgResult.error, imgResult.text).toBe(false)
+    expect(imgResult.text).toContain('image/png image, 1x1 px')
+    // Ensure the deliverables card renders without the host-error banner.
+    await page.getByText('done').first().waitFor({ timeout: 15_000 })
+    await expect(page.getByText('无法读取主机桌面信息')).toHaveCount(0)
+  })
+
   test('permissions', async ({ page }) => {
     test.setTimeout(120_000)
     const cases: Array<[string, boolean, boolean]> = [['仅可查看', false, false], ['工作区内修改', true, false], ['完全权限', true, true]]
@@ -312,6 +340,20 @@ test.describe('chrome-only', () => {
     expect(await readText(page, '/dsh/home/workspaces/default/term.txt')).toBe('term-ok\n')
   })
 
+  test('stopCommand', async ({ page }) => {
+    await mockModel(page, [[
+      { type: 'tool_use', id: 'slow', name: 'bash', input: { description: 'slow', command: 'sleep 30' } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await send(page, 'run slow command')
+    const stop = page.getByRole('button', { name: /停止|Stop/i }).first()
+    await stop.waitFor({ timeout: 15_000 })
+    const t0 = Date.now()
+    await stop.click()
+    await page.getByText('已停止').first().waitFor({ timeout: 5_000 })
+    expect(Date.now() - t0).toBeLessThan(5_000)
+  })
+
   test('shellFeatures', async ({ page }) => {
     const cmd = "for i in 1 2 3; do echo $i; done | awk '{s+=$1} END {print s}' && echo x >/dev/null && cat /dev/null | wc -c && uname -a"
     const results = await mockModel(page, [[
@@ -361,6 +403,8 @@ test.describe('chrome-only', () => {
       'echo \'{"b":1,"a":2}\' | python3 -m json.tool',
       'python3 -c "import sys; sys.stdin.close(); sys.stdout.close(); sys.stderr.close()"',
       'python3 -c "print(\'after-close-ok\')"',
+      'python3 -c "import urllib.request; html = urllib.request.urlopen(\'https://example.com\').read().decode(); print(\'urllib-ok\' if \'Example Domain\' in html else \'urllib-fail\')"',
+      'python3 -c "import requests; r = requests.get(\'https://example.com\'); print(\'requests-ok\' if r.status_code == 200 and \'Example Domain\' in r.text else f\'requests-fail:{r.status_code}\')"',
       'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
     ].join('\n')
     const results = await mockModel(page, [
@@ -382,6 +426,8 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('脚本中文')
     expect(results[0]!.text).toContain('"a": 2')
     expect(results[0]!.text).toContain('after-close-ok')
+    expect(results[0]!.text).toContain('urllib-ok')
+    expect(results[0]!.text).toContain('requests-ok')
     expect(results[0]!.text).toContain('tab-ok')
     const byId = new Map(results.map(r => [r.id, r]))
     expect(byId.get('par-1')!.error).toBe(false)

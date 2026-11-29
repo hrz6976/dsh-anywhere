@@ -17,6 +17,7 @@
  */
 import { Buffer } from 'buffer'
 import * as workerPty from './pty.ts'
+import { sharpModule } from './sharp.ts'
 import * as shellChildProcess from './shell/child-process.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
@@ -106,6 +107,8 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   extendModule(table, 'os', workerOs as unknown as ModuleFace, { userInfo })
   // The terminal panel's pty: a line-disciplined session over just-bash (see pty.ts).
   table['node-pty'] = () => workerPty
+  // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).
+  table.sharp = () => sharpModule
   // Shell work (the bash tool, search tools, terminals) runs on just-bash (see shell/child-process.ts).
   table.child_process = () => shellChildProcess
   table['node:child_process'] = () => shellChildProcess
