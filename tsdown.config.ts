@@ -54,8 +54,15 @@ const workerPlugins = [
   },
 ]
 
+const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
+  config: { pyodideVersion: string; pdfjsVersion: string }
+}
 const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
-const define = { __DSH_RELAY__: JSON.stringify(RELAY) }
+const define = {
+  __DSH_RELAY__: JSON.stringify(RELAY),
+  __PYODIDE_VERSION__: JSON.stringify(pkg.config.pyodideVersion),
+  __PDFJS_VERSION__: JSON.stringify(pkg.config.pdfjsVersion),
+}
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
 const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
 

@@ -4,6 +4,25 @@
   "private": true,
   "type": "module",
   "description": "100% browser-native DeepSeek Harness PWA built on upstream @deepseek-ai/dsh-experimental-webworker-runtime",
+  "config": {
+    "upstreamRef": "dsh-v0.2.3-alpha.3",
+    "unpackableBundles": [
+      "@deepseek-ai/dsh-tencent-meeting"
+    ],
+    "pyodideVersion": "0.29.5",
+    "pdfjsVersion": "6.5.438",
+    "allowedOrigins": [
+      "https://dsh.1919114.xyz"
+    ],
+    "gitHosts": [
+      "github.com",
+      "gitlab.com",
+      "codeberg.org",
+      "bitbucket.org",
+      "gitee.com",
+      "git.sr.ht"
+    ]
+  },
   "scripts": {
     "patch:upstream": "bash scripts/apply-upstream-patch.sh",
     "build:bundles": "tsdown",

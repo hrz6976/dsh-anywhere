@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_FILE="$PROJECT_ROOT/patches/deepseek-harness.patch"
 DSH_REPO="${DSH_REPO_ROOT:-$PROJECT_ROOT/vendor/deepseek-harness}"
-PINNED_REF="dsh-v0.2.3-alpha.3"
+PINNED_REF="$(node -p "require('$PROJECT_ROOT/package.json').config.upstreamRef")"
 
 if [ ! -d "$DSH_REPO/.git" ] && [ ! -f "$DSH_REPO/.git" ]; then
   echo "Upstream repo not found at $DSH_REPO (expected $PINNED_REF)." >&2

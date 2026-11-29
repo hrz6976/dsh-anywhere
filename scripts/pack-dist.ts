@@ -32,7 +32,10 @@ const { configTrees, describePack, indexWorkspacePackages, installationManifest 
 const { bundlePatchPaths, composeEntries, loadOverlayPatches, resolveBundleDir } = await import(join(DSH_REPO, 'packages/boot/app-boot/lib/index.js'))
 const { PROFILE_TEMPLATES, OPTIONAL_BUNDLES, CONNECTOR_BUNDLES } = await import(join(DSH_REPO, 'packages/util/official-bundles/lib/index.js'))
 
-const UNPACKABLE_BUNDLES = new Set(['@deepseek-ai/dsh-tencent-meeting'])
+const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
+  config: { unpackableBundles: string[] }
+}
+const UNPACKABLE_BUNDLES = new Set(pkg.config.unpackableBundles)
 const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]
   .filter((bundle: string) => !UNPACKABLE_BUNDLES.has(bundle))
 

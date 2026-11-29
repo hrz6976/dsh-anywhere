@@ -16,14 +16,16 @@
  * stores them.
  */
 
+import pkg from '../../package.json' with { type: 'json' }
+
 const DEEPSEEK_TARGETS = {
   platform: 'https://platform.deepseek.com',
   harness: 'https://harness.deepseek.com',
 }
 
-const GIT_HOSTS = ['github.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org', 'gitee.com', 'git.sr.ht']
+const GIT_HOSTS = pkg.config.gitHosts
 
-const ALLOWED_ORIGINS = ['https://dsh.1919114.xyz']
+const ALLOWED_ORIGINS = pkg.config.allowedOrigins
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 
 const ALLOWED_METHODS = 'GET, POST, OPTIONS'
@@ -69,7 +71,7 @@ const BASE_EXPOSE_HEADERS = ['content-type', 'content-length', 'etag', 'x-ds-tra
 
 const USAGE = `dsh-browser relay
 
-Same-origin relay for DeepSeek Harness Browser PWA (https://dsh.1919114.xyz/).
+Same-origin relay for DeepSeek Harness Browser PWA${ALLOWED_ORIGINS[0] ? ` (${ALLOWED_ORIGINS[0]}/)` : ''}.
 
   /_relay/platform/<path>  -> https://platform.deepseek.com/<path>
   /_relay/harness/<path>   -> https://harness.deepseek.com/<path>

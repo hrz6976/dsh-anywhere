@@ -12,8 +12,8 @@ import { defineCommand } from 'just-bash/browser'
 import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
 import type { MemoryVfs } from '#dsh-runtime/index.ts'
 
-const PYODIDE_VERSION = '0.29.5'
-const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
+declare const __PYODIDE_VERSION__: string
+const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${__PYODIDE_VERSION__}/full/`
 
 /* Minimal views of the Pyodide / Emscripten APIs used here. */
 interface EmNode { name: string; parent: EmNode; mount: { opts: { root: string } }; id: number; mode: number; node_ops: object; stream_ops: object }

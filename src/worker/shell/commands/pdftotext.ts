@@ -9,8 +9,8 @@
  */
 import { defineCommand } from 'just-bash/browser'
 
-const PDFJS_VERSION = '6.5.438'
-const PDFJS = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`
+declare const __PDFJS_VERSION__: string
+const PDFJS = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${__PDFJS_VERSION__}/`
 
 interface TextItem { str?: string; hasEOL?: boolean }
 interface PdfjsModule {
@@ -60,7 +60,7 @@ export const pdftotextCommand = defineCommand('pdftotext', async (args, ctx) => 
     else if (arg === '-layout' || arg === '-raw' || arg === '-q' || arg === '-nodiag') continue
     else if (arg === '-enc' || arg === '-eol' || arg === '-opw' || arg === '-upw') i += 1
     else if (arg === '-h' || arg === '-help' || arg === '--help') return { stdout: USAGE, stderr: '', exitCode: 0 }
-    else if (arg === '-v') return { stdout: `pdftotext (pdf.js ${PDFJS_VERSION})\n`, stderr: '', exitCode: 0 }
+    else if (arg === '-v') return { stdout: `pdftotext (pdf.js ${__PDFJS_VERSION__})\n`, stderr: '', exitCode: 0 }
     else files.push(arg)
   }
   const input = files[0]
