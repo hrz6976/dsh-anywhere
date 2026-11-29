@@ -11,7 +11,7 @@
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs' | 'memory'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -40,7 +40,7 @@ const T = zh
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '在登录页确认后，浏览器会跳转到一个无法打开的 http://127.0.0.1:… 页面。复制它的完整地址，粘贴到下面。',
       finish: '完成登录', close: '关闭', working: '处理中…',
-      menuUpload: '上传文件到此处…', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
+      menuUpload: '上传文件…', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
@@ -53,7 +53,7 @@ const T = zh
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'After you approve, the sign-in tab lands on an http://127.0.0.1:… page that fails to load. Copy its full address and paste it below.',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
-      menuUpload: 'Upload files here…', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
+      menuUpload: 'Upload files…', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -220,7 +220,7 @@ interface DirectoryTarget { sessionId: string; path: string }
 interface ContextMenus {
   register(input: {
     id: string; target: 'directory'; order: number
-    resolve: (target: DirectoryTarget) => { id: string; label: string; separatorBefore?: boolean; failureLabel?: string; run: () => void | Promise<void> }[]
+    resolve: (target: DirectoryTarget) => { id: string; label: string; icon?: { key: string }; separatorBefore?: boolean; failureLabel?: string; run: () => void | Promise<void> }[]
   }): Unregister
 }
 interface Sessions {
@@ -247,7 +247,7 @@ export const inject = ['slots', 'contextMenus', 'sessions']
 
 export function apply(ctx: Context): void {
   const slots = (ctx as unknown as { slots: {
-    inject(name: string, register: () => () => void): void
+    inject(name: string, register: () => (() => void) | Generator<() => void>): void
     register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
   } }).slots
 
@@ -257,6 +257,10 @@ export function apply(ctx: Context): void {
   slots.inject('shell.overlay', () => slots.register({
     name: 'shell.overlay', id: 'dsh-browser-finish-sign-in',
   }, FinishSignInModal))
+  slots.inject('contextMenu.icon', function* () {
+    yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
+    yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.download' }, IconDownloadOutlineRegular)
+  })
 
   const { contextMenus, sessions } = ctx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
@@ -268,7 +272,7 @@ export function apply(ctx: Context): void {
       const name = dir.split('/').filter(Boolean).at(-1) ?? 'folder'
       return [
         {
-          id: 'upload', label: T.menuUpload, separatorBefore: true, failureLabel: T.menuOutside,
+          id: 'upload', label: T.menuUpload, icon: { key: 'dsh-browser.upload' }, separatorBefore: true, failureLabel: T.menuOutside,
           run: async () => {
             const files = await pickFiles()
             if (files.length > 0) await api()!.importIntoWorkspace(files, dir)
@@ -276,7 +280,7 @@ export function apply(ctx: Context): void {
           },
         },
         {
-          id: 'download', label: T.menuDownload,
+          id: 'download', label: T.menuDownload, icon: { key: 'dsh-browser.download' },
           run: async () => { downloadBlob((await api()!.exportWorkspaceZip(dir)).blob, `${name}.zip`) },
         },
       ]
