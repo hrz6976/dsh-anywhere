@@ -2,14 +2,18 @@ import { WHALE_ARTWORK } from '../../vendor/deepseek-harness/packages/client/ui-
 import { attachPixelWhale } from '../../vendor/deepseek-harness/packages/client/ui-brand-official/src/client/home-whale/renderer.ts'
 import type { ControlClient } from './control.ts'
 
-const labels = {
-  storage: 'Opening local storage',
-  download: 'Fetching the runtime',
-  unpack: 'Unpacking the runtime',
-  restore: 'Restoring your workspace',
-  host: 'Starting plugins',
-  client: 'Preparing the interface',
-}
+// Before the UI's locale service exists the only signal is the browser language, as in the browser-workspace plugin.
+const T = /^zh\b/i.test(navigator.language)
+  ? {
+      runtime: '正在启动', storage: '正在加载存储', download: '正在下载运行时', unpack: '正在解压运行时',
+      restore: '正在恢复工作区', host: '正在启动插件', client: '正在准备界面',
+      failed: '启动失败', workerError: '无法加载运行时 Worker。',
+    }
+  : {
+      runtime: 'Starting up', storage: 'Opening local storage', download: 'Fetching the runtime', unpack: 'Unpacking the runtime',
+      restore: 'Restoring your workspace', host: 'Starting plugins', client: 'Preparing the interface',
+      failed: 'Startup failed', workerError: 'Could not load the runtime worker.',
+    }
 
 export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => void) {
   const panel = document.querySelector<HTMLElement>('#boot-progress')!
@@ -24,14 +28,15 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   const loop = setInterval(whale.play, 500)
   const stopWhale = (): void => { clearInterval(loop); whale.dispose() }
   let phase = 'runtime'
+  status.textContent = T.runtime
   performance.mark('dsh:runtime')
 
-  function update(next: keyof typeof labels, bytes?: number): void {
+  function update(next: 'storage' | 'download' | 'unpack' | 'restore' | 'host' | 'client', bytes?: number): void {
     if (phase === 'error' || (phase === 'client' && next !== 'client')) return
     if (next !== phase) {
       phase = next
       performance.mark('dsh:' + next)
-      status.textContent = labels[next]
+      status.textContent = T[next]
       bar.removeAttribute('value')
       detail.textContent = ''
     }
@@ -42,12 +47,12 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   }
   function fail(message: string): void {
     phase = 'error'
-    status.textContent = 'Startup failed'
+    status.textContent = T.failed
     detail.textContent = message
     bar.hidden = true
     stopWhale()
   }
-  const onError = (event: ErrorEvent): void => fail(event.message || 'Could not load the runtime worker.')
+  const onError = (event: ErrorEvent): void => fail(event.message || T.workerError)
   worker.addEventListener('error', onError)
   const unsubscribe = ctrl.onEvent(event => {
     if (event.event === 'boot') update(event.phase, event.bytes)
