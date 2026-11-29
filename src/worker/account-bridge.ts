@@ -13,16 +13,16 @@
  *    page then hands back the browser's final `…/oauth/callback?code=…` URL (pasted by the user,
  *    or broadcast by the local dev server) and {@link deliverOAuthCallback} replays it.
  */
-import { runAtAsyncContextRoot } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/async_hooks.ts'
+import { runAtAsyncContextRoot } from '#dsh-runtime/node/builtin_modules/implemented/async_hooks.ts'
 import {
   createSyntheticExchange, type RequestListener, type ResponseSink,
-} from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/transport/synthetic-http.ts'
+} from '#dsh-runtime/transport/synthetic-http.ts'
 import {
   type BrowserHostConfig,
   type ControlEvent,
   isLoopbackHttpOrigin,
-  RELAY,
   RELAYED_ACCOUNT_ORIGINS,
+  resolveRelayBase,
 } from '../shared/protocol.ts'
 
 const START_SIGN_IN_PATH = /\/api\/account\/startSignIn$/
@@ -38,15 +38,15 @@ export function configureAccountBridge(next: BrowserHostConfig, emit: (event: Co
 /** Route non-CORS DeepSeek account origins through the configured relay. */
 export function installAccountRelayFetch(): void {
   const nativeFetch = globalThis.fetch.bind(globalThis)
+  const relay = resolveRelayBase(self.location.origin)
   globalThis.fetch = function relayFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const relay = RELAY
     if (relay === '') return nativeFetch(input, init)
     const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     let url: URL
     try { url = new URL(href) } catch { return nativeFetch(input, init) }
     const key = RELAYED_ACCOUNT_ORIGINS[url.origin]
     if (key === undefined) return nativeFetch(input, init)
-    const target = `${relay.replace(/\/+$/, '')}/${key}${url.pathname}${url.search}`
+    const target = `${relay}/${key}${url.pathname}${url.search}`
     if (input instanceof Request) return nativeFetch(new Request(target, input), init)
     return nativeFetch(target, init)
   }

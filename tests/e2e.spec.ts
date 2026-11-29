@@ -1,0 +1,398 @@
+/**
+ * End-to-end Playwright Test suite for `dist/` (Chrome + WebKit iPhone 13).
+ *
+ * Uses a persistent browser profile per test so OPFS `FileSystemSyncAccessHandle` is enabled in
+ * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test as base, expect, type BrowserContext, type Page } from '@playwright/test'
+
+const ROOT = dirname(fileURLToPath(import.meta.url))
+const PORT = Number(process.env.E2E_PORT ?? 4319)
+const LAN_IP = Object.values(networkInterfaces()).flat().find(i => i?.family === 'IPv4' && !i.internal)?.address
+const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(PORT)}/`
+
+interface BrowserApiWindow {
+  __DSH_BROWSER__: {
+    storageStatus(): Promise<{ backend: 'opfs' | 'memory' }>
+    resetStorage(): Promise<unknown>
+    readFile(path: string): Promise<Uint8Array | null>
+    importFiles(files: Array<{ path: string; bytes: Uint8Array }>): Promise<{ imported: number; skipped: number }>
+  }
+}
+
+interface ToolResult { id: string; error: boolean; text: string }
+
+/** Override Playwright's incognito context with an isolated persistent profile so OPFS works. */
+const test = base.extend<{ context: BrowserContext; page: Page }>({
+  context: async ({ browserName, channel, locale, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, launchOptions }, use) => {
+    const profile = mkdtempSync(join(tmpdir(), `dsh-e2e-${browserName}-`))
+    const browserType = (await import('@playwright/test'))[browserName]
+    const context = await browserType.launchPersistentContext(profile, {
+      ...launchOptions,
+      ...(locale ? { locale } : {}),
+      ...(browserName === 'chromium' && channel ? { channel } : {}),
+      ...(viewport ? { viewport } : {}),
+      ...(userAgent ? { userAgent } : {}),
+      ...(deviceScaleFactor ? { deviceScaleFactor } : {}),
+      ...(isMobile !== undefined ? { isMobile } : {}),
+      ...(hasTouch !== undefined ? { hasTouch } : {}),
+    })
+    try {
+      await use(context)
+    } finally {
+      await context.close()
+      rmSync(profile, { recursive: true, force: true })
+    }
+  },
+  page: async ({ context, browserName, baseURL }, use) => {
+    const page = context.pages()[0] ?? await context.newPage()
+    // Playwright's WebKit can retain OPFS across temporary profiles: reset once the boot settles,
+    // then leave the page so the reset-pass Worker exits before the test starts.
+    if (browserName === 'webkit') {
+      await page.goto(baseURL ?? '/')
+      await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+      await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.resetStorage())
+      await page.goto('about:blank')
+    }
+    const errors: string[] = []
+    page.on('pageerror', e => errors.push(e.message))
+    await use(page)
+    expect(errors, `unexpected page errors: ${errors.join(' | ')}`).toEqual([])
+  },
+})
+
+// ── scripted Anthropic Messages SSE mock ─────────────────────────────────────
+type MockBlock =
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+
+function sse(blocks: MockBlock[], n: number): string {
+  const ev = (type: string, data: Record<string, unknown>) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`
+  let body = ev('message_start', { message: { id: `m${String(n)}`, type: 'message', role: 'assistant', model: 'deepseek-v4-flash', content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 0 } } })
+  blocks.forEach((b, index) => {
+    const start = b.type === 'text' ? { type: 'text', text: '' } : { type: 'tool_use', id: b.id, name: b.name, input: {} }
+    body += ev('content_block_start', { index, content_block: start })
+    body += ev('content_block_delta', { index, delta: b.type === 'text' ? { type: 'text_delta', text: b.text } : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } })
+    body += ev('content_block_stop', { index })
+  })
+  body += ev('message_delta', { delta: { stop_reason: blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 4 } })
+  return body + ev('message_stop', {})
+}
+
+async function mockModel(page: Page, script: MockBlock[][]): Promise<ToolResult[]> {
+  const toolResults: ToolResult[] = []
+  let n = 0
+  await page.route('https://api.deepseek.com/**', async (route) => {
+    const url = route.request().url()
+    if (url.endsWith('/models')) return route.fulfill({ json: { object: 'list', data: [{ id: 'deepseek-v4-flash', object: 'model', owned_by: 'deepseek' }] } })
+    if (!url.includes('/messages')) return route.fulfill({ json: {} })
+    const req = JSON.parse(route.request().postData() ?? '{}') as {
+      tools?: unknown[]
+      messages?: Array<{ content?: Array<{ type: string; tool_use_id?: string; is_error?: boolean; content?: Array<{ text: string }> }> }>
+    }
+    if (!req.tools?.length) return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse([{ type: 'text', text: 'Title' }], 0) })
+    for (const part of req.messages?.at(-1)?.content ?? []) {
+      if (part.type === 'tool_result') {
+        toolResults.push({ id: part.tool_use_id ?? '', error: part.is_error === true, text: part.content?.map(c => c.text).join('') ?? '' })
+      }
+    }
+    const step = script[Math.min(n, script.length - 1)]!
+    n += 1
+    return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse(step, n) })
+  })
+  return toolResults
+}
+
+async function onboard(page: Page): Promise<void> {
+  await page.goto('/')
+  await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
+  const addKey = page.getByRole('button', { name: '添加 API Key' })
+  if (await addKey.waitFor({ timeout: 15_000 }).then(() => true, () => false)) {
+    await addKey.click()
+    await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
+    await page.getByRole('button', { name: '保存并继续' }).click()
+  }
+  await page.locator('[data-composer-input]').waitFor()
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  await page.locator('[data-composer-input]').click()
+  await page.keyboard.type(text)
+  await page.keyboard.press('Enter')
+}
+
+async function readText(page: Page, path: string): Promise<string | null> {
+  return await page.evaluate(async (p) => {
+    const bytes = await (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.readFile(p)
+    return bytes === null ? null : new TextDecoder().decode(bytes)
+  }, path)
+}
+
+async function choosePermission(page: Page, label: string): Promise<void> {
+  await page.getByRole('button', { name: /工作区内修改|仅可查看|完全权限/ }).first().click()
+  await page.getByText(label, { exact: true }).last().click()
+  if (label === '完全权限') {
+    await page.getByText('我已了解风险，并愿意继续').click()
+    await page.getByRole('button', { name: '启用完全权限' }).click()
+  }
+}
+
+// ── Cross-engine scenarios (Chrome + WebKit iPhone 13) ───────────────────────
+test('boot', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  const polyfilled = await page.evaluate(() => typeof Symbol.dispose === 'symbol' && typeof Symbol.asyncDispose === 'symbol')
+  expect(polyfilled).toBe(true)
+  const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
+  expect(status.backend).toBe('opfs')
+})
+
+test('upload', async ({ page }) => {
+  await onboard(page)
+  await page.locator('[data-composer-input]').locator('xpath=ancestor::*[.//button][2]').getByRole('button').first().click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByText('文件', { exact: true }).click()
+  const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'note.txt')
+  writeFileSync(file, 'upload body\n')
+  await (await chooser).setFiles(file)
+  await page.getByText('note.txt').first().waitFor()
+  await page.waitForTimeout(2500)
+  await expect(page.getByText('上传失败')).toHaveCount(0)
+})
+
+test('settings', async ({ page, browserName }) => {
+  await onboard(page)
+  if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
+  await page.getByText('更多').last().click()
+  await page.getByText('设置', { exact: true }).click()
+  await page.getByText('浏览器存储').first().waitFor()
+  for (const text of ['导入到工作区', '导出工作区', '清空浏览器数据']) {
+    await page.getByText(text).first().waitFor()
+  }
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: '下载 ZIP' }).click()
+  expect((await download).suggestedFilename()).toBe('dsh-workspace.zip')
+})
+
+test('defaultWorkspace', async ({ page }) => {
+  await onboard(page)
+  expect(await readText(page, '/dsh/home/workspaces/default/README.md')).toContain('~/workspaces/default')
+  const doc = JSON.parse((await readText(page, '/dsh/home/storages/workspace.json')) ?? '{}') as { tables: { workspaces: Record<string, { path: string }> } }
+  const paths = Object.values(doc.tables.workspaces).map(w => w.path)
+  expect(paths).toContain('/dsh/home/workspaces/default')
+})
+
+test('persistence', async ({ page }) => {
+  await onboard(page)
+  await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+    { path: 'keep.txt', bytes: new TextEncoder().encode('kept\n') },
+  ]))
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  expect(await readText(page, '/dsh/home/workspaces/default/keep.txt')).toBe('kept\n')
+  await page.waitForTimeout(3000)
+  await expect(page.getByRole('button', { name: '添加 API Key' })).toHaveCount(0)
+})
+
+// ── Chrome-only scenarios (Worker fetch routing / desktop UI / live relay) ───
+test.describe('chrome-only', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
+
+  test('turn', async ({ page }) => {
+    const results = await mockModel(page, [[{ type: 'text', text: 'Hello from mock' }]])
+    await onboard(page)
+    await send(page, 'hello')
+    await page.getByText('Hello from mock').first().waitFor({ timeout: 20_000 })
+    expect(results).toHaveLength(0)
+  })
+
+  test('search', async ({ page }) => {
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'glob', name: 'glob', input: { pattern: '**/*.md' } },
+      { type: 'tool_use', id: 'grep', name: 'grep', input: { pattern: 'brow(ser)?', include: '*.md' } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+      { path: 'docs/a.md', bytes: new TextEncoder().encode('in a browser\n') },
+    ]))
+    await send(page, 'search')
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(2)
+    expect(results[0]!.error).toBe(false)
+    expect(results[0]!.text).toContain('docs/a.md')
+    expect(results[1]!.error).toBe(false)
+    expect(results[1]!.text).toContain('Line 1')
+  })
+
+  test('permissions', async ({ page }) => {
+    test.setTimeout(120_000)
+    const cases: Array<[string, boolean, boolean]> = [['仅可查看', false, false], ['工作区内修改', true, false], ['完全权限', true, true]]
+    for (const [idx, [mode, inside, outside]] of cases.entries()) {
+      await page.unrouteAll()
+      const tag = String(idx)
+      const results = await mockModel(page, [[
+        { type: 'tool_use', id: 'w-in', name: 'write', input: { file_path: `/dsh/home/workspaces/default/p${tag}.txt`, content: 'x\n' } },
+        { type: 'tool_use', id: 'w-out', name: 'write', input: { file_path: `/dsh/home/p${tag}.txt`, content: 'x\n' } },
+        { type: 'tool_use', id: 'sh', name: 'bash', input: { description: 't', command: `touch /dsh/home/workspaces/default/b${tag}.txt; touch /dsh/home/b${tag}.txt` } },
+      ], [{ type: 'text', text: 'done' }]])
+      if (idx === 0) await onboard(page)
+      else {
+        await page.getByText('新会话', { exact: true }).first().click()
+        await page.waitForTimeout(300)
+      }
+      await choosePermission(page, mode)
+      await send(page, `perm ${mode}`)
+      await expect.poll(() => results.length).toBeGreaterThanOrEqual(3)
+      expect((await readText(page, `/dsh/home/workspaces/default/p${tag}.txt`)) !== null).toBe(inside)
+      expect((await readText(page, `/dsh/home/workspaces/default/b${tag}.txt`)) !== null).toBe(inside)
+      expect((await readText(page, `/dsh/home/p${tag}.txt`)) !== null).toBe(outside)
+      expect((await readText(page, `/dsh/home/b${tag}.txt`)) !== null).toBe(outside)
+    }
+  })
+
+  test('filesMenu', async ({ page }) => {
+    await onboard(page)
+    await send(page, 'hi')
+    await page.getByRole('button', { name: /会话面板|侧边栏|sidebar/i }).last().click().catch(() => {})
+    await page.getByText('工作区文件', { exact: true }).click()
+    await page.locator('[data-files-path]').first().waitFor({ timeout: 15_000 })
+    await page.locator('[data-files-path]').first().click({ button: 'right' })
+    await page.getByText('下载为 ZIP').waitFor({ timeout: 10_000 })
+    const download = page.waitForEvent('download')
+    await page.getByText('下载为 ZIP').click()
+    expect((await download).suggestedFilename()).toBe('default.zip')
+    await page.locator('[data-files-path]').first().click({ button: 'right' })
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByText('上传文件到此处…').click()
+    const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'menu.txt')
+    writeFileSync(file, 'via menu\n')
+    await (await chooser).setFiles(file)
+    await expect.poll(() => readText(page, '/dsh/home/workspaces/default/menu.txt')).toBe('via menu\n')
+  })
+
+  test('terminal', async ({ page }) => {
+    await onboard(page)
+    await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
+    await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
+    await page.getByText('browser shell').waitFor({ timeout: 15_000 })
+    await page.locator('.xterm-helper-textarea').first().focus()
+    await page.keyboard.type('echo term-ok > term.txt && cat term.txt')
+    await page.keyboard.press('Enter')
+    await page.getByText(/^term-ok$/).first().waitFor({ timeout: 10_000 })
+    expect(await readText(page, '/dsh/home/workspaces/default/term.txt')).toBe('term-ok\n')
+  })
+
+  test('shellFeatures', async ({ page }) => {
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'loop', name: 'bash', input: { description: 't', command: "for i in 1 2 3; do echo $i; done | awk '{s+=$1} END {print s}'" } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await send(page, 'loop')
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.error).toBe(false)
+    expect(results[0]!.text.trim().startsWith('6')).toBe(true)
+  })
+
+  test('archive', async ({ page }) => {
+    const cmd = 'echo hello > a.txt && zip -q out.zip a.txt && unzip -q -d out out.zip && cat out/a.txt && gzip -k a.txt && gunzip -c a.txt.gz'
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'arc', name: 'bash', input: { description: 't', command: cmd } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await send(page, 'archive')
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.error).toBe(false)
+    expect(results[0]!.text).toContain('hello\nhello\n')
+  })
+
+  test('curl', async ({ page }) => {
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'c', name: 'bash', input: { description: 't', command: 'curl -sS -o /dev/null -w "%{http_code}" https://api.github.com/zen' } },
+    ], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await send(page, 'curl')
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.text).toContain('200')
+  })
+
+  test('python', async ({ page }) => {
+    test.setTimeout(150_000)
+    const script = 'printf "import json, numpy as np\\nopen(\'py.json\',\'w\').write(json.dumps({\'s\': int(np.arange(5).sum())}))\\n" > t.py && python3 t.py && cat py.json && pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"'
+    const results = await mockModel(page, [[{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await send(page, 'python')
+    await expect.poll(() => results.length, { timeout: 120_000 }).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.text).toContain('{"s": 10}')
+    expect(results[0]!.text).toContain('tab-ok')
+  })
+
+  test('pdftotext', async ({ page }) => {
+    test.setTimeout(90_000)
+    const pdf = readFileSync(join(ROOT, 'fixtures-sample-pdf.b64'), 'utf8')
+    const results = await mockModel(page, [[{ type: 'tool_use', id: 'pdf', name: 'bash', input: { description: 't', command: 'pdftotext -f 2 sample.pdf - && pdftotext sample.pdf && grep -c page sample.txt' } }], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await page.evaluate((b64) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+      { path: 'sample.pdf', bytes: Uint8Array.from(atob(b64), c => c.charCodeAt(0)) },
+    ]), pdf)
+    await send(page, 'pdf')
+    await expect.poll(() => results.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.text).toContain('Second page text')
+    expect(results[0]!.text).not.toContain('Hello from page one\n\f')
+    expect(results[0]!.text.endsWith('2\n')).toBe(true)
+  })
+
+  test('gitPermissions', async ({ page }) => {
+    const commit = 'git init -q .; git add -A && git -c user.name=t -c user.email=t@t commit -q -m c && git log --oneline | wc -l'
+    const results = await mockModel(page, [[{ type: 'tool_use', id: 'g', name: 'bash', input: { description: 't', command: commit } }], [{ type: 'text', text: 'done' }]])
+    await onboard(page)
+    await choosePermission(page, '仅可查看')
+    await send(page, 'commit read-only')
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.text).toMatch(/EACCES|denied/)
+    expect(await readText(page, '/dsh/home/workspaces/default/.git/HEAD')).toBeNull()
+  })
+
+  test('gitTerminal', async ({ page }) => {
+    await onboard(page)
+    await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
+    await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
+    await page.getByText('browser shell').waitFor({ timeout: 15_000 })
+    await page.locator('.xterm-helper-textarea').first().focus()
+    await page.keyboard.type('git init -q && git config user.name T && git config user.email t@t && git add -A && git commit -q -m first && git log --oneline')
+    await page.keyboard.press('Enter')
+    await page.getByText(/[0-9a-f]{7} first/).waitFor({ timeout: 15_000 })
+  })
+
+  test('signIn', async ({ page, context }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
+    const popup = context.waitForEvent('page', { timeout: 20_000 })
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    const authorize = await popup
+    await authorize.waitForURL(/^https:\/\/platform\.deepseek\.com\//, { timeout: 20_000 }).catch(() => {})
+    expect(authorize.url().startsWith('https://platform.deepseek.com/')).toBe(true)
+    await authorize.close()
+    const callback = await context.newPage()
+    await callback.goto(`http://127.0.0.1:${String(PORT)}/oauth/callback?code=fake&state=forged`)
+    await callback.getByText(/state mismatch/).waitFor({ timeout: 10_000 })
+  })
+
+  test('signInPaste', async ({ page, context }) => {
+    test.skip(LAN_BASE === undefined, 'no LAN IPv4 address')
+    await page.goto(LAN_BASE!)
+    await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
+    const popup = context.waitForEvent('page', { timeout: 20_000 })
+    await page.getByRole('button', { name: '登录', exact: true }).click({ timeout: 20_000 })
+    const authorize = await popup
+    await authorize.waitForURL(/^https:\/\/platform\.deepseek\.com\//, { timeout: 20_000 })
+    await authorize.close()
+    const modal = page.getByRole('dialog', { name: '完成 DeepSeek 登录' })
+    await modal.waitFor({ timeout: 10_000 })
+    await modal.getByRole('textbox').fill('http://127.0.0.1:41917/oauth/callback?code=fake&state=forged')
+    await modal.getByRole('button', { name: '完成登录' }).click()
+    await modal.getByText(/state mismatch/).waitFor({ timeout: 10_000 })
+  })
+})

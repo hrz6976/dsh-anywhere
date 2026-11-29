@@ -5,8 +5,8 @@
  * The VFS is symlink-free; link operations report ENOTSUP/EINVAL like a filesystem without them.
  */
 import type { CpOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser'
-import { requireActiveVfs } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/storage/active.ts'
-import type { MemoryVfs } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/index.ts'
+import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
+import type { MemoryVfs } from '#dsh-runtime/index.ts'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()

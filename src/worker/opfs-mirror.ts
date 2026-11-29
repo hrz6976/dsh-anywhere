@@ -12,7 +12,7 @@
  * POSIX mode bits (such as `0o600` required by `dsh-credentials-local` on `.credentials.yaml`)
  * are preserved in a lightweight metadata map because OPFS does not natively store POSIX modes.
  */
-import type { MemoryVfs, VfsMutation, VfsMutationSink } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/index.ts'
+import type { MemoryVfs, VfsMutation, VfsMutationSink } from '#dsh-runtime/index.ts'
 
 export type StorageBackendKind = 'opfs' | 'memory'
 
@@ -349,8 +349,9 @@ class OpfsMirror implements DurableVfsMirror {
   }
 
   async clear(): Promise<void> {
+    // Stop mirroring further mutations from this Worker so teardown/pagehide cannot resurrect cleared files.
+    this.broken = true
     await this.queue
-    this.broken = false
     this.modes = {}
     this.modesDirty = false
     const storageRoot = await navigator.storage.getDirectory()

@@ -9,18 +9,18 @@
  * 4. The DeepSeek Account bridge (relay + loopback callback rewrite), see `account-bridge.ts`.
  */
 import '../shared/polyfills.ts'
-import { createWorkerHost, type WorkerHost } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/worker-host.ts'
-import '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/buffer.ts'
-import { alsCausality, runAtAsyncContextRoot } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/async_hooks.ts'
-import { installAsyncContextHooks } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/polyfill/async-context/async-context-hooks.ts'
-import { createNodeBuiltins, REPLACED_PREFIXES } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtins.ts'
-import { whenRequestListener } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/http.ts'
-import { installTimerGlobals } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/globals/timers.ts'
-import { installProcessGlobal } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/globals/process.ts'
-import { installCryptoGlobals } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/globals/crypto.ts'
-import { isShellStartFrame } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/shell/process/protocol.ts'
-import { runShellProcess } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/shell/process/host.ts'
-import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse, RELAY } from '../shared/protocol.ts'
+import { createWorkerHost, type WorkerHost } from '#dsh-runtime/worker-host.ts'
+import '#dsh-runtime/node/builtin_modules/implemented/buffer.ts'
+import { alsCausality, runAtAsyncContextRoot } from '#dsh-runtime/node/builtin_modules/implemented/async_hooks.ts'
+import { installAsyncContextHooks } from '#dsh-runtime/polyfill/async-context/async-context-hooks.ts'
+import { createNodeBuiltins, REPLACED_PREFIXES } from '#dsh-runtime/node/builtins.ts'
+import { whenRequestListener } from '#dsh-runtime/node/builtin_modules/implemented/http.ts'
+import { installTimerGlobals } from '#dsh-runtime/node/globals/timers.ts'
+import { installProcessGlobal } from '#dsh-runtime/node/globals/process.ts'
+import { installCryptoGlobals } from '#dsh-runtime/node/globals/crypto.ts'
+import { isShellStartFrame } from '#dsh-runtime/shell/process/protocol.ts'
+import { runShellProcess } from '#dsh-runtime/shell/process/host.ts'
+import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse, resolveRelayBase } from '../shared/protocol.ts'
 import { configureAccountBridge, deliverOAuthCallback, installAccountRelayFetch, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
@@ -34,8 +34,9 @@ installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
 installAccountRelayFetch()
-// The shell's `git` reaches git hosts through the relay's CORS proxy.
-setDefaultGitCorsProxy(RELAY === '' ? null : `${RELAY.replace(/\/+$/, '')}/git`)
+// The shell's `git` reaches git hosts through the relay's smart-HTTP proxy.
+const relayBase = resolveRelayBase(self.location.origin)
+setDefaultGitCorsProxy(relayBase === '' ? null : `${relayBase}/git`)
 
 let host: WorkerHost | undefined
 let shellRole = false

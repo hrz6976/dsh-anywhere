@@ -8,7 +8,7 @@
  * sandbox plugin turns into its escalation hint.
  */
 import type { CpOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser'
-import { DSH_TMP } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/storage/paths.ts'
+import { DSH_TMP } from '#dsh-runtime/storage/paths.ts'
 import { normalize } from './vfs-fs.ts'
 
 const NULL_PATH = '/dev/null'

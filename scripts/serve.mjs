@@ -1,22 +1,23 @@
 /**
- * Local static server for `dist/` that matches GitHub Pages behaviour, plus one dev-only helper
- * (CORS for account sign-in and git goes through the deployed relay, which accepts loopback origins):
+ * Local static + edge-relay server for `dist/` that matches Cloudflare Workers behaviour:
  *
- * - `/oauth/callback` — the loopback OAuth redirect target. It hands the full callback URL to the
- *   app tab over a BroadcastChannel, which replays it into the Worker, then closes itself.
+ * - `/_relay/*` — runs the exact `handleRelay` handler from `src/edge/worker.js` locally.
+ * - `/oauth/callback` — loopback OAuth redirect target; hands the callback URL to the app tab over
+ *   BroadcastChannel, which replays it into the Worker, then closes itself.
  *
- * Env: PORT (4173), HOST (127.0.0.1), BASE_PREFIX ('' or e.g. /dsh).
+ * Env: PORT (4173), HOST (127.0.0.1), BASE_PREFIX ('' by default).
  */
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize, resolve } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { CALLBACK_PAGE, handleRelay } from '../src/edge/worker.js'
 
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
 const PORT = Number(process.env.PORT ?? 4173)
 const HOST = process.env.HOST ?? '127.0.0.1'
 const BASE_PREFIX = (process.env.BASE_PREFIX ?? '').replace(/\/+$/, '')
-const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -31,27 +32,49 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 }
 
-const CALLBACK_PAGE = `<!doctype html><meta charset="utf-8"><title>DeepSeek sign-in</title>
-<body style="font:14px system-ui;padding:24px"><p id="m">Finishing sign-in…</p><script>
-const ch = new BroadcastChannel(${JSON.stringify(OAUTH_CALLBACK_CHANNEL)});
-const m = document.getElementById('m');
-ch.onmessage = (e) => { if (e.data && e.data.ack === location.href) {
-  m.textContent = e.data.ok ? 'Signed in. You can close this tab.' : 'Sign-in failed: ' + e.data.error;
-  if (e.data.ok) setTimeout(() => window.close(), 600);
-} };
-ch.postMessage({ href: location.href });
-setTimeout(() => { if (m.textContent.startsWith('Finishing')) m.textContent = 'No DeepSeek Harness tab answered. Keep the app tab open and retry sign-in.'; }, 5000);
-</script>`
+async function serveRelay(req, res, url) {
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue
+    if (Array.isArray(value)) for (const v of value) headers.append(name, v)
+    else headers.set(name, value)
+  }
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+  const request = new Request(url.href, {
+    method: req.method,
+    headers,
+    ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}),
+  })
+  const response = await handleRelay(request, url, '/_relay')
+  res.writeHead(response.status, Object.fromEntries(response.headers.entries()))
+  if (response.body === null) {
+    res.end()
+    return
+  }
+  Readable.fromWeb(response.body).pipe(res)
+}
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`)
+  const hostHeader = req.headers.host ?? `${HOST}:${PORT}`
+  const url = new URL(req.url ?? '/', `http://${hostHeader}`)
   let pathname = decodeURIComponent(url.pathname)
+
+  if (pathname === '/_relay' || pathname.startsWith('/_relay/')) {
+    try {
+      await serveRelay(req, res, url)
+    } catch (error) {
+      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end(error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
 
   if (pathname === '/oauth/callback') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(CALLBACK_PAGE)
     return
   }
+
   if (BASE_PREFIX) {
     if (pathname === BASE_PREFIX) {
       res.writeHead(302, { location: `${BASE_PREFIX}/` })
@@ -67,7 +90,7 @@ const server = createServer(async (req, res) => {
   }
   if (pathname === '/' || pathname === '') pathname = '/index.html'
   const rel = normalize(pathname).replace(/^\/+/, '')
-  if (rel.startsWith('..')) {
+  if (rel.startsWith('..') || rel === '_headers') {
     res.writeHead(403)
     res.end()
     return

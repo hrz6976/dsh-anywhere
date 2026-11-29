@@ -4,7 +4,7 @@
  *   zip [-r] [-q] <out.zip> <paths…>      unzip [-l] [-o] [-q] [-d dir] <in.zip>
  *   gzip [-k] [-d] [-c] <files…>          gunzip [-k] [-c] <files…>
  */
-import { gunzipSync, gzipSync, unzipSync, zipSync } from '../../../../../deepseek-harness/node_modules/fflate/esm/browser.js'
+import { gunzipSync, gzipSync, unzipSync, zipSync } from 'fflate'
 import { defineCommand, type IFileSystem } from 'just-bash/browser'
 
 const fail = (stderr: string, exitCode = 1) => ({ stdout: '', stderr, exitCode })

@@ -1,0 +1,148 @@
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { defineConfig } from 'tsdown'
+
+const PROJECT_ROOT = dirname(fileURLToPath(import.meta.url))
+const DSH_REPO = resolve(process.env.DSH_REPO_ROOT ?? join(PROJECT_ROOT, 'vendor/deepseek-harness'))
+const RUNTIME_DIR = join(DSH_REPO, 'packages/experimental/webworker-runtime')
+const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
+const PLUGIN_LIB = join(PLUGIN_DIR, 'lib')
+
+const requireFromRuntime = createRequire(join(RUNTIME_DIR, 'package.json'))
+const { MODULE_PROXIES, MODULE_PROXY_PREFIXES } = await import(join(RUNTIME_DIR, 'src/module-proxies.ts')) as {
+  MODULE_PROXIES: Record<string, string>
+  MODULE_PROXY_PREFIXES: Record<string, string>
+}
+
+const runtimeSrc = (rel: string): string => join(RUNTIME_DIR, 'src', rel.replace(/^\.\//, ''))
+const SHELL_PARSER_ENTRY = join(dirname(requireFromRuntime.resolve('@yarnpkg/parsers/package.json')), 'lib/shell.js')
+const BUFFER_ENTRY = requireFromRuntime.resolve('buffer/')
+
+const runtimeAliasPlugin = {
+  name: 'dsh-runtime-alias',
+  resolveId(source: string): string | null {
+    return source.startsWith('#dsh-runtime/') ? runtimeSrc(source.slice('#dsh-runtime/'.length)) : null
+  },
+}
+
+const workerPlugins = [
+  runtimeAliasPlugin,
+  {
+    name: 'dsh-module-proxies',
+    resolveId(source: string): string | null {
+      const exact = MODULE_PROXIES[source]
+      if (exact !== undefined) return runtimeSrc(exact)
+      for (const [prefix, replacement] of Object.entries(MODULE_PROXY_PREFIXES)) {
+        if (source.startsWith(prefix)) return runtimeSrc(replacement)
+      }
+      return null
+    },
+  },
+  {
+    name: 'dsh-shell-parser-only',
+    resolveId(source: string): string | null {
+      return source === '@yarnpkg/parsers' ? SHELL_PARSER_ENTRY : null
+    },
+  },
+  {
+    name: 'dsh-buffer-package',
+    resolveId(source: string): string | null {
+      return source === 'buffer' ? BUFFER_ENTRY : null
+    },
+  },
+]
+
+const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
+const define = { __DSH_RELAY__: JSON.stringify(RELAY) }
+const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
+const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
+
+export default defineConfig([
+  // 1. Dedicated Host Worker (Cordis host + OPFS mirror + just-bash shell)
+  {
+    entry: { worker: 'src/worker/main.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], onlyBundle: false },
+    plugins: workerPlugins,
+    define,
+    outputOptions: { codeSplitting: false },
+  },
+  // 2. Pre-Cordis page bootstrap
+  {
+    entry: { bootstrap: 'src/page/bootstrap.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], onlyBundle: false },
+    plugins: [runtimeAliasPlugin],
+    define,
+    outputOptions: { codeSplitting: false },
+  },
+  // 3. Service Worker template (Workbox injects `self.__WB_MANIFEST` in scripts/pack-dist.ts)
+  {
+    entry: { sw: 'src/sw/sw.ts' },
+    outDir: 'dist',
+    format: ['iife'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: false,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], onlyBundle: false },
+    outputOptions: { codeSplitting: false, entryFileNames: 'sw.js' },
+  },
+  // 4. Native UI plugin client face (wrapped into upstream `__ModuleLoader__.load`)
+  {
+    entry: { client: 'plugins/browser-workspace/src/client.tsx' },
+    outDir: 'plugins/browser-workspace/lib',
+    format: ['cjs'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { neverBundle: pluginExternal },
+    outputOptions: { codeSplitting: false },
+    onSuccess() {
+      const cjsPath = join(PLUGIN_LIB, 'client.cjs')
+      const clientCjs = readFileSync(cjsPath, 'utf8').replace(/\n?\/\/# sourceMappingURL=.*$/, '')
+      rmSync(cjsPath)
+      writeFileSync(
+        join(PLUGIN_LIB, 'client.js'),
+        `window.__ModuleLoader__.load({id:${JSON.stringify(pluginManifest.name)},factory:require=>{var module={exports:{}};var exports=module.exports;${clientCjs}\nreturn module.exports}});\n`,
+      )
+    },
+  },
+  // 5. Native UI plugin host entry
+  {
+    entry: { index: 'plugins/browser-workspace/src/index.ts' },
+    outDir: 'plugins/browser-workspace/lib',
+    format: ['esm'],
+    platform: 'node',
+    target: 'es2022',
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+  },
+])

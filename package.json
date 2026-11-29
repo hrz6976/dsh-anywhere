@@ -6,15 +6,28 @@
   "description": "100% browser-native DeepSeek Harness PWA built on upstream @deepseek-ai/dsh-experimental-webworker-runtime",
   "scripts": {
     "patch:upstream": "bash scripts/apply-upstream-patch.sh",
-    "build": "node --import ../deepseek-harness/node_modules/tsx/dist/loader.mjs scripts/build.ts",
-    "serve": "BASE_PREFIX=/dsh node scripts/serve.mjs",
-    "typecheck": "../deepseek-harness/node_modules/.bin/tsc -p tsconfig.json --noEmit",
-    "test": "node tests/e2e.mjs",
-    "deploy": "bash scripts/deploy-pages.sh"
+    "build:bundles": "tsdown",
+    "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",
+    "serve": "node scripts/serve.mjs",
+    "dev:edge": "wrangler dev",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "playwright test",
+    "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "core-js": "3.51.0",
     "diff": "9.0.0",
+    "fflate": "0.8.3",
     "isomorphic-git": "1.44.13",
     "just-bash": "3.6.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "22.20.1",
+    "tsdown": "0.22.2",
+    "tsx": "4.23.13",
+    "typescript": "6.0.3",
+    "workbox-build": "7.4.1",
+    "wrangler": "4.40.0"
   }
 }

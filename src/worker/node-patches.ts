@@ -18,11 +18,11 @@
 import { Buffer } from 'buffer'
 import * as workerPty from './pty.ts'
 import * as shellChildProcess from './shell/child-process.ts'
-import * as workerOs from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts'
-import * as workerCrypto from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts'
-import { MemoryVfs } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/storage/memory.ts'
-import { constants as fsConstants } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts'
-import type { StaticModuleFactory } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/module-system/module-loader.ts'
+import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
+import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
+import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
+import { constants as fsConstants } from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
+import type { StaticModuleFactory } from '#dsh-runtime/module-system/module-loader.ts'
 
 const BASE64URL = /^base64url$/i
 

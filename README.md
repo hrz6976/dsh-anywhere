@@ -4,24 +4,29 @@ The upstream DeepSeek Harness `web` profile running entirely in the browser: one
 hosts the unchanged Cordis tree (via upstream `@deepseek-ai/dsh-experimental-webworker-runtime`),
 the page runs the stock `dsh web` client, and OPFS keeps the workspace, sessions and settings.
 
-- **Live**: https://hrz6976.github.io/dsh/
-- **Upstream pin**: sibling checkout `../deepseek-harness` (`dsh-v0.2.3-alpha.3` / `841f76d3c`, patched via `patches/deepseek-harness.patch`)
+- **Live**: https://dsh.1919114.xyz/
+- **Repo**: https://github.com/hrz6976/dsh-browser
+- **Upstream pin**: git submodule `vendor/deepseek-harness` (`dsh-v0.2.3-alpha.3` / `841f76d3c`, patched via `patches/deepseek-harness.patch`)
 
 ## Layout
 
 ```
-src/shared/          polyfills (Symbol.dispose, …), page↔Worker control protocol, build-time RELAY
+src/shared/          core-js polyfills, page↔Worker control protocol, build-time RELAY
 src/worker/          Worker entry: OPFS mirror, Node-shim fixes, account bridge, workspace ops, pty
 src/worker/shell/    the shell: just-bash over the VFS, landlock sandbox fs, child_process routing,
                      custom commands (git, python/pip, pdftotext, zip/unzip/gzip/gunzip)
 src/page/            pre-Cordis bootstrap, control client, account bridge, ZIP helpers, sandboxed run_js
+src/sw/sw.ts         PWA Service Worker (precache manifest injected by workbox-build)
+src/edge/worker.js   Cloudflare Worker serving static `dist/` (`[assets]`) + same-origin `/_relay/*`
 plugins/browser-workspace/   UI plugin packed into the image (General → Data rows, Files-panel
                      folder menu upload/download, "Finish DeepSeek sign-in" dialog)
-relay/               Cloudflare Worker CORS relay (account API + git smart-HTTP), deployed at
-                     https://dsh-cors-relay.1919114.xyz
+tsdown.config.ts     declarative bundler config (worker, bootstrap, sw, browser-workspace plugin)
+wrangler.toml        Cloudflare Workers deployment config (`dsh.1919114.xyz`)
+playwright.config.ts Playwright Test config (Chrome + WebKit iPhone 13)
+vendor/deepseek-harness/  git submodule pinned to `dsh-v0.2.3-alpha.3` (mapped via `#dsh-runtime/*`)
 patches/             minimal patch against upstream deepseek-harness (dsh-v0.2.3-alpha.3)
-scripts/             patch:upstream, build (dist/), local server (+ /oauth/callback), Pages deploy
-tests/e2e.mjs        Playwright end-to-end suite (Chrome + WebKit/iPhone 13)
+scripts/             patch:upstream, pack-dist (VFS image + Workbox), local dev server
+tests/e2e.spec.ts    Playwright Test E2E suite (Chrome + WebKit/iPhone 13)
 ```
 
 ## Shell
@@ -64,31 +69,33 @@ cannot resolve DNS). The terminal's `node-pty` is a line-disciplined shim over t
 ## Develop
 
 ```bash
-npm run patch:upstream  # apply patches/deepseek-harness.patch to ../deepseek-harness (idempotent)
-npm run build           # dist/ (needs a built ../deepseek-harness, or DSH_REPO_ROOT)
-npm run serve           # http://127.0.0.1:4173/dsh/ — includes the /oauth/callback page
+git submodule update --init vendor/deepseek-harness
+npm run patch:upstream  # apply patches/deepseek-harness.patch to vendor/deepseek-harness (idempotent)
+npm run build           # dist/ (needs a built vendor/deepseek-harness, or DSH_REPO_ROOT)
+npm run serve           # http://127.0.0.1:4173/ — includes same-origin /_relay + /oauth/callback
+npm run dev:edge        # local Cloudflare Workers preview (wrangler dev)
 npm run typecheck
-npm test                # Playwright; E2E_ENGINES=chrome|webkit, E2E_ONLY=search,upload,…
-npm run deploy          # force-push dist/ to hrz6976/dsh gh-pages
+npm run test            # Playwright Test (all projects); pass `-- --project=chrome -g signIn`
+npm run deploy          # deploy dist/ + src/edge/worker.js to Cloudflare Workers (dsh.1919114.xyz)
 ```
 
-Playwright is resolved from `PLAYWRIGHT_ROOT`, `../deepseek-harness` or `../deepseek-harness-web`.
-
-## DeepSeek account sign-in and the relay
+## DeepSeek account sign-in and the same-origin edge relay
 
 API keys need nothing (`api.deepseek.com` allows CORS). `platform.deepseek.com`, `harness.deepseek.com` and
-git hosts send no CORS headers, so those requests go through the relay in `relay/`, fixed at build time:
-`DSH_RELAY=<url> npm run build` (default `https://dsh-cors-relay.1919114.xyz`; empty disables). The relay
-admits only the GitHub Pages origin and loopback origins, and only DeepSeek account paths and git smart-HTTP
-to a host allowlist. Redeploy it with `cd relay && npm run deploy` (wrangler).
+git hosts send no CORS headers, so those requests go through the same-origin `/_relay/*` routes served by
+`src/edge/worker.js` on the same Cloudflare Worker as the PWA (zero CORS preflight). The relay path/URL is
+fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (default `/_relay`; empty disables). It admits
+same-origin browser requests and loopback origins, and only forwards DeepSeek account paths and git
+smart-HTTP to a host allowlist. Local `npm run serve` runs the exact same `handleRelay` function.
 
 DeepSeek redirects sign-in only to `http://127.0.0.1:<port>/oauth/callback`. Locally the dev server's
-callback page hands it to the app automatically; elsewhere the redirect lands on a dead loopback page and the
-app shows a "Finish DeepSeek sign-in" dialog where you paste that address.
+callback page hands it to the app automatically; on `https://dsh.1919114.xyz/` (or an installed PWA) the
+redirect lands on a dead loopback page and the app shows a "Finish DeepSeek sign-in" dialog where you paste
+that address.
 
 ## Upstream patches (`patches/deepseek-harness.patch`)
 
-Applied to `../deepseek-harness` at `dsh-v0.2.3-alpha.3` (`841f76d3c`) via `npm run patch:upstream` (5 files, +18 / -5 lines):
+Applied to `vendor/deepseek-harness` at `dsh-v0.2.3-alpha.3` (`841f76d3c`) via `npm run patch:upstream` (5 files, +18 / -5 lines):
 
 - `WorkerHostOptions.sink` / `hydrate` (`webworker-runtime/src/worker-host.ts`, exports in `src/index.ts`).
 - WebKit/Firefox `hasIntrinsicConstructor` fix in `core/tools/src/json-schema.ts`,

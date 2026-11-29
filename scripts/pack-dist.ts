@@ -1,0 +1,204 @@
+/**
+ * Post-bundle assembly for dsh-browser (`dist/`):
+ * 1. Copies upstream `apps/web/dist` shell assets (minus preview pages and source maps).
+ * 2. Packs `dist/vfs/vfs-image.tar.gz` + `dist/vfs/lazy/*.tar.gz` via upstream `webworker-packer`,
+ *    including `@dsh-browser/browser-workspace` and optional/connector bundles.
+ * 3. Splices the versioned bootstrap script into `dist/index.html`, updates `manifest.webmanifest`,
+ *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
+ * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
+ */
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { injectManifest } from 'workbox-build'
+
+const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const DSH_REPO = resolve(process.env.DSH_REPO_ROOT ?? join(PROJECT_ROOT, 'vendor/deepseek-harness'))
+const DIST_DIR = join(PROJECT_ROOT, 'dist')
+const WEB_DIST = join(DSH_REPO, 'apps/web/dist')
+const RUNTIME_DIR = join(DSH_REPO, 'packages/experimental/webworker-runtime')
+const PACKER_DIR = join(DSH_REPO, 'packages/experimental/webworker-packer')
+const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
+
+if (!existsSync(WEB_DIST)) {
+  throw new Error(`Missing upstream web build at ${WEB_DIST}. Run pnpm run build:artifacts in ${DSH_REPO} first.`)
+}
+
+const { IMAGE_FILE_NAME } = await import(join(RUNTIME_DIR, 'src/index.ts')) as { IMAGE_FILE_NAME: string }
+const { packVfsImage, collectModuleNames } = await import(join(PACKER_DIR, 'src/pack.ts'))
+const { IMAGE_ENTRY_SEEDS } = await import(join(PACKER_DIR, 'src/rules.ts')) as { IMAGE_ENTRY_SEEDS: readonly string[] }
+const { configTrees, describePack, indexWorkspacePackages, installationManifest } = await import(join(PACKER_DIR, 'src/repository.ts'))
+const { bundlePatchPaths, composeEntries, loadOverlayPatches, resolveBundleDir } = await import(join(DSH_REPO, 'packages/boot/app-boot/lib/index.js'))
+const { PROFILE_TEMPLATES, OPTIONAL_BUNDLES, CONNECTOR_BUNDLES } = await import(join(DSH_REPO, 'packages/util/official-bundles/lib/index.js'))
+
+const UNPACKABLE_BUNDLES = new Set(['@deepseek-ai/dsh-tencent-meeting'])
+const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]
+  .filter((bundle: string) => !UNPACKABLE_BUNDLES.has(bundle))
+
+const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  'session-persistence-jsonl': { compression: 'none' },
+  'web': { fetchProvider: 'deepseek-fetch-api' },
+}
+
+function findRow(rows: unknown, id: string): { config?: unknown } | undefined {
+  if (!Array.isArray(rows)) return undefined
+  for (const row of rows as Array<{ id?: unknown; config?: unknown }>) {
+    if (row.id === id) return row
+    const nested = findRow(row.config, id)
+    if (nested !== undefined) return nested
+  }
+  return undefined
+}
+
+function readBundlePatches(bundle: string) {
+  const cliDir = join(DSH_REPO, 'apps/cli')
+  const manifest = join(cliDir, 'package.json')
+  const dir = resolveBundleDir('dsh-browser-build', bundle, manifest, cliDir)
+  const declaration = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+    dsh?: { bundle?: Parameters<typeof bundlePatchPaths>[1] }
+  }).dsh?.bundle
+  if (declaration === undefined) throw new Error(`Bundle ${bundle} declares no dsh.bundle`)
+  return bundlePatchPaths(dir, declaration).flatMap((file: string) => loadOverlayPatches('dsh-browser-build', file))
+}
+
+function removeSourceMaps(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) removeSourceMaps(full)
+    else if (entry.name.endsWith('.map')) rmSync(full)
+  }
+}
+
+// 1. Copy upstream web shell assets into dist/ (preserving dist/dsh-browser and dist/sw.js built by tsdown)
+console.log('[1/3] Copying upstream web shell assets...')
+mkdirSync(DIST_DIR, { recursive: true })
+for (const entry of readdirSync(WEB_DIST, { withFileTypes: true })) {
+  if (entry.name === 'preview' || entry.name === 'preview.html') continue
+  cpSync(join(WEB_DIST, entry.name), join(DIST_DIR, entry.name), { recursive: true })
+}
+removeSourceMaps(DIST_DIR)
+
+// 2. Pack browser-trimmed VFS image + lazy chunk archives
+console.log('[2/3] Packing browser-trimmed VFS image...')
+const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
+const webTemplate = PROFILE_TEMPLATES.web
+const bundles = [...new Set([...webTemplate.bundles, ...PACKED_OPTIONAL_BUNDLES])]
+const rosterSet = new Set<string>([...bundles, pluginManifest.name])
+for (const bundle of bundles) collectModuleNames(readBundlePatches(bundle), rosterSet)
+
+const composedBase = composeEntries([webTemplate.bundles.flatMap((b: string) => readBundlePatches(b))])
+const homePatch = [
+  ...Object.entries(BROWSER_PLATFORM_CONFIG).flatMap(([id, fields]) => {
+    const row = findRow(composedBase, id)
+    if (row === undefined) return []
+    const config = typeof row.config === 'object' && row.config !== null && !Array.isArray(row.config) ? row.config : {}
+    return [{ id, config: { ...config, ...fields } }]
+  }),
+  { insert: [{ id: 'dsh-browser-workspace', name: pluginManifest.name }] },
+]
+const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
+workspaces.set(pluginManifest.name, PLUGIN_DIR)
+
+const packResult = packVfsImage({
+  profile: 'web',
+  roster: [...rosterSet],
+  installation: installationManifest(DSH_REPO),
+  workspaces,
+  resolveFrom: DSH_REPO,
+  configTrees: configTrees(DSH_REPO),
+  homePatch,
+  entries: [...IMAGE_ENTRY_SEEDS, '@xterm/headless', '@xterm/addon-serialize'],
+})
+if (packResult.missing.length > 0) {
+  throw new Error(`VFS pack left ${String(packResult.missing.length)} unresolved dependencies:\n${packResult.missing.join('\n')}`)
+}
+
+const vfsDir = join(DIST_DIR, 'vfs')
+mkdirSync(vfsDir, { recursive: true })
+const imageOut = join(vfsDir, IMAGE_FILE_NAME)
+writeFileSync(imageOut, packResult.image)
+for (const archive of packResult.lazyArchives) {
+  const archivePath = join(vfsDir, archive.name)
+  mkdirSync(dirname(archivePath), { recursive: true })
+  writeFileSync(archivePath, archive.image)
+}
+process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
+
+// 3. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
+console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
+const outAssetDir = join(DIST_DIR, 'dsh-browser')
+const buildDigest = createHash('sha256')
+  .update(readFileSync(imageOut))
+  .update(readFileSync(join(outAssetDir, 'worker.js')))
+  .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
+  .digest('hex')
+  .slice(0, 12)
+const versioned = (path: string): string => `${path}?v=${buildDigest}`
+
+let html = readFileSync(join(DIST_DIR, 'index.html'), 'utf8')
+html = html.replace(/<title>[^<]*<\/title>/, '<title>DeepSeek Harness</title>')
+html = html.replace(
+  '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+  '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="apple-mobile-web-app-status-bar-style" content="default" />\n    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />\n    <meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" />',
+)
+const anchor = html.indexOf('<script type="module"')
+if (anchor === -1) throw new Error('index.html missing module script entry tag')
+html = `${html.slice(0, anchor)}<script type="module" crossorigin src="${versioned('./dsh-browser/bootstrap.js')}"></script>${html.slice(anchor)}`
+writeFileSync(join(DIST_DIR, 'index.html'), html)
+
+const manifestPath = join(DIST_DIR, 'manifest.webmanifest')
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+manifest.id = './'
+manifest.start_url = './'
+manifest.scope = './'
+manifest.display = 'standalone'
+manifest.description = 'DeepSeek Harness running 100% in your browser with offline PWA support and persistent OPFS workspace.'
+writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+
+mkdirSync(join(DIST_DIR, 'open-in-app'), { recursive: true })
+writeFileSync(join(DIST_DIR, 'open-in-app/apps'), JSON.stringify({ apps: [] }))
+
+writeFileSync(join(DIST_DIR, '_headers'), `/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/vfs/*.tar.gz
+  Content-Type: application/gzip
+
+/open-in-app/apps
+  Content-Type: application/json; charset=utf-8
+`)
+
+const swPath = join(DIST_DIR, 'sw.js')
+const { count, size, warnings } = await injectManifest({
+  swSrc: swPath,
+  swDest: swPath,
+  globDirectory: DIST_DIR,
+  globPatterns: [
+    'index.html',
+    'manifest.webmanifest',
+    '*.png',
+    '*.svg',
+    'assets/**/*.{js,css,woff2,svg,png}',
+  ],
+  globIgnores: ['assets/langs/**'],
+  additionalManifestEntries: [
+    { url: './', revision: buildDigest },
+    { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
+    { url: versioned('./dsh-browser/worker.js'), revision: null },
+    { url: versioned(`./vfs/${IMAGE_FILE_NAME}`), revision: null },
+  ],
+  maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
+})
+for (const w of warnings) console.warn('[workbox]', w)
+console.log(`      workbox precache: ${String(count)} entries (${(size / 1048576).toFixed(2)} MB)`)
+console.log(`\nBuild complete (${buildDigest}) → ${DIST_DIR}`)

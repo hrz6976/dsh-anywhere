@@ -1,5 +1,5 @@
 /** ZIP packing for workspace import/export (page side; the Worker only moves raw files). */
-import { unzipSync, zipSync } from '../../../deepseek-harness/node_modules/fflate/esm/browser.js'
+import { unzipSync, zipSync } from 'fflate'
 import type { WorkspaceFile } from '../shared/protocol.ts'
 
 export function buildWorkspaceZip(files: readonly WorkspaceFile[]): Uint8Array {

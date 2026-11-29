@@ -1,0 +1,90 @@
+/**
+ * PWA Service Worker for dsh-browser.
+ *
+ * Precache entries (with revision hashes) are injected at build time by `workbox-build`'s
+ * `injectManifest` (`self.__WB_MANIFEST`). Never intercepts `/_relay/*` or `/oauth/callback`.
+ */
+type SwManifestEntry = string | { url: string; revision: string | null }
+
+const sw = globalThis as unknown as ServiceWorkerGlobalScope
+const MANIFEST: SwManifestEntry[] = (self as unknown as { __WB_MANIFEST: SwManifestEntry[] }).__WB_MANIFEST
+const REVISION_KEY = MANIFEST.map(e => typeof e === 'string' ? e : `${e.url}:${e.revision ?? ''}`).join('|')
+
+function shortHash(input: string): string {
+  let h = 2166136261
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+const CACHE_NAME = `dsh-browser-${shortHash(REVISION_KEY)}`
+const PRECACHE_URLS = MANIFEST.map(entry => typeof entry === 'string' ? entry : entry.url)
+
+sw.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME)
+    // Fetch directly so .tar.gz archives keep raw application/gzip bytes without Content-Encoding.
+    await Promise.all(PRECACHE_URLS.map(async (rel) => {
+      const url = new URL(rel, sw.registration.scope)
+      try {
+        const res = await fetch(url, { cache: url.searchParams.has('v') ? 'force-cache' : 'no-cache' })
+        if (res.ok) await cache.put(url, res)
+      } catch {
+        // Non-fatal during install; runtime fetch handler fills cache on demand.
+      }
+    }))
+    await sw.skipWaiting()
+  })())
+})
+
+sw.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys()
+    await Promise.all(keys.filter(k => k.startsWith('dsh-browser-') && k !== CACHE_NAME).map(k => caches.delete(k)))
+    await sw.clients.claim()
+  })())
+})
+
+sw.addEventListener('fetch', (event) => {
+  const req = event.request
+  if (req.method !== 'GET') return
+  const url = new URL(req.url)
+  // Never intercept cross-origin requests (e.g. api.deepseek.com) or same-origin relay / OAuth callbacks.
+  if (url.origin !== sw.location.origin) return
+  if (!url.href.startsWith(sw.registration.scope)) return
+  if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
+
+  // Navigation requests: network-first (revalidating HTML), falling back to cached index.html offline.
+  if (req.mode === 'navigate') {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME)
+      const indexUrl = new URL('./index.html', sw.registration.scope).href
+      try {
+        const res = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
+        if (res.ok) void cache.put(indexUrl, res.clone())
+        return res
+      } catch {
+        return (await cache.match(indexUrl)) ?? new Response('Offline — app shell not cached yet.', { status: 503 })
+      }
+    })())
+    return
+  }
+
+  // Static shell, worker, VFS base image, and lazy archives: cache-first with runtime cache fill.
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME)
+    const cached = await cache.match(req.url)
+    if (cached) return cached
+    try {
+      const res = await fetch(req)
+      if (res.ok) void cache.put(req.url, res.clone())
+      return res
+    } catch {
+      return new Response('Offline', { status: 503, statusText: 'Offline' })
+    }
+  })())
+})
+
+export {}

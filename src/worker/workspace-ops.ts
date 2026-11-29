@@ -2,8 +2,8 @@
  * Workspace file operations served over the dsh-browser control port: single-file read/write
  * (used by tests), and import/export of any folder under `~` (default: `~/workspaces/default`).
  */
-import type { MemoryVfs } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/index.ts'
-import { DEFAULT_ROOT } from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/image-layout.ts'
+import type { MemoryVfs } from '#dsh-runtime/index.ts'
+import { DEFAULT_ROOT } from '#dsh-runtime/image-layout.ts'
 import type { WorkspaceFile } from '../shared/protocol.ts'
 import type { DurableVfsMirror } from './opfs-mirror.ts'
 

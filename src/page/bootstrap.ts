@@ -10,7 +10,7 @@ import {
   chooseWorkerHostSource,
   connectWorkerHost,
   IMAGE_FILE_NAME,
-} from '../../../deepseek-harness/packages/experimental/webworker-runtime/src/client/index.ts'
+} from '#dsh-runtime/client/index.ts'
 import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig,
 } from './account-bridge.ts'
@@ -25,16 +25,6 @@ const image = `./vfs/${IMAGE_FILE_NAME}${buildQuery}`
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
-
-if ('serviceWorker' in navigator) {
-  const registerSw = (): void => {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
-      console.warn('[dsh-browser] Service Worker registration skipped:', err)
-    })
-  }
-  if (document.readyState === 'complete') registerSw()
-  else window.addEventListener('load', registerSw, { once: true })
-}
 
 // The upstream preview chooser only appears when a fixture is requested explicitly.
 let overlays: readonly (string | URL)[] = []
@@ -70,3 +60,9 @@ window.addEventListener('pagehide', flush)
 
 await connectWorkerHost(worker, { image, overlays })
 listenForBroadcastCallbacks(ctrl)
+
+if ('serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
+    console.warn('[dsh-browser] Service Worker registration skipped:', err)
+  })
+}

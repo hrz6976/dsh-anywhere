@@ -54,10 +54,18 @@ export const RELAYED_ACCOUNT_ORIGINS: Readonly<Record<string, string>> = {
 declare const __DSH_RELAY__: string | undefined
 
 /**
- * The CORS relay (relay/, deployed on Cloudflare) for the DeepSeek account API and git smart-HTTP.
- * Fixed at build time: `DSH_RELAY=<url> npm run build` (empty disables both).
+ * Relay base for DeepSeek account API and git smart-HTTP (served same-origin at `/_relay` by
+ * `src/edge/worker.js` on Cloudflare Workers and by `scripts/serve.mjs` locally).
+ * Fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (empty disables both).
  */
-export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : 'https://dsh-cors-relay.1919114.xyz'
+export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
+
+/** Resolve `RELAY` against the current origin (supports same-origin `/_relay` or absolute URLs). */
+export function resolveRelayBase(origin: string): string {
+  const trimmed = RELAY.replace(/\/+$/, '')
+  if (trimmed === '') return ''
+  return trimmed.startsWith('/') ? `${origin.replace(/\/+$/, '')}${trimmed}` : trimmed
+}
 
 /** Default loopback port for the pasted-callback sign-in flow (unused by anything real). */
 export const DEFAULT_LOOPBACK_CALLBACK_ORIGIN = 'http://127.0.0.1:41917'

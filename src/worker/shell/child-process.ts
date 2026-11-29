@@ -8,10 +8,10 @@
  * upstream's implementation unchanged.
  */
 import { getCommandNames } from 'just-bash/browser'
-import * as upstream from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/child_process.ts'
-import { WorkerChildProcess, type WorkerSpawnOptions } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/child_process.ts'
-import { parseLandlockArguments } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/shell/process/landlock.ts'
-import { rgPath } from '../../../../deepseek-harness/packages/experimental/webworker-runtime/src/node/external_packages/ripgrep.ts'
+import * as upstream from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
+import { WorkerChildProcess, type WorkerSpawnOptions } from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
+import { parseLandlockArguments } from '#dsh-runtime/shell/process/landlock.ts'
+import { rgPath } from '#dsh-runtime/node/external_packages/ripgrep.ts'
 import { CUSTOM_COMMANDS, createShell } from './runner.ts'
 import type { Grants } from './sandbox-fs.ts'
 

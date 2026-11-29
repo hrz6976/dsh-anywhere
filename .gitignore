@@ -4,5 +4,7 @@ dist/
 *.log
 plugins/*/lib/
 .wrangler/
+playwright-report/
+test-results/
 test-results-*.png
 .continues-handoff.md

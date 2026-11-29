@@ -9,8 +9,8 @@
  * - Runs are serialized (one interpreter); output is returned when the run finishes.
  */
 import { defineCommand } from 'just-bash/browser'
-import { requireActiveVfs } from '../../../../../deepseek-harness/packages/experimental/webworker-runtime/src/storage/active.ts'
-import type { MemoryVfs } from '../../../../../deepseek-harness/packages/experimental/webworker-runtime/src/index.ts'
+import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
+import type { MemoryVfs } from '#dsh-runtime/index.ts'
 
 const PYODIDE_VERSION = '0.29.5'
 const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
