@@ -546,7 +546,7 @@ test.describe('chrome-only', () => {
     const link = modal.getByRole('link', { name: /打开 DeepSeek 登录页/ })
     await link.waitFor({ timeout: 10_000 })
     expect(await link.getAttribute('href')).toMatch(/^https:\/\/platform\.deepseek\.com\//)
-    await modal.getByRole('textbox').fill('http://127.0.0.1:41917/oauth/callback?code=fake&state=forged')
+    await modal.getByRole('textbox').fill('127.0.0.1:41917/oauth/callback?code=fake&state=forged')
     await modal.getByRole('button', { name: '完成登录' }).click()
     await modal.getByText(/state mismatch/).waitFor({ timeout: 10_000 })
   })
