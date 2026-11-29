@@ -97,8 +97,8 @@ Playwright's WebKit shares OPFS across profiles. Tests tagged `@network` reach l
 
 ## CI and deployment (`.github/workflows/ci.yml`)
 
-Every push and pull request: typecheck, build, then Playwright per project (chrome, webkit) in parallel
-jobs, plus the `@network` tests as a non-blocking job. A push to `main` that passes deploys to
+Every push and pull request: typecheck, build, then the Playwright `chrome` project (every scenario;
+WebKit stays a local check), with the `@network` tests as a non-blocking step. A push to `main` that passes deploys to
 Cloudflare Workers (needs the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets).
 The prepared upstream tree is cached on the submodule commit + `patches/deepseek-harness.patch`, so
 upstream's `pnpm install` + `build:artifacts` only runs when either changes.
