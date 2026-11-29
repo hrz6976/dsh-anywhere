@@ -7,9 +7,11 @@
  *   file policy) become a {@link SandboxFileSystem} handed to just-bash. Every command — built-in or
  *   custom, `git` included — reads and writes through it, so confinement needs no per-command code.
  * - Execution: just-bash execution limits bound runaway scripts (the host Worker runs them inline).
- * - Network: `curl` may reach any URL the browser's CORS policy allows (the same reach as the page).
+ * - Network: `curl` routes cross-origin HTTP(S) requests through the same-origin `/_relay/fetch`
+ *   CORS proxy (falling back to direct `fetch` when no relay is configured).
  */
-import { Bash, type CustomCommand, type IFileSystem } from 'just-bash/browser'
+import { Bash, type BashOptions, type CustomCommand, type IFileSystem } from 'just-bash/browser'
+import { resolveRelayBase } from '../../shared/protocol.ts'
 import { archiveCommands } from './commands/archive.ts'
 import { gitCommand } from './commands/git.ts'
 import { pdftotextCommand } from './commands/pdftotext.ts'
@@ -23,6 +25,53 @@ import { VfsFileSystem } from './vfs-fs.ts'
 export const CUSTOM_COMMANDS: CustomCommand[] = [gitCommand, pdftotextCommand, rgCommand, unameCommand, ...archiveCommands, ...pythonCommands]
 
 const vfsFileSystem = new VfsFileSystem()
+
+const DEFAULT_FETCH_TIMEOUT_MS = 30_000
+
+const shellFetch: NonNullable<BashOptions['fetch']> = async (url, options = {}) => {
+  const origin = typeof self !== 'undefined' && typeof self.location?.origin === 'string' ? self.location.origin : ''
+  const relayBase = origin === '' ? '' : resolveRelayBase(origin)
+  const parsed = new URL(url)
+  const useRelay = relayBase !== '' && (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== origin
+  const target = useRelay
+    ? `${relayBase}/fetch?url=${encodeURIComponent(url)}${options.followRedirects === false ? '&redirect=manual' : ''}`
+    : url
+
+  const method = (options.method ?? 'GET').toUpperCase()
+  const controller = new AbortController()
+  const onAbort = (): void => { controller.abort(options.signal?.reason) }
+  if (options.signal?.aborted) controller.abort(options.signal.reason)
+  else options.signal?.addEventListener('abort', onAbort, { once: true })
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
+  const timer = timeoutMs > 0 ? setTimeout(() => { controller.abort(new DOMException('The operation was aborted', 'AbortError')) }, timeoutMs) : undefined
+
+  try {
+    const init: RequestInit = {
+      method,
+      headers: options.headers,
+      signal: controller.signal,
+      redirect: options.followRedirects === false ? 'manual' : 'follow',
+    }
+    if (options.body !== undefined && method !== 'GET' && method !== 'HEAD') init.body = options.body
+    const response = await globalThis.fetch(target, init)
+    const body = new Uint8Array(await response.arrayBuffer())
+    const headers: Record<string, string> = {}
+    response.headers.forEach((value, key) => {
+      const lower = key.toLowerCase()
+      if (lower !== 'x-dsh-final-url') headers[lower] = value
+    })
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+      body,
+      url: response.headers.get('x-dsh-final-url') ?? (useRelay ? url : response.url || url),
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onAbort)
+  }
+}
 
 export interface ShellOptions {
   readonly cwd: string
@@ -38,9 +87,8 @@ export function createShell({ cwd, env, grants }: ShellOptions): Bash {
     cwd,
     env,
     customCommands: CUSTOM_COMMANDS,
-    // just-bash's private-IP guard needs DNS resolution, which a browser cannot do, so it would deny
-    // every URL; the browser's own fetch policy (CORS, Private Network Access) is the boundary here.
-    network: { dangerouslyAllowFullInternetAccess: true, denyPrivateRanges: false },
+    fetch: shellFetch,
+    defenseInDepth: false,
     executionLimits: { maxCommandCount: 100_000, maxLoopIterations: 1_000_000, maxCallDepth: 200 },
     processInfo: { pid: 1, ppid: 0, uid: 1000, gid: 1000 },
   })

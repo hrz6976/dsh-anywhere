@@ -29,6 +29,18 @@ interface EmFS {
   mount(type: object, opts: object, mountpoint: string): void
   ErrnoError: new (errno: number) => Error
 }
+interface PyProxy {
+  toJs(): unknown
+  destroy(): void
+}
+type PyRunner = (
+  mode: string,
+  target: string,
+  argv: PyProxy,
+  cwd: string,
+  env: PyProxy,
+  stdin: PyProxy,
+) => PyProxy
 interface Pyodide {
   FS: EmFS
   runPython(code: string, options?: { globals?: unknown }): unknown
@@ -38,8 +50,12 @@ interface Pyodide {
   setStdout(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
   setStderr(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
   setStdin(options: { read: (buffer: Uint8Array) => number; isatty?: boolean }): void
-  globals: { set(name: string, value: unknown): void }
-  toPy(value: unknown): unknown
+  globals: { set(name: string, value: unknown): void; delete?(name: string): void }
+  toPy(value: unknown): PyProxy
+}
+interface PythonRuntime {
+  py: Pyodide
+  run: PyRunner
 }
 
 // Emscripten (WASI) errno values.
@@ -139,10 +155,10 @@ function vfsFilesystem(FS: EmFS, vfs: () => MemoryVfs) {
   return type
 }
 
-let pyodidePromise: Promise<Pyodide> | undefined
+let pyodidePromise: Promise<PythonRuntime> | undefined
 
 /** Load Pyodide once. The runtime's Node-like `process` global must read as a browser while it loads. */
-function loadPython(): Promise<Pyodide> {
+function loadPython(): Promise<PythonRuntime> {
   pyodidePromise ??= (async () => {
     const p = globalThis.process as unknown as Record<string, unknown>
     const saved = { browser: p.browser, type: p.type }
@@ -170,7 +186,14 @@ function loadPython(): Promise<Pyodide> {
       py.FS.mkdirTree('/tmp')
       py.FS.mount(fsType, { root: DSH_TMP }, '/tmp')
     }
-    return py
+    const runnerGlobals = py.toPy({})
+    let run: PyRunner
+    try {
+      run = py.runPython(RUNNER, { globals: runnerGlobals }) as PyRunner
+    } finally {
+      runnerGlobals.destroy()
+    }
+    return { py, run }
   })()
   pyodidePromise.catch(() => { pyodidePromise = undefined })
   return pyodidePromise
@@ -184,13 +207,73 @@ const serialize = <T>(task: () => Promise<T>): Promise<T> => {
 }
 
 const RUNNER = `
-import os, sys, runpy, traceback
-def __dsh_run(mode, target, argv, cwd, env):
-    os.chdir(cwd)
-    os.environ.clear(); os.environ.update(env)
-    sys.argv = list(argv)
+import io, os, sys, runpy, traceback
+
+class _DshStdin(io.RawIOBase):
+    def __init__(self, data):
+        self._buf = memoryview(data)
+        self._pos = 0
+    def readable(self):
+        return True
+    def readinto(self, b):
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        n = min(len(b), len(self._buf) - self._pos)
+        if n > 0:
+            b[:n] = self._buf[self._pos:self._pos + n]
+            self._pos += n
+        return n
+
+class _DshOut(io.RawIOBase):
+    def __init__(self, buf):
+        self._buf = buf
+    def writable(self):
+        return True
+    def write(self, b):
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        self._buf.extend(b)
+        return len(b)
+
+def _write_err(err_buf, text):
+    stream = sys.stderr
+    try:
+        if stream is not None and not getattr(stream, "closed", True):
+            stream.write(text)
+            stream.flush()
+            return
+    except Exception:
+        pass
+    err_buf.extend(text.encode("utf-8", "replace"))
+
+def __dsh_run(mode, target, argv, cwd, env, stdin_data):
+    orig_stdin, orig_stdout, orig_stderr = sys.stdin, sys.stdout, sys.stderr
+    orig_d_stdin, orig_d_stdout, orig_d_stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__
+    orig_argv = sys.argv
+    orig_path = sys.path[:]
+    orig_env = os.environ.copy()
+    orig_excepthook = sys.excepthook
+    try:
+        orig_cwd = os.getcwd()
+    except OSError:
+        orig_cwd = "/"
+
+    out_buf = bytearray()
+    err_buf = bytearray()
+    in_stream = io.TextIOWrapper(io.BufferedReader(_DshStdin(bytes(stdin_data))), encoding="utf-8", errors="surrogateescape")
+    out_stream = io.TextIOWrapper(io.BufferedWriter(_DshOut(out_buf)), encoding="utf-8", errors="surrogateescape", line_buffering=True)
+    err_stream = io.TextIOWrapper(io.BufferedWriter(_DshOut(err_buf)), encoding="utf-8", errors="surrogateescape", line_buffering=True)
+
+    sys.stdin = sys.__stdin__ = in_stream
+    sys.stdout = sys.__stdout__ = out_stream
+    sys.stderr = sys.__stderr__ = err_stream
+
     code = 0
     try:
+        os.chdir(cwd)
+        os.environ.clear()
+        os.environ.update(env)
+        sys.argv = list(argv)
         if mode == "code":
             g = {"__name__": "__main__", "__builtins__": __builtins__}
             exec(compile(target, "<string>", "exec"), g)
@@ -198,18 +281,39 @@ def __dsh_run(mode, target, argv, cwd, env):
             runpy.run_module(target, run_name="__main__", alter_sys=True)
         else:
             sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
-            try:
-                runpy.run_path(target, run_name="__main__")
-            finally:
-                sys.path.pop(0)
+            runpy.run_path(target, run_name="__main__")
     except SystemExit as e:
-        code = e.code if isinstance(e.code, int) else (0 if e.code is None else (print(e.code, file=sys.stderr) or 1))
+        if isinstance(e.code, int):
+            code = e.code
+        elif e.code is None:
+            code = 0
+        else:
+            _write_err(err_buf, f"{e.code}\\n")
+            code = 1
     except BaseException:
-        traceback.print_exc()
+        _write_err(err_buf, traceback.format_exc())
         code = 1
     finally:
-        sys.stdout.flush(); sys.stderr.flush()
-    return code
+        for stream in (sys.stdout, sys.stderr, out_stream, err_stream):
+            try:
+                if stream is not None and not getattr(stream, "closed", True):
+                    stream.flush()
+            except Exception:
+                pass
+        sys.stdin, sys.stdout, sys.stderr = orig_stdin, orig_stdout, orig_stderr
+        sys.__stdin__, sys.__stdout__, sys.__stderr__ = orig_d_stdin, orig_d_stdout, orig_d_stderr
+        sys.argv = orig_argv
+        sys.path[:] = orig_path
+        os.environ.clear()
+        os.environ.update(orig_env)
+        sys.excepthook = orig_excepthook
+        try:
+            os.chdir(orig_cwd)
+        except OSError:
+            pass
+    return [code, out_buf.decode("utf-8", "replace"), err_buf.decode("utf-8", "replace")]
+
+__dsh_run
 `
 
 const encoder = new TextEncoder()
@@ -246,37 +350,40 @@ async function runPython(args: string[], cwd: string, env: Record<string, string
   else { mode = 'code'; target = new TextDecoder().decode(stdinBytes); argv = ['']; stdinBytes = new Uint8Array() }
 
   return await serialize(async () => {
-    const py = await loadPython()
+    const { py, run } = await loadPython()
     const outDec = new TextDecoder()
     const errDec = new TextDecoder()
-    let stdout = ''
-    let stderr = ''
-    py.setStdout({ isatty: false, write: (bytes) => { stdout += outDec.decode(bytes, { stream: true }); return bytes.length } })
-    py.setStderr({ isatty: false, write: (bytes) => { stderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
-    let offset = 0
-    py.setStdin({
-      isatty: false,
-      read: (buffer) => {
-        if (offset >= stdinBytes.length) return 0
-        const count = Math.min(stdinBytes.length - offset, buffer.length)
-        buffer.set(stdinBytes.subarray(offset, offset + count))
-        offset += count
-        return count
-      },
-    })
+    let cStdout = ''
+    let cStderr = ''
+    py.setStdout({ isatty: false, write: (bytes) => { cStdout += outDec.decode(bytes, { stream: true }); return bytes.length } })
+    py.setStderr({ isatty: false, write: (bytes) => { cStderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
     // Auto-load packages the script imports (numpy, pandas, …).
     let source = target
     if (mode === 'path') {
       try { source = new TextDecoder().decode(requireActiveVfs().readFileSync(vfsPath(target, cwd)) as Uint8Array) } catch { source = '' }
     }
-    await py.loadPackagesFromImports(source, { messageCallback: (m: string) => { stderr += `${m}\n` } }).catch(() => undefined)
-    py.runPython(RUNNER)
+    await py.loadPackagesFromImports(source, {
+      messageCallback: (m: string) => {
+        if (!m.includes('already loaded')) cStderr += `${m}\n`
+      },
+    }).catch(() => undefined)
     const pyEnv = { TMPDIR: '/tmp', ...env }
-    py.globals.set('__dsh_args', py.toPy({ mode, target, argv, cwd, env: pyEnv }))
-    const code = py.runPython('__dsh_run(__dsh_args["mode"], __dsh_args["target"], __dsh_args["argv"], __dsh_args["cwd"], __dsh_args["env"])') as number
-    stdout += outDec.decode()
-    stderr += errDec.decode()
-    return { stdout, stderr, exitCode: typeof code === 'number' ? code : 1 }
+    const pyArgv = py.toPy(argv)
+    const pyEnvObj = py.toPy(pyEnv)
+    const pyStdin = py.toPy(stdinBytes)
+    let pyResult: PyProxy | undefined
+    try {
+      pyResult = run(mode, target, pyArgv, cwd, pyEnvObj, pyStdin)
+      const [code, pyStdout, pyStderr] = pyResult.toJs() as [number, string, string]
+      cStdout += outDec.decode()
+      cStderr += errDec.decode()
+      return { stdout: `${cStdout}${pyStdout}`, stderr: `${cStderr}${pyStderr}`, exitCode: typeof code === 'number' ? code : 1 }
+    } finally {
+      pyResult?.destroy()
+      pyStdin.destroy()
+      pyEnvObj.destroy()
+      pyArgv.destroy()
+    }
   })
 }
 
@@ -285,14 +392,25 @@ async function pip(args: string[]) {
   if (sub !== 'install') return { stdout: '', stderr: 'pip: only `pip install <pkg>…` is supported (micropip)\n', exitCode: 2 }
   const packages = rest.filter(a => !a.startsWith('-'))
   return await serialize(async () => {
-    const py = await loadPython()
+    const { py } = await loadPython()
+    const outDec = new TextDecoder()
+    const errDec = new TextDecoder()
+    let stderr = ''
+    py.setStdout({ isatty: false, write: (bytes) => { outDec.decode(bytes, { stream: true }); return bytes.length } })
+    py.setStderr({ isatty: false, write: (bytes) => { stderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
     await py.loadPackage('micropip')
-    py.globals.set('__dsh_pkgs', py.toPy(packages))
+    const pyPkgs = py.toPy(packages)
+    py.globals.set('__dsh_pkgs', pyPkgs)
     try {
       await py.runPythonAsync('import micropip\nawait micropip.install(list(__dsh_pkgs))')
-      return { stdout: `Successfully installed ${packages.join(' ')}\n`, stderr: '', exitCode: 0 }
+      stderr += errDec.decode()
+      return { stdout: `Successfully installed ${packages.join(' ')}\n`, stderr, exitCode: 0 }
     } catch (error) {
-      return { stdout: '', stderr: `${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
+      stderr += errDec.decode()
+      return { stdout: '', stderr: `${stderr}${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
+    } finally {
+      py.globals.delete?.('__dsh_pkgs')
+      pyPkgs.destroy()
     }
   })
 }
