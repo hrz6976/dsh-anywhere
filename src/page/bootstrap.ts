@@ -69,6 +69,25 @@ window.addEventListener('pagehide', flush)
 
 try {
   await connectWorkerHost(worker, { image, overlays })
+  // Client plugins such as `ui-deliverables` call `window.fetch('api/present.host')`,
+  // `api/changes.summary`, etc. directly instead of `__DSH_TRANSPORT__.fetch`. Route same-origin
+  // `/api/*` requests through the Worker tunnel so those Host routes answer instead of 404ing.
+  const transport = (globalThis as { __DSH_TRANSPORT__?: { fetch: typeof fetch } }).__DSH_TRANSPORT__
+  if (transport !== undefined) {
+    const nativeFetch = globalThis.fetch.bind(globalThis)
+    const basePath = new URL('./', document.baseURI).pathname
+    const apiPrefix = `${basePath}api/`
+    globalThis.fetch = function tunnelApiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      let url: URL
+      try { url = new URL(href, document.baseURI) } catch { return nativeFetch(input, init) }
+      if (url.origin === location.origin && url.pathname.startsWith(apiPrefix)) {
+        const route = `/${url.pathname.slice(basePath.length)}${url.search}`
+        return input instanceof Request ? transport.fetch(new Request(new URL(route, location.origin), input), init) : transport.fetch(route, init)
+      }
+      return nativeFetch(input, init)
+    }
+  }
   progress.client()
 } catch (error) {
   progress.fail(String(error))
