@@ -6,10 +6,13 @@
  */
 import type { CpOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser'
 import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
+import { DSH_TMP } from '#dsh-runtime/storage/paths.ts'
 import type { MemoryVfs } from '#dsh-runtime/index.ts'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+const NULL_PATH = '/dev/null'
+const NULL_STAT: FsStat = { isFile: true, isDirectory: false, isSymbolicLink: false, mode: 0o666, size: 0, mtime: new Date(0) }
 
 type Encoding = string | { encoding?: string | null } | undefined
 
@@ -52,6 +55,14 @@ export function normalize(path: string): string {
   return `/${parts.join('/')}`
 }
 
+/** Map a POSIX path (absolute, or relative to `cwd`) into the Worker VFS, redirecting `/tmp` to `DSH_TMP`. */
+export function vfsPath(path: string, cwd = '/'): string {
+  const absolute = normalize(path.startsWith('/') ? path : `${cwd}/${path}`)
+  if (absolute === '/tmp') return DSH_TMP
+  if (absolute.startsWith('/tmp/')) return `${DSH_TMP}${absolute.slice(4)}`
+  return absolute
+}
+
 export class VfsFileSystem implements IFileSystem {
   constructor(private readonly vfsOf: () => MemoryVfs = () => requireActiveVfs() as MemoryVfs) {}
 
@@ -64,58 +75,72 @@ export class VfsFileSystem implements IFileSystem {
   }
 
   async readFileBuffer(path: string): Promise<Uint8Array> {
-    await this.ready(path)
-    return this.vfs.readFileSync(path) as Uint8Array
+    const target = vfsPath(path)
+    if (target === NULL_PATH) return new Uint8Array()
+    await this.ready(target)
+    return this.vfs.readFileSync(target) as Uint8Array
   }
 
   async writeFile(path: string, content: FileContent, options?: Encoding): Promise<void> {
-    this.vfs.writeFileSync(path, encode(content, encodingOf(options)))
+    const target = vfsPath(path)
+    if (target === NULL_PATH) return
+    this.vfs.writeFileSync(target, encode(content, encodingOf(options)))
   }
 
   async appendFile(path: string, content: FileContent, options?: Encoding): Promise<void> {
-    await this.ready(path)
-    this.vfs.appendFileSync(path, encode(content, encodingOf(options)))
+    const target = vfsPath(path)
+    if (target === NULL_PATH) return
+    await this.ready(target)
+    this.vfs.appendFileSync(target, encode(content, encodingOf(options)))
   }
 
-  async exists(path: string): Promise<boolean> { return this.vfs.existsSync(path) }
+  async exists(path: string): Promise<boolean> {
+    const target = vfsPath(path)
+    return target === NULL_PATH || this.vfs.existsSync(target)
+  }
 
   async stat(path: string): Promise<FsStat> {
-    await this.ready(path)
-    const st = this.vfs.statSync(path) as { isFile(): boolean; isDirectory(): boolean; mode: number; size: number; mtime: Date; ino?: number; dev?: number }
+    const target = vfsPath(path)
+    if (target === NULL_PATH) return NULL_STAT
+    await this.ready(target)
+    const st = this.vfs.statSync(target) as { isFile(): boolean; isDirectory(): boolean; mode: number; size: number; mtime: Date; ino?: number; dev?: number }
     return { isFile: st.isFile(), isDirectory: st.isDirectory(), isSymbolicLink: false, mode: Number(st.mode), size: Number(st.size), mtime: st.mtime, ino: st.ino, dev: st.dev }
   }
 
   async lstat(path: string): Promise<FsStat> { return await this.stat(path) }
 
   async mkdir(path: string, options?: MkdirOptions): Promise<void> {
-    this.vfs.mkdirSync(path, { recursive: options?.recursive === true })
+    this.vfs.mkdirSync(vfsPath(path), { recursive: options?.recursive === true })
   }
 
-  async readdir(path: string): Promise<string[]> { return this.vfs.readdirSync(path) as string[] }
+  async readdir(path: string): Promise<string[]> { return this.vfs.readdirSync(vfsPath(path)) as string[] }
 
   async readdirWithFileTypes(path: string) {
-    return (this.vfs.readdirSync(path, { withFileTypes: true }) as unknown as { name: string; isFile(): boolean; isDirectory(): boolean }[])
+    return (this.vfs.readdirSync(vfsPath(path), { withFileTypes: true }) as unknown as { name: string; isFile(): boolean; isDirectory(): boolean }[])
       .map(d => ({ name: d.name, isFile: d.isFile(), isDirectory: d.isDirectory(), isSymbolicLink: false }))
   }
 
   async rm(path: string, options?: RmOptions): Promise<void> {
-    this.vfs.rmSync(path, { recursive: options?.recursive === true, force: options?.force === true })
+    this.vfs.rmSync(vfsPath(path), { recursive: options?.recursive === true, force: options?.force === true })
   }
 
   async cp(src: string, dest: string, options?: CpOptions): Promise<void> {
-    const st = await this.stat(src)
+    const from = vfsPath(src)
+    const to = vfsPath(dest)
+    const st = await this.stat(from)
     if (st.isDirectory) {
       if (options?.recursive !== true) throw fsError('EISDIR', 'cp', src)
-      this.vfs.mkdirSync(dest, { recursive: true })
-      for (const name of await this.readdir(src)) await this.cp(`${src}/${name}`, `${dest}/${name}`, options)
+      this.vfs.mkdirSync(to, { recursive: true })
+      for (const name of await this.readdir(from)) await this.cp(`${from}/${name}`, `${to}/${name}`, options)
       return
     }
-    this.vfs.writeFileSync(dest, await this.readFileBuffer(src), { mode: st.mode & 0o7777 })
+    this.vfs.writeFileSync(to, await this.readFileBuffer(from), { mode: st.mode & 0o7777 })
   }
 
   async mv(src: string, dest: string): Promise<void> {
-    await this.ready(src)
-    this.vfs.renameSync(src, dest)
+    const from = vfsPath(src)
+    await this.ready(from)
+    this.vfs.renameSync(from, vfsPath(dest))
   }
 
   resolvePath(base: string, path: string): string {
@@ -135,10 +160,16 @@ export class VfsFileSystem implements IFileSystem {
     return out
   }
 
-  async chmod(path: string, mode: number): Promise<void> { this.vfs.chmodSync(path, mode) }
+  async chmod(path: string, mode: number): Promise<void> {
+    const target = vfsPath(path)
+    if (target !== NULL_PATH) this.vfs.chmodSync(target, mode)
+  }
   async symlink(_target: string, linkPath: string): Promise<void> { throw fsError('ENOTSUP', 'symlink', linkPath) }
-  async link(existing: string, next: string): Promise<void> { this.vfs.linkSync(existing, next) }
+  async link(existing: string, next: string): Promise<void> { this.vfs.linkSync(vfsPath(existing), vfsPath(next)) }
   async readlink(path: string): Promise<string> { throw fsError('EINVAL', 'readlink', path) }
-  async realpath(path: string): Promise<string> { return this.vfs.realpathSync(path) }
+  async realpath(path: string): Promise<string> {
+    const target = vfsPath(path)
+    return target === NULL_PATH ? NULL_PATH : this.vfs.realpathSync(target)
+  }
   async utimes(): Promise<void> {}
 }

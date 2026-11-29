@@ -14,11 +14,13 @@ import { archiveCommands } from './commands/archive.ts'
 import { gitCommand } from './commands/git.ts'
 import { pdftotextCommand } from './commands/pdftotext.ts'
 import { pythonCommands } from './commands/python.ts'
+import { rgCommand } from './commands/rg.ts'
+import { unameCommand } from './commands/uname.ts'
 import { type Grants, SandboxFileSystem } from './sandbox-fs.ts'
 import { VfsFileSystem } from './vfs-fs.ts'
 
 /** Extensions registered into every shell. */
-export const CUSTOM_COMMANDS: CustomCommand[] = [gitCommand, pdftotextCommand, ...archiveCommands, ...pythonCommands]
+export const CUSTOM_COMMANDS: CustomCommand[] = [gitCommand, pdftotextCommand, rgCommand, unameCommand, ...archiveCommands, ...pythonCommands]
 
 const vfsFileSystem = new VfsFileSystem()
 

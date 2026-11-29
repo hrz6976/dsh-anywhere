@@ -27,11 +27,6 @@ const known = (name: string): boolean => {
   return commandNames.has(name)
 }
 
-/** The harness's ripgrep argv, adjusted to just-bash's `rg` (no config files, path sort only). */
-function ripgrepArgs(args: readonly string[]): string[] {
-  return args.filter(a => a !== '--no-config').map(a => a === '--sort=modified' ? '--sort=path' : a)
-}
-
 interface ShellJob { readonly script: string; readonly positional: readonly string[] }
 
 /** What to run on just-bash for this argv, or undefined when it is not shell work. */
@@ -48,7 +43,7 @@ function shellJob(argv: readonly string[]): ShellJob | undefined {
     return { script: [name, ...rest].map(quote).join(' '), positional: [] }
   }
   if (!known(name)) return undefined
-  return { script: [name, ...(name === 'rg' ? ripgrepArgs(args) : args)].map(quote).join(' '), positional: [] }
+  return { script: [name, ...args].map(quote).join(' '), positional: [] }
 }
 
 let nextPid = 20_000

@@ -55,7 +55,7 @@ class WorkerPty {
     this.home = this.env.HOME ?? '/dsh/home'
     this.cwd = options.cwd ?? this.home
     queueMicrotask(() => {
-      this.print('DeepSeek Harness browser shell (just-bash) — bash, coreutils, rg, jq, git, curl…; no TTY programs.\r\n')
+      this.print('>> Simulated bash running locally in your browser <<\r\n')
       this.prompt()
     })
   }

@@ -8,22 +8,15 @@
  * sandbox plugin turns into its escalation hint.
  */
 import type { CpOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser'
-import { DSH_TMP } from '#dsh-runtime/storage/paths.ts'
-import { normalize } from './vfs-fs.ts'
+import { vfsPath } from './vfs-fs.ts'
+
+export { vfsPath }
 
 const NULL_PATH = '/dev/null'
 
 export interface Grants {
   readonly readOnly: readonly string[]
   readonly readWrite: readonly string[]
-}
-
-/** Map a launcher path (absolute, or relative to `cwd`) into the Worker VFS. */
-export function vfsPath(path: string, cwd: string): string {
-  const absolute = normalize(path.startsWith('/') ? path : `${cwd}/${path}`)
-  if (absolute === '/tmp') return DSH_TMP
-  if (absolute.startsWith('/tmp/')) return `${DSH_TMP}${absolute.slice(4)}`
-  return absolute
 }
 
 const contains = (root: string, path: string): boolean => root === '/' || path === root || path.startsWith(`${root}/`)
@@ -54,20 +47,16 @@ export class SandboxFileSystem implements IFileSystem {
   }
 
   async readFile(path: string, options?: Parameters<IFileSystem['readFile']>[1]): Promise<string> {
-    const target = this.read(path, 'open')
-    return target === NULL_PATH ? '' : await this.base.readFile(target, options)
+    return await this.base.readFile(this.read(path, 'open'), options)
   }
   async readFileBuffer(path: string): Promise<Uint8Array> {
-    const target = this.read(path, 'open')
-    return target === NULL_PATH ? new Uint8Array() : await this.base.readFileBuffer(target)
+    return await this.base.readFileBuffer(this.read(path, 'open'))
   }
   async writeFile(path: string, content: FileContent, options?: Parameters<IFileSystem['writeFile']>[2]): Promise<void> {
-    const target = this.write(path, 'open')
-    if (target !== NULL_PATH) await this.base.writeFile(target, content, options)
+    await this.base.writeFile(this.write(path, 'open'), content, options)
   }
   async appendFile(path: string, content: FileContent, options?: Parameters<IFileSystem['appendFile']>[2]): Promise<void> {
-    const target = this.write(path, 'open')
-    if (target !== NULL_PATH) await this.base.appendFile(target, content, options)
+    await this.base.appendFile(this.write(path, 'open'), content, options)
   }
   async exists(path: string): Promise<boolean> {
     const target = vfsPath(path, '/')
@@ -75,9 +64,7 @@ export class SandboxFileSystem implements IFileSystem {
     return this.readable.some(root => contains(root, target)) && await this.base.exists(target)
   }
   async stat(path: string): Promise<FsStat> {
-    const target = this.read(path, 'stat')
-    if (target === NULL_PATH) return { isFile: true, isDirectory: false, isSymbolicLink: false, mode: 0o666, size: 0, mtime: new Date(0) }
-    return await this.base.stat(target)
+    return await this.base.stat(this.read(path, 'stat'))
   }
   async lstat(path: string): Promise<FsStat> { return await this.stat(path) }
   async mkdir(path: string, options?: MkdirOptions): Promise<void> { await this.base.mkdir(this.write(path, 'mkdir'), options) }

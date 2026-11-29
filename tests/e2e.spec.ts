@@ -232,19 +232,26 @@ test.describe('chrome-only', () => {
 
   test('search', async ({ page }) => {
     const results = await mockModel(page, [[
-      { type: 'tool_use', id: 'glob', name: 'glob', input: { pattern: '**/*.md' } },
-      { type: 'tool_use', id: 'grep', name: 'grep', input: { pattern: 'brow(ser)?', include: '*.md' } },
+      { type: 'tool_use', id: 'glob-all', name: 'glob', input: { pattern: '**/*.md' } },
+      { type: 'tool_use', id: 'glob-dir', name: 'glob', input: { pattern: 'docs/*.md' } },
+      { type: 'tool_use', id: 'grep', name: 'grep', input: { pattern: 'brow(ser)?', include: '**/*.md' } },
     ], [{ type: 'text', text: 'done' }]])
     await onboard(page)
     await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
       { path: 'docs/a.md', bytes: new TextEncoder().encode('in a browser\n') },
+      { path: '.git/HEAD', bytes: new TextEncoder().encode('ref: refs/heads/main\n') },
     ]))
     await send(page, 'search')
-    await expect.poll(() => results.length).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => results.length).toBeGreaterThanOrEqual(3)
     expect(results[0]!.error).toBe(false)
+    expect(results[0]!.text).toContain('README.md')
     expect(results[0]!.text).toContain('docs/a.md')
+    expect(results[0]!.text).not.toContain('.git')
     expect(results[1]!.error).toBe(false)
-    expect(results[1]!.text).toContain('Line 1')
+    expect(results[1]!.text).toContain('docs/a.md')
+    expect(results[1]!.text).not.toContain('README.md')
+    expect(results[2]!.error).toBe(false)
+    expect(results[2]!.text).toContain('Line 1')
   })
 
   test('permissions', async ({ page }) => {
@@ -297,7 +304,7 @@ test.describe('chrome-only', () => {
     await onboard(page)
     await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
     await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
-    await page.getByText('browser shell').waitFor({ timeout: 15_000 })
+    await page.getByText('Simulated bash').waitFor({ timeout: 15_000 })
     await page.locator('.xterm-helper-textarea').first().focus()
     await page.keyboard.type('echo term-ok > term.txt && cat term.txt')
     await page.keyboard.press('Enter')
@@ -306,14 +313,16 @@ test.describe('chrome-only', () => {
   })
 
   test('shellFeatures', async ({ page }) => {
+    const cmd = "for i in 1 2 3; do echo $i; done | awk '{s+=$1} END {print s}' && echo x >/dev/null && cat /dev/null | wc -c && uname -a"
     const results = await mockModel(page, [[
-      { type: 'tool_use', id: 'loop', name: 'bash', input: { description: 't', command: "for i in 1 2 3; do echo $i; done | awk '{s+=$1} END {print s}'" } },
+      { type: 'tool_use', id: 'loop', name: 'bash', input: { description: 't', command: cmd } },
     ], [{ type: 'text', text: 'done' }]])
     await onboard(page)
     await send(page, 'loop')
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
     expect(results[0]!.error).toBe(false)
-    expect(results[0]!.text.trim().startsWith('6')).toBe(true)
+    expect(results[0]!.text).toContain('6\n0\n')
+    expect(results[0]!.text).toContain('Emulated Browser Shell')
   })
 
   test('archive', async ({ page }) => {
@@ -340,12 +349,23 @@ test.describe('chrome-only', () => {
 
   test('python', { tag: '@network' }, async ({ page }) => {
     test.setTimeout(150_000)
-    const script = 'printf "import json, numpy as np\\nopen(\'py.json\',\'w\').write(json.dumps({\'s\': int(np.arange(5).sum())}))\\n" > t.py && python3 t.py && cat py.json && pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"'
+    const script = [
+      'printf "import json, tempfile, numpy as np\\nopen(\'py.json\',\'w\').write(json.dumps({\'s\': int(np.arange(5).sum())}))\\nwith tempfile.NamedTemporaryFile(\'w\', delete=False) as f: f.write(\'tmp-ok\')\\nopen(\'/tmp/py_out.txt\',\'w\').write(open(\'/tmp/py_in.txt\').read())\\n" > /tmp/t.py',
+      'printf "你好世界" > /tmp/py_in.txt',
+      'python3 /tmp/t.py && cat py.json && cat /tmp/py_out.txt',
+      'printf "管道中文" | python3 -c "import sys; print(sys.stdin.read())"',
+      "python3 << 'EOF'\nprint('脚本中文')\nEOF",
+      'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
+    ].join('\n')
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }], [{ type: 'text', text: 'done' }]])
     await onboard(page)
     await send(page, 'python')
     await expect.poll(() => results.length, { timeout: 120_000 }).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.error).toBe(false)
     expect(results[0]!.text).toContain('{"s": 10}')
+    expect(results[0]!.text).toContain('你好世界')
+    expect(results[0]!.text).toContain('管道中文')
+    expect(results[0]!.text).toContain('脚本中文')
     expect(results[0]!.text).toContain('tab-ok')
   })
 
@@ -379,7 +399,7 @@ test.describe('chrome-only', () => {
     await onboard(page)
     await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
     await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
-    await page.getByText('browser shell').waitFor({ timeout: 15_000 })
+    await page.getByText('Simulated bash').waitFor({ timeout: 15_000 })
     await page.locator('.xterm-helper-textarea').first().focus()
     await page.keyboard.type('git init -q && git config user.name T && git config user.email t@t && git add -A && git commit -q -m first && git log --oneline')
     await page.keyboard.press('Enter')

@@ -10,7 +10,9 @@
  */
 import { defineCommand } from 'just-bash/browser'
 import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
+import { DSH_TMP } from '#dsh-runtime/storage/paths.ts'
 import type { MemoryVfs } from '#dsh-runtime/index.ts'
+import { vfsPath } from '../vfs-fs.ts'
 
 declare const __PYODIDE_VERSION__: string
 const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${__PYODIDE_VERSION__}/full/`
@@ -22,6 +24,8 @@ interface EmFS {
   createNode(parent: EmNode | null, name: string, mode: number, dev?: number): EmNode
   isDir(mode: number): boolean
   mkdirTree(path: string): void
+  rmdir(path: string): void
+  symlink(oldpath: string, newpath: string): void
   mount(type: object, opts: object, mountpoint: string): void
   ErrnoError: new (errno: number) => Error
 }
@@ -31,9 +35,9 @@ interface Pyodide {
   runPythonAsync(code: string): Promise<unknown>
   loadPackagesFromImports(code: string, options?: { messageCallback?: (message: string) => void }): Promise<unknown>
   loadPackage(names: string | string[]): Promise<unknown>
-  setStdout(options: { write: (bytes: Uint8Array) => number }): void
-  setStderr(options: { write: (bytes: Uint8Array) => number }): void
-  setStdin(options: { stdin: () => string | undefined }): void
+  setStdout(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
+  setStderr(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
+  setStdin(options: { read: (buffer: Uint8Array) => number; isatty?: boolean }): void
   globals: { set(name: string, value: unknown): void }
   toPy(value: unknown): unknown
 }
@@ -147,14 +151,25 @@ function loadPython(): Promise<Pyodide> {
     let py: Pyodide
     try {
       const module = await import(/* @vite-ignore */ `${INDEX_URL}pyodide.mjs`) as { loadPyodide(o: object): Promise<Pyodide> }
-      py = await module.loadPyodide({ indexURL: INDEX_URL, env: { HOME: '/dsh/home' } })
+      py = await module.loadPyodide({ indexURL: INDEX_URL, env: { HOME: '/dsh/home', TMPDIR: '/tmp', PYTHONUTF8: '1' } })
     } finally {
       p.browser = saved.browser
       p.type = saved.type
     }
+    const vfs = requireActiveVfs() as MemoryVfs
+    if (!vfs.existsSync(DSH_TMP)) vfs.mkdirSync(DSH_TMP, { recursive: true })
     const fsType = vfsFilesystem(py.FS, () => requireActiveVfs() as MemoryVfs)
     py.FS.mkdirTree('/dsh')
     py.FS.mount(fsType, { root: '/dsh' }, '/dsh')
+    // Share `/tmp` with the shell's VFS temp directory (`DSH_TMP`), preferring a symlink so
+    // `os.rename` between `/tmp` and `/dsh/...` stays on the same mount.
+    try {
+      py.FS.rmdir('/tmp')
+      py.FS.symlink(DSH_TMP, '/tmp')
+    } catch {
+      py.FS.mkdirTree('/tmp')
+      py.FS.mount(fsType, { root: DSH_TMP }, '/tmp')
+    }
     return py
   })()
   pyodidePromise.catch(() => { pyodidePromise = undefined })
@@ -197,9 +212,27 @@ def __dsh_run(mode, target, argv, cwd, env):
     return code
 `
 
-const decoder = new TextDecoder()
+const encoder = new TextEncoder()
 
-async function runPython(args: string[], cwd: string, env: Record<string, string>, stdin: string) {
+/**
+ * Decode just-bash's `ctx.stdin` into exact raw bytes.
+ *
+ * just-bash carries piped/redirected/heredoc stdin as a binary byte-string (1 UTF-8 byte per
+ * UTF-16 code unit); passing it straight to Pyodide as a JS string double-encodes UTF-8 and
+ * mangles CJK / non-ASCII text.
+ */
+function stdinToBytes(input: unknown): Uint8Array {
+  if (input instanceof Uint8Array) return input
+  if (typeof input !== 'string' || input.length === 0) return new Uint8Array()
+  for (let i = 0; i < input.length; i += 1) {
+    if (input.charCodeAt(i) > 0xff) return encoder.encode(input)
+  }
+  const bytes = new Uint8Array(input.length)
+  for (let i = 0; i < input.length; i += 1) bytes[i] = input.charCodeAt(i)
+  return bytes
+}
+
+async function runPython(args: string[], cwd: string, env: Record<string, string>, stdinBytes: Uint8Array) {
   if (args[0] === '--version' || args[0] === '-V') return { stdout: 'Python 3.13 (Pyodide)\n', stderr: '', exitCode: 0 }
   let mode: 'code' | 'module' | 'path' = 'code'
   let target: string
@@ -210,25 +243,39 @@ async function runPython(args: string[], cwd: string, env: Record<string, string
     if (flagless[1] === 'pip') return await pip(flagless.slice(2))
     mode = 'module'; target = flagless[1] ?? ''; argv = [target, ...flagless.slice(2)]
   } else if (flagless[0] !== undefined && flagless[0] !== '-') { mode = 'path'; target = flagless[0]; argv = flagless }
-  else { mode = 'code'; target = stdin; argv = [''] ; stdin = '' }
+  else { mode = 'code'; target = new TextDecoder().decode(stdinBytes); argv = ['']; stdinBytes = new Uint8Array() }
 
   return await serialize(async () => {
     const py = await loadPython()
+    const outDec = new TextDecoder()
+    const errDec = new TextDecoder()
     let stdout = ''
     let stderr = ''
-    py.setStdout({ write: (bytes) => { stdout += decoder.decode(bytes); return bytes.length } })
-    py.setStderr({ write: (bytes) => { stderr += decoder.decode(bytes); return bytes.length } })
-    let pending = stdin
-    py.setStdin({ stdin: () => { const s = pending; pending = ''; return s === '' ? undefined : s } })
+    py.setStdout({ isatty: false, write: (bytes) => { stdout += outDec.decode(bytes, { stream: true }); return bytes.length } })
+    py.setStderr({ isatty: false, write: (bytes) => { stderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
+    let offset = 0
+    py.setStdin({
+      isatty: false,
+      read: (buffer) => {
+        if (offset >= stdinBytes.length) return 0
+        const count = Math.min(stdinBytes.length - offset, buffer.length)
+        buffer.set(stdinBytes.subarray(offset, offset + count))
+        offset += count
+        return count
+      },
+    })
     // Auto-load packages the script imports (numpy, pandas, …).
     let source = target
     if (mode === 'path') {
-      try { source = decoder.decode(requireActiveVfs().readFileSync(target.startsWith('/') ? target : `${cwd}/${target}`) as Uint8Array) } catch { source = '' }
+      try { source = new TextDecoder().decode(requireActiveVfs().readFileSync(vfsPath(target, cwd)) as Uint8Array) } catch { source = '' }
     }
     await py.loadPackagesFromImports(source, { messageCallback: (m: string) => { stderr += `${m}\n` } }).catch(() => undefined)
     py.runPython(RUNNER)
-    py.globals.set('__dsh_args', py.toPy({ mode, target, argv, cwd, env }))
+    const pyEnv = { TMPDIR: '/tmp', ...env }
+    py.globals.set('__dsh_args', py.toPy({ mode, target, argv, cwd, env: pyEnv }))
     const code = py.runPython('__dsh_run(__dsh_args["mode"], __dsh_args["target"], __dsh_args["argv"], __dsh_args["cwd"], __dsh_args["env"])') as number
+    stdout += outDec.decode()
+    stderr += errDec.decode()
     return { stdout, stderr, exitCode: typeof code === 'number' ? code : 1 }
   })
 }
@@ -251,9 +298,8 @@ async function pip(args: string[]) {
 }
 
 const execute = async (args: string[], ctx: { cwd: string; env: Map<string, string>; stdin: unknown }) => {
-  const stdin = typeof ctx.stdin === 'string' ? ctx.stdin : ''
   try {
-    return await runPython(args, ctx.cwd, Object.fromEntries(ctx.env), stdin)
+    return await runPython(args, ctx.cwd, Object.fromEntries(ctx.env), stdinToBytes(ctx.stdin))
   } catch (error) {
     return { stdout: '', stderr: `python: ${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
   }
