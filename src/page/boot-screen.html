@@ -1,14 +1,25 @@
 <section id="boot-progress" aria-label="DeepSeek Harness startup">
-  <strong>DeepSeek Harness</strong>
-  <p role="status">Starting the browser runtime…</p>
+  BRAND_WORDMARK
+  <canvas data-atlas="WHALE_ATLAS" aria-hidden="true"></canvas>
   <progress aria-label="Startup progress" max="IMAGE_BYTES"></progress>
-  <small></small>
+  <div><p role="status">Starting up</p><small></small></div>
 </section>
 <style>
-  #boot-progress { position:fixed; z-index:1; inset:0; margin:auto; width:min(20rem,84vw); height:fit-content; font:1rem/1.5 system-ui,sans-serif; pointer-events:none }
-  #boot-progress strong { font-size:1.25rem }
-  #boot-progress p { margin:1rem 0 .4rem }
-  #boot-progress progress:not([hidden]) { display:block; width:100%; accent-color:#5483ed }
-  #boot-progress small { font-variant-numeric:tabular-nums }
+  #boot-progress { --ink:#5c5c66; --shoal:#dcdce2; position:fixed; z-index:1; inset:0; margin:auto; width:min(24rem,88vw); height:fit-content; color:var(--ink); font:.8125rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; pointer-events:none }
+  #boot-progress > svg { display:block; margin:0 auto; --dsw-alias-label-primary-inverted:#fff }
+  #boot-progress canvas { display:block; width:100%; aspect-ratio:16/10; --home-whale-code-ink:var(--ink); font-family:inherit }
+  /* Pixel bar: square cells in the whale's ink; a stepped tide sweeps across while there is no byte count. */
+  #boot-progress progress { appearance:none; display:block; width:100%; height:5px; border:0; background:var(--shoal); -webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 0 7px); mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 0 7px) }
+  #boot-progress progress::-webkit-progress-bar { background:inherit }
+  #boot-progress progress::-webkit-progress-value { background:var(--ink) }
+  #boot-progress progress::-moz-progress-bar { background:var(--ink) }
+  #boot-progress progress:indeterminate { background:linear-gradient(90deg,var(--shoal) 40%,var(--ink) 0 60%,var(--shoal) 0) 0 0/250% 100%; animation:dsh-tide 1.4s steps(28) infinite }
+  #boot-progress progress:indeterminate::-moz-progress-bar { background:transparent }
+  #boot-progress progress[hidden] { display:none }
+  #boot-progress div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 1rem; margin-top:.6rem }
+  #boot-progress p { margin:0 }
+  #boot-progress small { font:inherit; font-variant-numeric:tabular-nums; opacity:.7 }
+  @keyframes dsh-tide { to { background-position:100% 0 } }
+  @media (prefers-reduced-motion:reduce) { #boot-progress progress:indeterminate { animation:none } }
   body:has(#boot-progress) [data-dsh-boot]:has([data-dsh-boot-spinner]) { visibility:hidden }
 </style>

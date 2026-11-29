@@ -1,12 +1,14 @@
+import { WHALE_ARTWORK } from '../../vendor/deepseek-harness/packages/client/ui-brand-official/src/client/home-whale/artwork.ts'
+import { attachPixelWhale } from '../../vendor/deepseek-harness/packages/client/ui-brand-official/src/client/home-whale/renderer.ts'
 import type { ControlClient } from './control.ts'
 
 const labels = {
-  storage: 'Opening local storage…',
-  download: 'Loading the runtime archive…',
-  unpack: 'Unpacking the runtime…',
-  restore: 'Restoring your workspace…',
-  host: 'Starting host plugins…',
-  client: 'Loading the interface plugins…',
+  storage: 'Opening local storage',
+  download: 'Fetching the runtime',
+  unpack: 'Unpacking the runtime',
+  restore: 'Restoring your workspace',
+  host: 'Starting plugins',
+  client: 'Preparing the interface',
 }
 
 export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => void) {
@@ -15,6 +17,12 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   const status = panel.querySelector('[role=status]')!
   const detail = panel.querySelector('small')!
   const root = document.getElementById('root')!
+  // The home page's whale breaches on repeat until the UI takes over; play() ignores calls mid-breach.
+  const canvas = panel.querySelector('canvas')!
+  const whale = attachPixelWhale(canvas, WHALE_ARTWORK, canvas.dataset.atlas!)
+  whale.play()
+  const loop = setInterval(whale.play, 500)
+  const stopWhale = (): void => { clearInterval(loop); whale.dispose() }
   let phase = 'runtime'
   performance.mark('dsh:runtime')
 
@@ -37,6 +45,7 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
     status.textContent = 'Startup failed'
     detail.textContent = message
     bar.hidden = true
+    stopWhale()
   }
   const onError = (event: ErrorEvent): void => fail(event.message || 'Could not load the runtime worker.')
   worker.addEventListener('error', onError)
@@ -53,6 +62,7 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
     observer.disconnect()
     worker.removeEventListener('error', onError)
     unsubscribe()
+    stopWhale()
     panel.remove()
   })
   observer.observe(root, { childList: true, subtree: true })
