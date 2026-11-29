@@ -12,6 +12,7 @@ import { defineCommand } from 'just-bash/browser'
 import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
 import { DSH_TMP } from '#dsh-runtime/storage/paths.ts'
 import type { MemoryVfs } from '#dsh-runtime/index.ts'
+import { relayFetchUrl } from '../../../shared/protocol.ts'
 import { vfsPath } from '../vfs-fs.ts'
 
 declare const __PYODIDE_VERSION__: string
@@ -155,11 +156,35 @@ function vfsFilesystem(FS: EmFS, vfs: () => MemoryVfs) {
   return type
 }
 
+let inPythonRun = false
+let xhrPatched = false
+
+/** Route synchronous XMLHttpRequest calls made during Python execution through `/_relay/fetch`. */
+function ensurePythonXhrProxy(): void {
+  if (xhrPatched || typeof XMLHttpRequest === 'undefined') return
+  xhrPatched = true
+  const originalOpen = XMLHttpRequest.prototype.open
+  XMLHttpRequest.prototype.open = function patchedOpen(
+    this: XMLHttpRequest,
+    method: string,
+    url: string | URL,
+    async?: boolean,
+    username?: string | null,
+    password?: string | null,
+  ): void {
+    const raw = typeof url === 'string' ? url : url.href
+    const nextUrl = inPythonRun ? relayFetchUrl(raw).target : url
+    if (async === undefined) originalOpen.call(this, method, nextUrl, true)
+    else originalOpen.call(this, method, nextUrl, async, username ?? null, password ?? null)
+  }
+}
+
 let pyodidePromise: Promise<PythonRuntime> | undefined
 
 /** Load Pyodide once. The runtime's Node-like `process` global must read as a browser while it loads. */
 function loadPython(): Promise<PythonRuntime> {
   pyodidePromise ??= (async () => {
+    ensurePythonXhrProxy()
     const p = globalThis.process as unknown as Record<string, unknown>
     const saved = { browser: p.browser, type: p.type }
     p.browser = true
@@ -186,7 +211,7 @@ function loadPython(): Promise<PythonRuntime> {
       py.FS.mkdirTree('/tmp')
       py.FS.mount(fsType, { root: DSH_TMP }, '/tmp')
     }
-    const runnerGlobals = py.toPy({})
+    const runnerGlobals = py.toPy({ __dsh_relay_url: (u: string) => relayFetchUrl(u).target })
     let run: PyRunner
     try {
       run = py.runPython(RUNNER, { globals: runnerGlobals }) as PyRunner
@@ -207,7 +232,114 @@ const serialize = <T>(task: () => Promise<T>): Promise<T> => {
 }
 
 const RUNNER = `
-import io, os, sys, runpy, traceback
+import email.parser, http.client, io, os, sys, runpy, traceback
+from js import XMLHttpRequest, Uint8Array
+
+_FORBIDDEN_HEADERS = frozenset({
+    "host", "connection", "content-length", "accept-encoding",
+    "user-agent", "origin", "referer",
+})
+
+class _DshHTTPResponse(io.RawIOBase):
+    def __init__(self, status, reason, raw_headers, body_bytes):
+        self.status = int(status)
+        self.code = self.status
+        self.reason = str(reason or "")
+        self.version = 11
+        self.chunked = False
+        self.will_close = True
+        self.strict = 0
+        self.msg = email.parser.Parser(_class=http.client.HTTPMessage).parsestr(str(raw_headers or ""))
+        self.headers = self.msg
+        self._stream = io.BytesIO(body_bytes)
+        self.length = len(body_bytes)
+    def readable(self):
+        return True
+    def read(self, amt=None):
+        return self._stream.read() if amt is None else self._stream.read(amt)
+    def readinto(self, b):
+        return self._stream.readinto(b)
+    def readline(self, limit=-1):
+        return self._stream.readline(limit)
+    def getheader(self, name, default=None):
+        return self.msg.get(name, default)
+    def getheaders(self):
+        return list(self.msg.items())
+    def info(self):
+        return self.msg
+    def getcode(self):
+        return self.status
+    def isclosed(self):
+        return self.closed
+    def close(self):
+        self._stream.close()
+        super().close()
+
+_OrigHTTPConnection = http.client.HTTPConnection
+
+class _DshHTTPConnection(_OrigHTTPConnection):
+    _scheme = "http"
+    def __init__(self, host, port=None, timeout=None, **kwargs):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.sock = None
+        self._resp = None
+    def set_debuglevel(self, level):
+        self.debuglevel = level
+    def connect(self):
+        pass
+    def close(self):
+        self._resp = None
+    def request(self, method, url, body=None, headers=None, **kwargs):
+        if url.startswith(("http://", "https://")):
+            full_url = url
+        else:
+            netloc = self.host if self.port is None else f"{self.host}:{self.port}"
+            full_url = f"{self._scheme}://{netloc}{url if url.startswith('/') else '/' + url}"
+        xhr = XMLHttpRequest.new()
+        xhr.open(method, full_url, False)
+        xhr.responseType = "arraybuffer"
+        for k, v in (headers or {}).items():
+            if k.lower() in _FORBIDDEN_HEADERS:
+                continue
+            try:
+                xhr.setRequestHeader(k, str(v))
+            except Exception:
+                pass
+        payload = None
+        if body is not None:
+            if isinstance(body, (bytes, bytearray, memoryview)):
+                payload = Uint8Array.new(bytes(body))
+            elif hasattr(body, "read"):
+                data = body.read()
+                payload = Uint8Array.new(data.encode("utf-8") if isinstance(data, str) else bytes(data))
+            else:
+                payload = str(body)
+        xhr.send(payload)
+        raw_body = bytes(Uint8Array.new(xhr.response).to_py()) if xhr.response is not None else b""
+        self._resp = _DshHTTPResponse(xhr.status, xhr.statusText, xhr.getAllResponseHeaders(), raw_body)
+    def getresponse(self):
+        if self._resp is None:
+            raise http.client.ResponseNotReady()
+        return self._resp
+
+class _DshHTTPSConnection(_DshHTTPConnection):
+    _scheme = "https"
+    default_port = 443
+
+http.client.HTTPConnection = _DshHTTPConnection
+http.client.HTTPSConnection = _DshHTTPSConnection
+http.client._create_https_context = lambda http_version=None: None
+
+try:
+    import pyodide.http as _pyodide_http
+    _orig_pyfetch = _pyodide_http.pyfetch
+    def _dsh_pyfetch(url, **kwargs):
+        return _orig_pyfetch(__dsh_relay_url(str(url)), **kwargs)
+    _pyodide_http.pyfetch = _dsh_pyfetch
+except Exception:
+    pass
 
 class _DshStdin(io.RawIOBase):
     def __init__(self, data):
@@ -372,6 +504,7 @@ async function runPython(args: string[], cwd: string, env: Record<string, string
     const pyEnvObj = py.toPy(pyEnv)
     const pyStdin = py.toPy(stdinBytes)
     let pyResult: PyProxy | undefined
+    inPythonRun = true
     try {
       pyResult = run(mode, target, pyArgv, cwd, pyEnvObj, pyStdin)
       const [code, pyStdout, pyStderr] = pyResult.toJs() as [number, string, string]
@@ -379,6 +512,7 @@ async function runPython(args: string[], cwd: string, env: Record<string, string
       cStderr += errDec.decode()
       return { stdout: `${cStdout}${pyStdout}`, stderr: `${cStderr}${pyStderr}`, exitCode: typeof code === 'number' ? code : 1 }
     } finally {
+      inPythonRun = false
       pyResult?.destroy()
       pyStdin.destroy()
       pyEnvObj.destroy()
