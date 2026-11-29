@@ -356,6 +356,7 @@ test.describe('chrome-only', () => {
     await page.locator('[data-files-path]').first().waitFor({ timeout: 15_000 })
     await page.locator('[data-files-path]').first().click({ button: 'right' })
     await page.getByText('下载为 ZIP').waitFor({ timeout: 10_000 })
+    await expect(page.getByText('在文件夹显示')).toHaveCount(0)
     const download = page.waitForEvent('download')
     await page.getByText('下载为 ZIP').click()
     expect((await download).suggestedFilename()).toBe('default.zip')
