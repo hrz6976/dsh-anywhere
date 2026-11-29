@@ -38,9 +38,10 @@ const T = zh
       export: '导出工作区', exportDesc: '把默认工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '下载 ZIP',
       reset: '清空浏览器数据', resetDesc: '删除此浏览器中保存的工作区文件、会话、设置与密钥，然后重新加载。', resetBtn: '清空…',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
-      finishTitle: '完成 DeepSeek 登录', finishBody: '在登录页确认后，浏览器会跳转到一个无法打开的 http://127.0.0.1:… 页面。复制它的完整地址，粘贴到下面。',
+      finishTitle: '完成 DeepSeek 登录', finishBody: '打开 DeepSeek 登录页并确认授权；跳转到一个无法打开的 http://127.0.0.1:… 页面后，复制它的完整地址粘贴到下面。',
+      openSignIn: '打开 DeepSeek 登录页', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
-      menuUpload: '上传文件…', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
+      menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
@@ -51,9 +52,10 @@ const T = zh
       export: 'Export workspace', exportDesc: 'Download the default workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Download ZIP',
       reset: 'Clear browser data', resetDesc: 'Delete the workspace files, sessions, settings and keys saved in this browser, then reload.', resetBtn: 'Clear…',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
-      finishTitle: 'Finish DeepSeek sign-in', finishBody: 'After you approve, the sign-in tab lands on an http://127.0.0.1:… page that fails to load. Copy its full address and paste it below.',
+      finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Open the DeepSeek sign-in page and approve; when it lands on an unreachable http://127.0.0.1:… page, copy its full address and paste it below.',
+      openSignIn: 'Open DeepSeek sign-in', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
-      menuUpload: 'Upload files…', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
+      menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -185,16 +187,34 @@ function DataRows() {
   return <><StorageRow /><ImportRow /><ExportRow /><ResetRow /></>
 }
 
-// ── Overlay: paste the loopback callback address ────────────────────────────
+// ── Overlay: open sign-in link (for iOS/blocked popups) and paste loopback callback ──
+interface PendingSignIn {
+  readonly callbackOrigin: string
+  readonly authorizeUrl?: string
+}
+
 const pending = (() => {
-  let current: SignInEvent | null = null
+  let current: PendingSignIn | null = null
   const listeners = new Set<() => void>()
+  const emit = (): void => { for (const l of listeners) l() }
   return {
     get: () => current,
-    set: (value: SignInEvent | null) => { current = value; for (const l of listeners) l() },
+    set: (value: PendingSignIn | null) => { current = value; emit() },
+    setAuthorizeUrl: (authorizeUrl: string | undefined) => {
+      if (current === null || current.authorizeUrl === authorizeUrl) return
+      current = authorizeUrl === undefined ? { callbackOrigin: current.callbackOrigin } : { ...current, authorizeUrl }
+      emit()
+    },
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   }
 })()
+
+const signInLinkStyle: CSSProperties = {
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+  marginBottom: 12, padding: '6px 12px', borderRadius: 8, fontSize: 13, fontWeight: 500,
+  textDecoration: 'none', color: 'var(--dsw-alias-brand-primary, #4d6bfe)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+}
 
 function FinishSignInModal() {
   const event = useSyncExternalStore(pending.subscribe, pending.get)
@@ -207,6 +227,11 @@ function FinishSignInModal() {
         <Button variant="outline" onClick={close}>{T.cancel}</Button>
         <Button variant="primary" disabled={busy || value.trim() === ''} onClick={() => { run(async () => { await api()!.deliverCallback(value); close() }) }}>{busy ? T.working : T.finish}</Button>
       </>}>
+      <div style={{ marginBottom: 4 }}>
+        {event?.authorizeUrl
+          ? <a href={event.authorizeUrl} target="_blank" rel="noopener noreferrer" style={signInLinkStyle}>{T.openSignIn} ↗</a>
+          : <div style={{ ...note(false), marginBottom: 8 }}>{T.preparingSignIn}</div>}
+      </div>
       <Input type="url" autoFocus value={value} placeholder={`${event?.callbackOrigin ?? 'http://127.0.0.1'}/oauth/callback?code=…`}
         onChange={(e) => { setValue(e.currentTarget.value) }} style={{ width: '100%' }} />
       {message ? <div role="status" style={{ ...note(message.error), marginTop: 8 }}>{message.text}</div> : null}
@@ -291,7 +316,18 @@ export function apply(ctx: Context): void {
   if (browser === undefined) return
   const stop = browser.onEvent((event) => {
     // Only a rewritten (non-loopback page) callback needs the paste step.
-    if (event.event === 'account-sign-in-started' && event.rewritten) pending.set(event)
+    if (event.event === 'account-sign-in-started' && event.rewritten) {
+      pending.set({ callbackOrigin: event.callbackOrigin })
+    }
   })
   effect(() => stop, 'dsh-browser: sign-in events')
+
+  const onAccountChange = (ctx as unknown as {
+    on(event: string, listener: (snapshot: { view?: { attempt?: { phase?: string; authorizeUrl?: string } } }) => void): () => void
+  }).on('account-ui/change', (snapshot) => {
+    const attempt = snapshot?.view?.attempt
+    if (attempt?.authorizeUrl) pending.setAuthorizeUrl(attempt.authorizeUrl)
+    else if (attempt && ['succeeded', 'failed', 'expired', 'cancelled'].includes(attempt.phase ?? '')) pending.set(null)
+  })
+  effect(() => onAccountChange, 'dsh-browser: sign-in authorize url')
 }

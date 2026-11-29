@@ -12,7 +12,7 @@ import {
   IMAGE_FILE_NAME,
 } from '#dsh-runtime/client/index.ts'
 import {
-  deliverCallback, listenForBroadcastCallbacks, resolveHostConfig,
+  deliverCallback, listenForBroadcastCallbacks, resolveHostConfig, suppressIosBlankPopup,
 } from './account-bridge.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
 import { trackBoot } from './boot-progress.ts'
@@ -33,6 +33,7 @@ if (new URLSearchParams(location.search).has('preview-fixture')) {
   overlays = (await chooseWorkerHostSource({ image })).overlays
 }
 
+suppressIosBlankPopup()
 const config = resolveHostConfig()
 const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
 const ctrl = createControlClient(worker, config)

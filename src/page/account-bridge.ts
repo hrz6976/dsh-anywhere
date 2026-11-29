@@ -21,6 +21,26 @@ export function resolveHostConfig(): BrowserHostConfig {
   return { loopbackCallbackOrigin: isLoopbackHttpOrigin(location.origin) ? null : DEFAULT_LOOPBACK_CALLBACK_ORIGIN }
 }
 
+const isIOS = (): boolean =>
+  /iPad|iPhone|iPod/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+
+/**
+ * Upstream `BrowserLogin` preopens `window.open('about:blank', '_blank')` synchronously on click
+ * and navigates it after `startSignIn` resolves. On iOS Safari / standalone PWAs that blank tab
+ * steals focus (suspending the opener) and cannot be navigated across views, leaving the user
+ * stuck on `about:blank`. Suppress the blank preopen on iOS so the sign-in modal stays in the
+ * foreground and offers a direct link once `authorizeUrl` arrives.
+ */
+export function suppressIosBlankPopup(): void {
+  if (!isIOS()) return
+  const nativeOpen = window.open.bind(window)
+  window.open = function patchedOpen(url?: string | URL, target?: string, features?: string): Window | null {
+    if (url === 'about:blank' || (url instanceof URL && url.href === 'about:blank')) return null
+    return nativeOpen(url, target, features)
+  }
+}
+
 export interface CallbackDelivery {
   call<T>(op: 'oauthCallback', payload: { href: string }): Promise<T>
 }
