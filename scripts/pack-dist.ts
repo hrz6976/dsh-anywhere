@@ -8,6 +8,7 @@
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -157,7 +158,19 @@ const anchor = html.indexOf('<script type="module"')
 if (anchor === -1) throw new Error('index.html missing module script entry tag')
 html = `${html.slice(0, anchor)}<script type="module" crossorigin src="${versioned('./dsh-browser/bootstrap.js')}"></script>${html.slice(anchor)}`
 const bootScreen = readFileSync(join(PROJECT_ROOT, 'src/page/boot-screen.html'), 'utf8')
-html = html.replace('<body>', '<body>' + bootScreen.replace('IMAGE_BYTES', String(packResult.image.byteLength)))
+const whaleAtlas = pageAssets.find(asset => asset.url.startsWith('plugins/@deepseek-ai/dsh-client-ui-brand-official/assets/breach-atlas-'))
+if (whaleAtlas === undefined) throw new Error('home whale atlas was not published as a page asset')
+// The boot screen is static HTML shown before any client code runs, so upstream's wordmark is rendered once here.
+const primitivesDir = join(DSH_REPO, 'packages/client/ui-primitives')
+const requireFromPrimitives = createRequire(join(primitivesDir, 'package.json'))
+const React = requireFromPrimitives('react') as { createElement: (type: unknown, props: object) => unknown }
+const { renderToStaticMarkup } = requireFromPrimitives('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string }
+Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the classic `React.createElement` runtime.
+const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
+html = html.replace('<body>', '<body>' + bootScreen
+  .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
+  .replace('IMAGE_BYTES', String(packResult.image.byteLength))
+  .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
 
 const manifestPath = join(DIST_DIR, 'manifest.webmanifest')
