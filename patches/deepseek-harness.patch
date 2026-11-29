@@ -1,3 +1,15 @@
+diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
+index b587f982b..f5e9213ef 100644
+--- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
++++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
+@@ -105,7 +105,6 @@ export function Deliverables({
+         <span>{t('presented.hostError')}</span>
+         <Button size="sm" onClick={() => { void reloadPresentedHost() }}>{t('presented.retry')}</Button>
+       </div>}
+-      {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
+       <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
+         {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
+           phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
 index c064fb294..56a026993 100644
 --- a/packages/core/tools/src/json-schema.ts

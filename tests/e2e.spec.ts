@@ -280,6 +280,7 @@ test.describe('chrome-only', () => {
     // Ensure the deliverables card renders without the host-error banner.
     await page.getByText('done').first().waitFor({ timeout: 15_000 })
     await expect(page.getByText('无法读取主机桌面信息')).toHaveCount(0)
+    await expect(page.getByText('此主机没有可用的桌面', { exact: false })).toHaveCount(0)
   })
 
   test('permissions', async ({ page }) => {
