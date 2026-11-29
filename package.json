@@ -21,7 +21,43 @@
       "bitbucket.org",
       "gitee.com",
       "git.sr.ht"
-    ]
+    ],
+    "pythonWheels": {
+      "packages": [
+        "et-xmlfile",
+        "openpyxl",
+        "typing-extensions",
+        "python-docx",
+        "xlsxwriter",
+        "python-pptx",
+        "pypdf",
+        "seaborn",
+        "tabulate",
+        "markdown",
+        "toml",
+        "json5",
+        "python-dotenv",
+        "xmltodict",
+        "qrcode",
+        "pyjwt"
+      ],
+      "imports": {
+        "openpyxl": { "packages": ["et-xmlfile", "openpyxl"], "pyodide": [] },
+        "docx": { "packages": ["typing-extensions", "python-docx"], "pyodide": ["lxml"] },
+        "pptx": { "packages": ["typing-extensions", "xlsxwriter", "python-pptx"], "pyodide": ["lxml", "pillow"] },
+        "xlsxwriter": { "packages": ["xlsxwriter"], "pyodide": [] },
+        "pypdf": { "packages": ["pypdf"], "pyodide": [] },
+        "seaborn": { "packages": ["seaborn"], "pyodide": ["numpy", "pandas", "matplotlib"] },
+        "tabulate": { "packages": ["tabulate"], "pyodide": [] },
+        "markdown": { "packages": ["markdown"], "pyodide": [] },
+        "toml": { "packages": ["toml"], "pyodide": [] },
+        "json5": { "packages": ["json5"], "pyodide": [] },
+        "dotenv": { "packages": ["python-dotenv"], "pyodide": [] },
+        "xmltodict": { "packages": ["xmltodict"], "pyodide": [] },
+        "qrcode": { "packages": ["qrcode"], "pyodide": ["pillow"] },
+        "jwt": { "packages": ["pyjwt"], "pyodide": [] }
+      }
+    }
   },
   "scripts": {
     "patch:upstream": "bash scripts/apply-upstream-patch.sh",

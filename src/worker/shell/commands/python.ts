@@ -47,7 +47,7 @@ interface Pyodide {
   runPython(code: string, options?: { globals?: unknown }): unknown
   runPythonAsync(code: string): Promise<unknown>
   loadPackagesFromImports(code: string, options?: { messageCallback?: (message: string) => void }): Promise<unknown>
-  loadPackage(names: string | string[]): Promise<unknown>
+  loadPackage(names: string | string[], options?: { messageCallback?: (message: string) => void }): Promise<unknown>
   setStdout(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
   setStderr(options: { write: (bytes: Uint8Array) => number; isatty?: boolean }): void
   setStdin(options: { read: (buffer: Uint8Array) => number; isatty?: boolean }): void
@@ -57,6 +57,102 @@ interface Pyodide {
 interface PythonRuntime {
   py: Pyodide
   run: PyRunner
+  findImports: (source: string) => PyProxy
+  installWheel: (bytes: PyProxy) => void
+}
+
+interface WheelSpec {
+  readonly wheels: readonly string[]
+  readonly pyodide: readonly string[]
+}
+
+interface WheelsManifest {
+  readonly imports: Readonly<Record<string, WheelSpec>>
+  readonly packages?: Readonly<Record<string, WheelSpec>>
+}
+
+let wheelsManifestPromise: Promise<{ base: URL; manifest: WheelsManifest } | null> | undefined
+const installedWheels = new Set<string>()
+
+const normalizePackageName = (spec: string): string =>
+  (spec.split(/[<>=!~[;]/, 1)[0] ?? spec).trim().toLowerCase().replace(/[-_.]+/g, '-')
+
+function loadWheelsManifest(): Promise<{ base: URL; manifest: WheelsManifest } | null> {
+  wheelsManifestPromise ??= (async () => {
+    if (typeof self === 'undefined' || typeof self.location?.href !== 'string') return null
+    const base = new URL('../wheels/', self.location.href)
+    try {
+      const res = await fetch(new URL('manifest.json', base))
+      if (!res.ok) return null
+      const manifest = await res.json() as WheelsManifest
+      return { base, manifest }
+    } catch {
+      return null
+    }
+  })()
+  return wheelsManifestPromise
+}
+
+async function installWheelSpecs(
+  rt: PythonRuntime,
+  base: URL,
+  specs: readonly WheelSpec[],
+  onMessage: (message: string) => void,
+): Promise<void> {
+  const pyodideDeps = new Set<string>()
+  const wheelsToInstall: string[] = []
+  const seenWheels = new Set<string>()
+  for (const spec of specs) {
+    for (const dep of spec.pyodide) pyodideDeps.add(dep)
+    for (const whl of spec.wheels) {
+      if (!installedWheels.has(whl) && !seenWheels.has(whl)) {
+        seenWheels.add(whl)
+        wheelsToInstall.push(whl)
+      }
+    }
+  }
+  if (pyodideDeps.size > 0) await rt.py.loadPackage([...pyodideDeps], { messageCallback: onMessage })
+  if (wheelsToInstall.length === 0) return
+
+  const fetched = await Promise.all(wheelsToInstall.map(async (whl) => {
+    const res = await fetch(new URL(whl, base))
+    if (!res.ok) throw new Error(`Failed to fetch wheel ${whl}: HTTP ${String(res.status)}`)
+    return { whl, bytes: new Uint8Array(await res.arrayBuffer()) }
+  }))
+  for (const { whl, bytes } of fetched) {
+    const pyBytes = rt.py.toPy(bytes)
+    try {
+      rt.installWheel(pyBytes)
+      installedWheels.add(whl)
+    } finally {
+      pyBytes.destroy()
+    }
+  }
+}
+
+async function loadLocalWheels(
+  rt: PythonRuntime,
+  source: string,
+  extraImports: readonly string[],
+  onMessage: (message: string) => void,
+): Promise<void> {
+  const foundProxy = rt.findImports(source)
+  let imports: string[]
+  try {
+    imports = [...(foundProxy.toJs() as Iterable<string>), ...extraImports]
+  } finally {
+    foundProxy.destroy()
+  }
+  if (imports.length === 0) return
+  const loaded = await loadWheelsManifest()
+  if (loaded === null) return
+
+  const specs: WheelSpec[] = []
+  for (const name of imports) {
+    const spec = loaded.manifest.imports[name]
+    if (spec !== undefined) specs.push(spec)
+  }
+  if (specs.length > 0) await installWheelSpecs(rt, loaded.base, specs, onMessage)
 }
 
 // Emscripten (WASI) errno values.
@@ -212,13 +308,15 @@ function loadPython(): Promise<PythonRuntime> {
       py.FS.mount(fsType, { root: DSH_TMP }, '/tmp')
     }
     const runnerGlobals = py.toPy({ __dsh_relay_url: (u: string) => relayFetchUrl(u).target })
-    let run: PyRunner
+    let helpers: PyProxy | undefined
     try {
-      run = py.runPython(RUNNER, { globals: runnerGlobals }) as PyRunner
+      helpers = py.runPython(RUNNER, { globals: runnerGlobals }) as PyProxy
+      const [run, findImports, installWheel] = helpers.toJs() as [PyRunner, (s: string) => PyProxy, (b: PyProxy) => void]
+      return { py, run, findImports, installWheel }
     } finally {
+      helpers?.destroy()
       runnerGlobals.destroy()
     }
-    return { py, run }
   })()
   pyodidePromise.catch(() => { pyodidePromise = undefined })
   return pyodidePromise
@@ -232,7 +330,7 @@ const serialize = <T>(task: () => Promise<T>): Promise<T> => {
 }
 
 const RUNNER = `
-import email.parser, http.client, io, os, sys, runpy, traceback
+import email.parser, http.client, importlib, io, os, site, sys, runpy, traceback, zipfile
 from js import XMLHttpRequest, Uint8Array
 
 _FORBIDDEN_HEADERS = frozenset({
@@ -445,7 +543,22 @@ def __dsh_run(mode, target, argv, cwd, env, stdin_data):
             pass
     return [code, out_buf.decode("utf-8", "replace"), err_buf.decode("utf-8", "replace")]
 
-__dsh_run
+def __dsh_find_imports(source):
+    if not source:
+        return []
+    try:
+        from pyodide.code import find_imports
+        return list(find_imports(source))
+    except Exception:
+        return []
+
+def __dsh_install_wheel(wheel_bytes):
+    target = site.getsitepackages()[0]
+    with zipfile.ZipFile(io.BytesIO(bytes(wheel_bytes))) as zf:
+        zf.extractall(target)
+    importlib.invalidate_caches()
+
+[__dsh_run, __dsh_find_imports, __dsh_install_wheel]
 `
 
 const encoder = new TextEncoder()
@@ -482,23 +595,27 @@ async function runPython(args: string[], cwd: string, env: Record<string, string
   else { mode = 'code'; target = new TextDecoder().decode(stdinBytes); argv = ['']; stdinBytes = new Uint8Array() }
 
   return await serialize(async () => {
-    const { py, run } = await loadPython()
+    const rt = await loadPython()
+    const { py, run } = rt
     const outDec = new TextDecoder()
     const errDec = new TextDecoder()
     let cStdout = ''
     let cStderr = ''
     py.setStdout({ isatty: false, write: (bytes) => { cStdout += outDec.decode(bytes, { stream: true }); return bytes.length } })
     py.setStderr({ isatty: false, write: (bytes) => { cStderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
-    // Auto-load packages the script imports (numpy, pandas, …).
+    // Auto-load local lazy wheels (office/PDF) and Pyodide built-in packages (numpy, pandas, …).
     let source = target
     if (mode === 'path') {
       try { source = new TextDecoder().decode(requireActiveVfs().readFileSync(vfsPath(target, cwd)) as Uint8Array) } catch { source = '' }
     }
-    await py.loadPackagesFromImports(source, {
-      messageCallback: (m: string) => {
-        if (!m.includes('already loaded')) cStderr += `${m}\n`
-      },
-    }).catch(() => undefined)
+    const logPackage = (m: string): void => {
+      if (!m.includes('already loaded')) cStderr += `${m}\n`
+    }
+    const extraImports = mode === 'module' && target !== '' ? [target.split('.')[0]!] : []
+    await loadLocalWheels(rt, mode === 'module' ? '' : source, extraImports, logPackage).catch((err: unknown) => {
+      cStderr += `python: wheel load warning: ${err instanceof Error ? err.message : String(err)}\n`
+    })
+    await py.loadPackagesFromImports(source, { messageCallback: logPackage }).catch(() => undefined)
     const pyEnv = { TMPDIR: '/tmp', ...env }
     const pyArgv = py.toPy(argv)
     const pyEnvObj = py.toPy(pyEnv)
@@ -525,26 +642,47 @@ async function pip(args: string[]) {
   const [sub, ...rest] = args
   if (sub !== 'install') return { stdout: '', stderr: 'pip: only `pip install <pkg>…` is supported (micropip)\n', exitCode: 2 }
   const packages = rest.filter(a => !a.startsWith('-'))
+  if (packages.length === 0) return { stdout: '', stderr: 'pip: no packages specified\n', exitCode: 2 }
   return await serialize(async () => {
-    const { py } = await loadPython()
+    const rt = await loadPython()
+    const { py } = rt
     const outDec = new TextDecoder()
     const errDec = new TextDecoder()
     let stderr = ''
     py.setStdout({ isatty: false, write: (bytes) => { outDec.decode(bytes, { stream: true }); return bytes.length } })
     py.setStderr({ isatty: false, write: (bytes) => { stderr += errDec.decode(bytes, { stream: true }); return bytes.length } })
-    await py.loadPackage('micropip')
-    const pyPkgs = py.toPy(packages)
-    py.globals.set('__dsh_pkgs', pyPkgs)
+
+    const loaded = await loadWheelsManifest()
+    const localSpecs: WheelSpec[] = []
+    const remotePackages: string[] = []
+    for (const raw of packages) {
+      const spec = loaded?.manifest.packages?.[normalizePackageName(raw)]
+      if (spec !== undefined) localSpecs.push(spec)
+      else remotePackages.push(raw)
+    }
+
     try {
-      await py.runPythonAsync('import micropip\nawait micropip.install(list(__dsh_pkgs))')
+      if (loaded !== null && localSpecs.length > 0) {
+        await installWheelSpecs(rt, loaded.base, localSpecs, (m) => {
+          if (!m.includes('already loaded')) stderr += `${m}\n`
+        })
+      }
+      if (remotePackages.length > 0) {
+        await py.loadPackage('micropip')
+        const pyPkgs = py.toPy(remotePackages)
+        py.globals.set('__dsh_pkgs', pyPkgs)
+        try {
+          await py.runPythonAsync('import micropip\nawait micropip.install(list(__dsh_pkgs))')
+        } finally {
+          py.globals.delete?.('__dsh_pkgs')
+          pyPkgs.destroy()
+        }
+      }
       stderr += errDec.decode()
       return { stdout: `Successfully installed ${packages.join(' ')}\n`, stderr, exitCode: 0 }
     } catch (error) {
       stderr += errDec.decode()
       return { stdout: '', stderr: `${stderr}${error instanceof Error ? error.message : String(error)}\n`, exitCode: 1 }
-    } finally {
-      py.globals.delete?.('__dsh_pkgs')
-      pyPkgs.destroy()
     }
   })
 }
