@@ -76,10 +76,42 @@ jobs:
           path: dist
           retention-days: 7
 
-  # Chrome runs every scenario; the WebKit project only repeats the cross-engine subset (run it locally).
   e2e:
     needs: build
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chrome, webkit]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: dist
+          path: dist
+      - run: npx playwright install --with-deps ${{ matrix.project }}
+      - run: npx playwright test --project ${{ matrix.project }} --grep-invert @network
+      - if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: playwright-report-${{ matrix.project }}
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+
+  # Tests that reach jsDelivr, PyPI, GitHub or platform.deepseek.com: reported, never blocking.
+  e2e-network:
+    needs: build
+    runs-on: ubuntu-24.04
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -94,14 +126,11 @@ jobs:
           name: dist
           path: dist
       - run: npx playwright install --with-deps chrome
-      - run: npx playwright test --project chrome --grep-invert @network
-      # Tests that reach jsDelivr, PyPI, GitHub or platform.deepseek.com: reported, never blocking.
-      - continue-on-error: true
-        run: npx playwright test --project chrome --grep @network
+      - run: npx playwright test --project chrome --grep @network
       - if: failure()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: playwright-report
+          name: playwright-report-network
           path: |
             playwright-report
             test-results
