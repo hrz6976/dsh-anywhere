@@ -11,7 +11,7 @@
  *   CORS proxy (falling back to direct `fetch` when no relay is configured).
  */
 import { Bash, type BashOptions, type CustomCommand, type IFileSystem } from 'just-bash/browser'
-import { resolveRelayBase } from '../../shared/protocol.ts'
+import { relayFetchUrl } from '../../shared/protocol.ts'
 import { archiveCommands } from './commands/archive.ts'
 import { gitCommand } from './commands/git.ts'
 import { pdftotextCommand } from './commands/pdftotext.ts'
@@ -29,13 +29,7 @@ const vfsFileSystem = new VfsFileSystem()
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 
 const shellFetch: NonNullable<BashOptions['fetch']> = async (url, options = {}) => {
-  const origin = typeof self !== 'undefined' && typeof self.location?.origin === 'string' ? self.location.origin : ''
-  const relayBase = origin === '' ? '' : resolveRelayBase(origin)
-  const parsed = new URL(url)
-  const useRelay = relayBase !== '' && (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== origin
-  const target = useRelay
-    ? `${relayBase}/fetch?url=${encodeURIComponent(url)}${options.followRedirects === false ? '&redirect=manual' : ''}`
-    : url
+  const { target, relayed: useRelay } = relayFetchUrl(url, options.followRedirects !== false)
 
   const method = (options.method ?? 'GET').toUpperCase()
   const controller = new AbortController()

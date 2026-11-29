@@ -10,6 +10,7 @@
 import { getCommandNames, getNetworkCommandNames } from 'just-bash/browser'
 import * as upstream from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
 import { WorkerChildProcess, type WorkerSpawnOptions } from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
+import { registerProcess, releaseProcess } from '#dsh-runtime/node/process-table.ts'
 import { parseLandlockArguments } from '#dsh-runtime/shell/process/landlock.ts'
 import { rgPath } from '#dsh-runtime/node/external_packages/ripgrep.ts'
 import { CUSTOM_COMMANDS, createShell } from './runner.ts'
@@ -46,8 +47,6 @@ function shellJob(argv: readonly string[]): ShellJob | undefined {
   return { script: [name, ...args].map(quote).join(' '), positional: [] }
 }
 
-let nextPid = 20_000
-
 function environmentOf(env: WorkerSpawnOptions['env']): Record<string, string> {
   const source = env ?? (globalThis as { process?: { env?: Record<string, string> } }).process?.env ?? {}
   return Object.fromEntries(Object.entries(source).filter((e): e is [string, string] => typeof e[1] === 'string'))
@@ -65,11 +64,17 @@ class ShellChildProcess extends WorkerChildProcess {
   private done = false
 
   constructor(job: ShellJob, options: WorkerSpawnOptions, grants: Grants | undefined) {
-    super(nextPid++, stdioOf(options.stdio))
+    const entry = registerProcess()
+    super(entry.pid, stdioOf(options.stdio))
+    entry.process = {
+      interrupt: () => { this.kill(entry.signal ?? 'SIGTERM') },
+      destroy: () => { this.kill(entry.signal ?? 'SIGKILL') },
+    }
     const cwd = options.cwd ?? DSH_ROOT
     // Start after the caller had a chance to attach listeners and write stdin (as upstream does);
     // a macrotask also lets a synchronous `stdin.end()` land first.
     setTimeout(() => {
+      if (this.done) return
       const shell = createShell({ cwd, env: environmentOf(options.env), grants })
       shell.exec(job.script, {
         cwd,
@@ -99,6 +104,7 @@ class ShellChildProcess extends WorkerChildProcess {
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.done) return
     this.done = true
+    releaseProcess(this.pid)
     this.exitCode = code
     this.signalCode = signal
     this.stdout?.finish()

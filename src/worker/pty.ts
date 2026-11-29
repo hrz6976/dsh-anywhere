@@ -9,6 +9,7 @@
  *
  * Not a real TTY: full-screen programs and interactive prompts are unavailable.
  */
+import { registerProcess, releaseProcess } from '#dsh-runtime/node/process-table.ts'
 import { setGitProgressSink } from './shell/commands/git.ts'
 import { createShell } from './shell/runner.ts'
 
@@ -26,14 +27,12 @@ function emitter<T>() {
   }
 }
 
-let nextPid = 40_000
-
 interface PtyOptions { cwd?: string; env?: Record<string, string | undefined>; cols?: number; rows?: number; name?: string }
 
 const toTerminal = (text: string): string => text.replace(/\r?\n/g, '\r\n')
 
 class WorkerPty {
-  readonly pid = nextPid++
+  readonly pid: number
   readonly process = 'bash'
   cols: number
   rows: number
@@ -49,6 +48,12 @@ class WorkerPty {
   readonly onExit = this.exit.on
 
   constructor(options: PtyOptions) {
+    const entry = registerProcess()
+    this.pid = entry.pid
+    entry.process = {
+      interrupt: () => { this.kill('SIGTERM') },
+      destroy: () => { this.kill('SIGKILL') },
+    }
     this.cols = options.cols ?? 80
     this.rows = options.rows ?? 24
     this.env = Object.fromEntries(Object.entries(options.env ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'))
@@ -143,6 +148,7 @@ class WorkerPty {
 
   kill(_signal?: string): void {
     if (this.exited) return
+    releaseProcess(this.pid)
     this.running?.abort()
     this.exited = true
     this.exit.emit({ exitCode: 0 })

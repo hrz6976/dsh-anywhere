@@ -69,6 +69,19 @@ export function resolveRelayBase(origin: string): string {
   return trimmed.startsWith('/') ? `${origin.replace(/\/+$/, '')}${trimmed}` : trimmed
 }
 
+/** Rewrite cross-origin HTTP(S) URLs through `/_relay/fetch` when a relay is configured. */
+export function relayFetchUrl(url: string, followRedirects = true): { target: string; relayed: boolean } {
+  const origin = typeof self !== 'undefined' && typeof self.location?.origin === 'string' ? self.location.origin : ''
+  const relayBase = origin === '' ? '' : resolveRelayBase(origin)
+  let parsed: URL
+  try { parsed = new URL(url, origin || undefined) } catch { return { target: url, relayed: false } }
+  const relayed = relayBase !== '' && (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== origin
+  const target = relayed
+    ? `${relayBase}/fetch?url=${encodeURIComponent(parsed.href)}${followRedirects ? '' : '&redirect=manual'}`
+    : url
+  return { target, relayed }
+}
+
 /** Default loopback port for the pasted-callback sign-in flow (unused by anything real). */
 export const DEFAULT_LOOPBACK_CALLBACK_ORIGIN = 'http://127.0.0.1:41917'
 
