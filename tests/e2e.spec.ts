@@ -283,6 +283,29 @@ test.describe('chrome-only', () => {
     await expect(page.getByText('此主机没有可用的桌面', { exact: false })).toHaveCount(0)
   })
 
+  test('officePreview', async ({ page }) => {
+    const { zipSync, strToU8 } = await import('fflate')
+    const docx = zipSync({
+      '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+      '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
+      'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello Office Preview</w:t></w:r></w:p></w:body></w:document>'),
+    })
+    const docxB64 = Buffer.from(docx).toString('base64')
+    const results = await mockModel(page, [[
+      { type: 'tool_use', id: 'pres', name: 'present', input: { files: [{ path: 'demo.docx' }] } },
+    ], [{ type: 'text', text: 'ready' }]])
+    await onboard(page)
+    await page.evaluate((b64) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+      { path: 'demo.docx', bytes: Uint8Array.from(atob(b64), c => c.charCodeAt(0)) },
+    ]), docxB64)
+    await send(page, 'show docx')
+    await expect.poll(() => results.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
+    await page.getByRole('button', { name: /demo\.docx/ }).first().click()
+    // Sidebar renders the converted PDF via pdf.js (a <canvas> inside the document preview).
+    await page.locator('canvas').first().waitFor({ timeout: 30_000 })
+    await expect(page.getByText('Office 预览不可用')).toHaveCount(0)
+  })
+
   test('permissions', async ({ page }) => {
     test.setTimeout(120_000)
     const cases: Array<[string, boolean, boolean]> = [['仅可查看', false, false], ['工作区内修改', true, false], ['完全权限', true, true]]
