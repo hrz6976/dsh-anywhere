@@ -11,6 +11,37 @@ index c064fb294..56a026993 100644
    } catch {
      return false
    }
+diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
+index da5424894..52c1c647c 100644
+--- a/packages/experimental/webworker-packer/src/pack.ts
++++ b/packages/experimental/webworker-packer/src/pack.ts
+@@ -104,6 +104,8 @@ export interface PackOptions {
+   readonly workspaces: ReadonlyMap<string, string>
+   /** Directory Node-style dependency resolution walks up from for the roster. */
+   readonly resolveFrom: string
++  /** Publish client package assets beside the page instead of embedding them in the worker image. */
++  readonly emitPageAsset?: (packageName: string, assetPath: string, bytes: Uint8Array) => void
+   /** Config trees to copy in beside the composition. */
+   readonly configTrees?: readonly ConfigTree[]
+   /** Empty directories to create; defaults to `home/`, `workspace/`, `tmp/`. */
+@@ -572,8 +574,15 @@ function materialize(
+       // minus the workspace exclude table (no sources, no dist: the page
+       // serves its own assets).
+       const published = Array.isArray(manifest.files) ? publishedFilter(manifest.files) : undefined
+-      collectTree(directory, files, prefix, relativePath =>
+-        !workspaceExcluded(relativePath) && (published === undefined || published(relativePath)))
++      const exports = manifest.exports as Record<string, unknown> | undefined
++      collectTree(directory, files, prefix, relativePath => {
++        if (workspaceExcluded(relativePath) || (published !== undefined && !published(relativePath))) return false
++        if (options.emitPageAsset && exports?.['./assets/*'] === './lib/assets/*' && relativePath.startsWith('lib/assets/')) {
++          options.emitPageAsset(name, relativePath.slice('lib/assets/'.length), readFileSync(join(directory, relativePath)))
++          return false
++        }
++        return true
++      })
+     } else {
+       collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
+     }
 diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
 index 788120c22..b0d760d60 100644
 --- a/packages/experimental/webworker-runtime/src/index.ts
@@ -24,7 +55,7 @@ index 788120c22..b0d760d60 100644
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1..bc9098825 100644
+index eaf801ac1..2fdfe524f 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
@@ -35,7 +66,16 @@ index eaf801ac1..bc9098825 100644
  import { setActiveVfs } from './storage/active.ts'
  import { setTextViewer } from './shell/process/xdg-open.ts'
  import { packPackageAssets } from './package-assets.ts'
-@@ -124,6 +125,10 @@ export interface WorkerHostOptions {
+@@ -93,6 +94,8 @@ export interface WorkerHostOptions {
+   readonly requestListener: () => Promise<RequestListener>
+   /** Image bytes, or the URL the worker fetches them from. */
+   readonly image: Uint8Array | string
++  /** Optional pass-through transform for observing the compressed base image. */
++  readonly imageStream?: TransformStream<Uint8Array, Uint8Array>
+   /** Ordered data overlays applied after the base image and before boot. */
+   readonly overlays?: readonly (Uint8Array | string)[]
+   /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
+@@ -124,6 +127,10 @@ export interface WorkerHostOptions {
    readonly unaryApiLane?: 'route' | 'direct'
    /** Channel back to the page; defaults to the worker global scope. */
    readonly channel?: TunnelPort
@@ -46,9 +86,31 @@ index eaf801ac1..bc9098825 100644
  }
  
  /** The assembled worker host. */
-@@ -192,13 +197,20 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-         readImage(options.image),
-         Promise.all((options.overlays ?? []).map(readImage)),
+@@ -153,14 +160,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+   return { postMessage: (message, transfer) => { post(message, transfer) } }
+ }
+ 
+-async function readImage(image: Uint8Array | string): Promise<Uint8Array> {
++async function readImage(image: Uint8Array | string, stream?: TransformStream<Uint8Array, Uint8Array>): Promise<Uint8Array> {
+   if (typeof image !== 'string') return await inflateImage(image, 'the image bytes given to createWorkerHost')
+   const response = await fetch(image)
+   if (!response.ok) throw new Error(`webworker host: image fetch failed with ${String(response.status)} for ${image}`)
+   if (response.body === null) throw new Error(`webworker host: image response for ${image} carried no body`)
+   // Inflated off the response stream: the archive is built while the rest of the
+   // image is still arriving.
+-  return await inflateImageStream(response.body, image)
++  return await inflateImageStream(stream ? response.body.pipeThrough(stream) : response.body, image)
+ }
+ 
+ /**
+@@ -189,16 +196,23 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       const processShim = installProcessGlobal({ cwd: root, env: { DSH_HOME: home, HOME: home, ...options.env } })
+ 
+       const [bytes, overlays] = await Promise.all([
+-        readImage(options.image),
+-        Promise.all((options.overlays ?? []).map(readImage)),
++        readImage(options.image, options.imageStream),
++        Promise.all((options.overlays ?? []).map(overlay => readImage(overlay))),
        ])
 -      const mounted = loadVfsImage(bytes, root)
 +      const mounted = loadVfsImage(

@@ -39,6 +39,10 @@ const relayBase = resolveRelayBase(self.location.origin)
 setDefaultGitCorsProxy(relayBase === '' ? null : `${relayBase}/git`)
 
 let host: WorkerHost | undefined
+let controlPort: MessagePort | undefined
+function reportBoot(phase: Extract<ControlEvent, { event: 'boot' }>['phase'], bytes?: number): void {
+  controlPort?.postMessage({ event: 'boot', phase, bytes } satisfies ControlEvent)
+}
 let shellRole = false
 const pending: unknown[] = []
 // Lazy: shell child Workers load this same bundle and must not probe storage.
@@ -101,23 +105,44 @@ function isControlHandshake(data: unknown): data is ControlHandshake {
 }
 
 function startHost(image: string, overlays: string[]): void {
+  reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void mirrorReady().then((mirror) => {
+    let bytes = 0
+    let lastReport = 0
+    reportBoot('download', 0)
     const created = createWorkerHost({
       staticModules: extendNodeBuiltins(createNodeBuiltins()),
       staticModulePrefixes: REPLACED_PREFIXES,
       requestListener: whenRequestListener,
       alsCausality,
       image,
+      imageStream: new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength
+          const now = performance.now()
+          if (now - lastReport >= 80) {
+            reportBoot('download', bytes)
+            lastReport = now
+          }
+          controller.enqueue(chunk)
+        },
+        flush() {
+          reportBoot('download', bytes)
+          reportBoot('unpack')
+        },
+      }),
       overlays,
       sink: mirror.sink,
       hydrate: async (vfs, root) => {
+        reportBoot('restore')
         const stats = await mirror.hydrate(vfs, root)
         // The terminal resolves its shell as an executable file; the Worker shell answers to both.
         for (const shell of ['/bin/bash', '/bin/sh']) {
           if (!vfs.existsSync(shell)) vfs.seed(shell, new Uint8Array(), { mode: 0o755 })
         }
         console.info(`dsh-browser: hydrated VFS from ${mirror.backend} (files=${String(stats.files)}, dirs=${String(stats.directories)}, seededWorkspace=${String(stats.seededDefaultWorkspace)})`)
+        reportBoot('host')
       },
     })
     host = created
@@ -126,8 +151,8 @@ function startHost(image: string, overlays: string[]): void {
     }
     pending.length = 0
     return created.start()
-  }).catch(() => {
-    // start() already reported the failure to the page through tunnel.fail.
+  }).catch((error: unknown) => {
+    controlPort?.postMessage({ event: 'boot-error', message: String(error) } satisfies ControlEvent)
   })
 }
 
@@ -144,6 +169,7 @@ self.addEventListener('message', (event: MessageEvent) => {
 
   if (isControlHandshake(data)) {
     const { port, config } = data
+    controlPort = port
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)
     return

@@ -4,7 +4,7 @@
  * Uses a persistent browser profile per test so OPFS `FileSystemSyncAccessHandle` is enabled in
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -145,10 +145,30 @@ async function choosePermission(page: Page, label: string): Promise<void> {
 test('boot', async ({ page }) => {
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  await expect(page.locator('#boot-progress')).toHaveCount(0)
+  const phases = await page.evaluate(() => performance.getEntriesByType('mark')
+    .map(entry => entry.name).filter(name => name.startsWith('dsh:')))
+  expect(phases).toEqual(['dsh:runtime', 'dsh:storage', 'dsh:download', 'dsh:unpack', 'dsh:restore', 'dsh:host', 'dsh:client', 'dsh:mounted'])
   const polyfilled = await page.evaluate(() => typeof Symbol.dispose === 'symbol' && typeof Symbol.asyncDispose === 'symbol')
   expect(polyfilled).toBe(true)
   const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
   expect(status.backend).toBe('opfs')
+})
+
+test('published chat artwork is available offline after installation', async ({ page, context }) => {
+  const dir = 'plugins/@deepseek-ai/dsh-client-ui-chat/assets'
+  const artwork = readdirSync(join(ROOT, '../dist', dir)).find(name => name.startsWith('running-whale@'))
+  expect(artwork).toBeDefined()
+  await page.goto('/')
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  await context.setOffline(true)
+  const width = await page.evaluate(async path => {
+    const image = new Image()
+    image.src = path
+    await image.decode()
+    return image.naturalWidth
+  }, `./${dir}/${encodeURIComponent(artwork!)}`)
+  expect(width).toBeGreaterThan(0)
 })
 
 test('upload', async ({ page }) => {

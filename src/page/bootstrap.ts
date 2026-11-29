@@ -15,6 +15,7 @@ import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig,
 } from './account-bridge.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
+import { trackBoot } from './boot-progress.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
 
@@ -35,6 +36,13 @@ if (new URLSearchParams(location.search).has('preview-fixture')) {
 const config = resolveHostConfig()
 const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
 const ctrl = createControlClient(worker, config)
+const progress = trackBoot(ctrl, worker, () => {
+  if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
+      console.warn('[dsh-browser] Service Worker registration skipped:', err)
+    })
+  }
+})
 const api = createBrowserApi(ctrl)
 const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)
 
@@ -58,11 +66,11 @@ const flush = (): void => { void api.flush().catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
 window.addEventListener('pagehide', flush)
 
-await connectWorkerHost(worker, { image, overlays })
-listenForBroadcastCallbacks(ctrl)
-
-if ('serviceWorker' in navigator) {
-  void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
-    console.warn('[dsh-browser] Service Worker registration skipped:', err)
-  })
+try {
+  await connectWorkerHost(worker, { image, overlays })
+  progress.client()
+} catch (error) {
+  progress.fail(String(error))
+  throw error
 }
+listenForBroadcastCallbacks(ctrl)

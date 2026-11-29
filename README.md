@@ -29,6 +29,18 @@ scripts/             patch:upstream, pack-dist (VFS image + Workbox), local dev 
 tests/e2e.spec.ts    Playwright Test E2E suite (Chrome + WebKit/iPhone 13)
 ```
 
+## Diagnosing startup
+
+In DevTools → Performance, record a reload and inspect the `dsh:` marks under **Timings**.
+Each mark starts a phase: runtime bootstrap, storage probe, archive transfer (with streaming
+decompression), final unpack/mount, workspace restore, host startup, and interface plugins.
+`dsh:mounted` marks the handoff to the application UI. The progress bar counts compressed
+archive bytes read from the network or cache; other steps have labels rather than estimated percentages.
+
+Client plugins' published images and fonts live under `plugins/<package>/assets/`, outside the
+startup archive. The browser requests them when the UI references them. After UI mount the service
+worker precaches the rest for offline use. Host modules remain in the VFS for synchronous imports.
+
 ## Shell
 
 Every process the harness starts (the agent's `bash` tool, glob/grep's `rg`, the terminal panel) runs on

@@ -26,6 +26,7 @@ if (!existsSync(WEB_DIST)) {
 }
 
 const { IMAGE_FILE_NAME } = await import(join(RUNTIME_DIR, 'src/index.ts')) as { IMAGE_FILE_NAME: string }
+const { packageAssetReference } = await import(join(DSH_REPO, 'packages/client/modules/src/assets.ts'))
 const { packVfsImage, collectModuleNames } = await import(join(PACKER_DIR, 'src/pack.ts'))
 const { IMAGE_ENTRY_SEEDS } = await import(join(PACKER_DIR, 'src/rules.ts')) as { IMAGE_ENTRY_SEEDS: readonly string[] }
 const { configTrees, describePack, indexWorkspacePackages, installationManifest } = await import(join(PACKER_DIR, 'src/repository.ts'))
@@ -103,9 +104,16 @@ const homePatch = [
 const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
 
+const pageAssets: { url: string; revision: null }[] = []
 const packResult = packVfsImage({
   profile: 'web',
   roster: [...rosterSet],
+  emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {
+    const target = join(DIST_DIR, 'plugins', packageName, 'assets', assetPath)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, bytes)
+    pageAssets.push({ url: packageAssetReference(packageName, assetPath), revision: null })
+  },
   installation: installationManifest(DSH_REPO),
   workspaces,
   resolveFrom: DSH_REPO,
@@ -148,6 +156,8 @@ html = html.replace(
 const anchor = html.indexOf('<script type="module"')
 if (anchor === -1) throw new Error('index.html missing module script entry tag')
 html = `${html.slice(0, anchor)}<script type="module" crossorigin src="${versioned('./dsh-browser/bootstrap.js')}"></script>${html.slice(anchor)}`
+const bootScreen = readFileSync(join(PROJECT_ROOT, 'src/page/boot-screen.html'), 'utf8')
+html = html.replace('<body>', '<body>' + bootScreen.replace('IMAGE_BYTES', String(packResult.image.byteLength)))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
 
 const manifestPath = join(DIST_DIR, 'manifest.webmanifest')
@@ -195,6 +205,7 @@ const { count, size, warnings } = await injectManifest({
   ],
   globIgnores: ['assets/langs/**'],
   additionalManifestEntries: [
+    ...pageAssets,
     { url: './', revision: buildDigest },
     { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
     { url: versioned('./dsh-browser/worker.js'), revision: null },

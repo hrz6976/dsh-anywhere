@@ -20,16 +20,15 @@ function shortHash(input: string): string {
 }
 
 const CACHE_NAME = `dsh-browser-${shortHash(REVISION_KEY)}`
-const PRECACHE_URLS = MANIFEST.map(entry => typeof entry === 'string' ? entry : entry.url)
 
 sw.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME)
     // Fetch directly so .tar.gz archives keep raw application/gzip bytes without Content-Encoding.
-    await Promise.all(PRECACHE_URLS.map(async (rel) => {
-      const url = new URL(rel, sw.registration.scope)
+    await Promise.all(MANIFEST.map(async entry => {
+      const url = new URL(typeof entry === 'string' ? entry : entry.url, sw.registration.scope)
       try {
-        const res = await fetch(url, { cache: url.searchParams.has('v') ? 'force-cache' : 'no-cache' })
+        const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })
         if (res.ok) await cache.put(url, res)
       } catch {
         // Non-fatal during install; runtime fetch handler fills cache on demand.
