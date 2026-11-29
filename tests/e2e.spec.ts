@@ -143,6 +143,8 @@ async function choosePermission(page: Page, label: string): Promise<void> {
 
 // ── Cross-engine scenarios (Chrome + WebKit iPhone 13) ───────────────────────
 test('boot', async ({ page }) => {
+  const wheelRequests: string[] = []
+  page.on('request', req => { if (req.url().includes('/wheels/')) wheelRequests.push(req.url()) })
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
   await expect(page.locator('#boot-progress')).toHaveCount(0)
@@ -153,6 +155,7 @@ test('boot', async ({ page }) => {
   expect(polyfilled).toBe(true)
   const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
   expect(status.backend).toBe('opfs')
+  expect(wheelRequests).toEqual([])
 })
 
 test('published chat artwork is available offline after installation', async ({ page, context }) => {
@@ -283,27 +286,40 @@ test.describe('chrome-only', () => {
     await expect(page.getByText('此主机没有可用的桌面', { exact: false })).toHaveCount(0)
   })
 
-  test('officePreview', async ({ page }) => {
+  test('officePreview', { tag: '@network' }, async ({ page }) => {
+    test.setTimeout(120_000)
     const { zipSync, strToU8 } = await import('fflate')
     const docx = zipSync({
       '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
       '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
-      'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello Office Preview</w:t></w:r></w:p></w:body></w:document>'),
+      'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Word 预览测试 — Hello DOCX</w:t></w:r></w:p><w:p><w:r><w:t>这是一段中文正文，用于验证浏览器端 Office 渲染效果。</w:t></w:r></w:p></w:body></w:document>'),
     })
-    const docxB64 = Buffer.from(docx).toString('base64')
+    const pptx = zipSync({
+      '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'),
+      '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'),
+      'ppt/_rels/presentation.xml.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>'),
+      'ppt/presentation.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>'),
+      'ppt/slides/slide1.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="685800"/><a:ext cx="7772400" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" sz="3200" b="1"/><a:t>PPT 幻灯片测试 — Hello PPTX</a:t></a:r></a:p><a:p><a:r><a:rPr lang="zh-CN" sz="2000"/><a:t>第一条要点：纯浏览器渲染成功</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'),
+    })
+    const fixtures = [
+      { path: 'demo.docx', b64: Buffer.from(docx).toString('base64') },
+      { path: 'deck.pptx', b64: Buffer.from(pptx).toString('base64') },
+    ]
     const results = await mockModel(page, [[
-      { type: 'tool_use', id: 'pres', name: 'present', input: { files: [{ path: 'demo.docx' }] } },
+      { type: 'tool_use', id: 'pres', name: 'present', input: { files: fixtures.map(f => ({ path: f.path })) } },
     ], [{ type: 'text', text: 'ready' }]])
     await onboard(page)
-    await page.evaluate((b64) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
-      { path: 'demo.docx', bytes: Uint8Array.from(atob(b64), c => c.charCodeAt(0)) },
-    ]), docxB64)
-    await send(page, 'show docx')
+    await page.evaluate((items) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles(
+      items.map(i => ({ path: i.path, bytes: Uint8Array.from(atob(i.b64), c => c.charCodeAt(0)) })),
+    ), fixtures)
+    await send(page, 'show office files')
     await expect.poll(() => results.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
-    await page.getByRole('button', { name: /demo\.docx/ }).first().click()
-    // Sidebar renders the converted PDF via pdf.js (a <canvas> inside the document preview).
-    await page.locator('canvas').first().waitFor({ timeout: 30_000 })
-    await expect(page.getByText('Office 预览不可用')).toHaveCount(0)
+
+    for (const name of ['demo.docx', 'deck.pptx']) {
+      await page.getByRole('button', { name: new RegExp(name.replace('.', '\\.')) }).first().click()
+      await page.locator('canvas').first().waitFor({ timeout: 60_000 })
+      await expect(page.getByText('Office 预览不可用')).toHaveCount(0)
+    }
   })
 
   test('permissions', async ({ page }) => {
@@ -429,6 +445,7 @@ test.describe('chrome-only', () => {
       'python3 -c "print(\'after-close-ok\')"',
       'python3 -c "import urllib.request; html = urllib.request.urlopen(\'https://example.com\').read().decode(); print(\'urllib-ok\' if \'Example Domain\' in html else \'urllib-fail\')"',
       'python3 -c "import requests; r = requests.get(\'https://example.com\'); print(\'requests-ok\' if r.status_code == 200 and \'Example Domain\' in r.text else f\'requests-fail:{r.status_code}\')"',
+      'python3 -c "import openpyxl, docx, pptx, pypdf; wb = openpyxl.Workbook(); wb.active[\'A1\'] = \'xlsx-ok\'; wb.save(\'/tmp/t.xlsx\'); d = docx.Document(); d.add_paragraph(\'docx-ok\'); d.save(\'/tmp/t.docx\'); p = pptx.Presentation(); p.slides.add_slide(p.slide_layouts[0]); p.save(\'/tmp/t.pptx\'); print(openpyxl.load_workbook(\'/tmp/t.xlsx\').active[\'A1\'].value, docx.Document(\'/tmp/t.docx\').paragraphs[0].text, len(pptx.Presentation(\'/tmp/t.pptx\').slides), hasattr(pypdf, \'PdfReader\'))"',
       'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
     ].join('\n')
     const results = await mockModel(page, [
@@ -452,6 +469,7 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('after-close-ok')
     expect(results[0]!.text).toContain('urllib-ok')
     expect(results[0]!.text).toContain('requests-ok')
+    expect(results[0]!.text).toContain('xlsx-ok docx-ok 1 True')
     expect(results[0]!.text).toContain('tab-ok')
     const byId = new Map(results.map(r => [r.id, r]))
     expect(byId.get('par-1')!.error).toBe(false)
