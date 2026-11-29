@@ -7,7 +7,7 @@
  * just-bash ({@link createShell}); anything else (the launcher probe, xdg-open, …) falls through to
  * upstream's implementation unchanged.
  */
-import { getCommandNames } from 'just-bash/browser'
+import { getCommandNames, getNetworkCommandNames } from 'just-bash/browser'
 import * as upstream from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
 import { WorkerChildProcess, type WorkerSpawnOptions } from '#dsh-runtime/node/builtin_modules/implemented/child_process.ts'
 import { parseLandlockArguments } from '#dsh-runtime/shell/process/landlock.ts'
@@ -23,7 +23,7 @@ const quote = (word: string): string => /^[\w@%+=:,./-]+$/.test(word) ? word : `
 
 let commandNames: Set<string> | undefined
 const known = (name: string): boolean => {
-  commandNames ??= new Set([...getCommandNames(), ...CUSTOM_COMMANDS.map(c => c.name)])
+  commandNames ??= new Set([...getCommandNames(), ...getNetworkCommandNames(), ...CUSTOM_COMMANDS.map(c => c.name)])
   return commandNames.has(name)
 }
 

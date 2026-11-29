@@ -338,13 +338,16 @@ test.describe('chrome-only', () => {
   })
 
   test('curl', { tag: '@network' }, async ({ page }) => {
+    const cmd = 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.github.com/zen && curl -sS https://example.com | grep -o "Example Domain" | head -n 1'
     const results = await mockModel(page, [[
-      { type: 'tool_use', id: 'c', name: 'bash', input: { description: 't', command: 'curl -sS -o /dev/null -w "%{http_code}" https://api.github.com/zen' } },
+      { type: 'tool_use', id: 'c', name: 'bash', input: { description: 't', command: cmd } },
     ], [{ type: 'text', text: 'done' }]])
     await onboard(page)
     await send(page, 'curl')
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0]!.error).toBe(false)
     expect(results[0]!.text).toContain('200')
+    expect(results[0]!.text).toContain('Example Domain')
   })
 
   test('python', { tag: '@network' }, async ({ page }) => {
@@ -355,18 +358,38 @@ test.describe('chrome-only', () => {
       'python3 /tmp/t.py && cat py.json && cat /tmp/py_out.txt',
       'printf "管道中文" | python3 -c "import sys; print(sys.stdin.read())"',
       "python3 << 'EOF'\nprint('脚本中文')\nEOF",
+      'echo \'{"b":1,"a":2}\' | python3 -m json.tool',
+      'python3 -c "import sys; sys.stdin.close(); sys.stdout.close(); sys.stderr.close()"',
+      'python3 -c "print(\'after-close-ok\')"',
       'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
     ].join('\n')
-    const results = await mockModel(page, [[{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }], [{ type: 'text', text: 'done' }]])
+    const results = await mockModel(page, [
+      [{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }],
+      [
+        { type: 'tool_use', id: 'par-1', name: 'bash', input: { description: 'p1', command: 'echo \'{"k":"v1"}\' | python3 -m json.tool && python3 -c "import sys; sys.stdout.close()"' } },
+        { type: 'tool_use', id: 'par-2', name: 'bash', input: { description: 'p2', command: 'python3 -c "import sys; sys.path.insert(0, \'/nonexistent\'); print(\'par2-ok\')"' } },
+        { type: 'tool_use', id: 'par-3', name: 'bash', input: { description: 'p3', command: 'python3 -c "import sys; print(\'par3-ok\', \'/nonexistent\' not in sys.path)"' } },
+      ],
+      [{ type: 'text', text: 'done' }],
+    ])
     await onboard(page)
     await send(page, 'python')
-    await expect.poll(() => results.length, { timeout: 120_000 }).toBeGreaterThanOrEqual(1)
+    await expect.poll(() => results.length, { timeout: 120_000 }).toBeGreaterThanOrEqual(4)
     expect(results[0]!.error).toBe(false)
     expect(results[0]!.text).toContain('{"s": 10}')
     expect(results[0]!.text).toContain('你好世界')
     expect(results[0]!.text).toContain('管道中文')
     expect(results[0]!.text).toContain('脚本中文')
+    expect(results[0]!.text).toContain('"a": 2')
+    expect(results[0]!.text).toContain('after-close-ok')
     expect(results[0]!.text).toContain('tab-ok')
+    const byId = new Map(results.map(r => [r.id, r]))
+    expect(byId.get('par-1')!.error).toBe(false)
+    expect(byId.get('par-1')!.text).toContain('"k": "v1"')
+    expect(byId.get('par-2')!.error).toBe(false)
+    expect(byId.get('par-2')!.text).toContain('par2-ok')
+    expect(byId.get('par-3')!.error).toBe(false)
+    expect(byId.get('par-3')!.text).toContain('par3-ok True')
   })
 
   test('pdftotext', { tag: '@network' }, async ({ page }) => {

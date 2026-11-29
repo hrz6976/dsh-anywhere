@@ -28,7 +28,8 @@ const GIT_HOSTS = pkg.config.gitHosts
 const ALLOWED_ORIGINS = pkg.config.allowedOrigins
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 
-const ALLOWED_METHODS = 'GET, POST, OPTIONS'
+const ALLOWED_METHODS = 'GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS'
+const RELAY_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH'])
 const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
 
 const DROP_REQUEST_HEADERS = new Set([
@@ -75,6 +76,7 @@ Same-origin relay for DeepSeek Harness Browser PWA${ALLOWED_ORIGINS[0] ? ` (${AL
 
   /_relay/platform/<path>  -> https://platform.deepseek.com/<path>
   /_relay/harness/<path>   -> https://harness.deepseek.com/<path>
+  /_relay/fetch?url=<url>  -> <url>  (CORS-free HTTP proxy for shell curl)
   /_relay/git/<host>/<repo>/(info/refs|git-upload-pack|git-receive-pack)
                            -> https://<host>/<repo>/...  (git smart HTTP only)
      git hosts: ${GIT_HOSTS.join(', ')}
@@ -138,14 +140,19 @@ function preflight(request, origin) {
   return new Response(null, { status: 204, headers })
 }
 
-function relayResponse(upstream, corsOrigin) {
+function relayResponse(upstream, corsOrigin, { dropEncoding = false, finalUrl = null } = {}) {
   const headers = new Headers()
   const expose = new Set(BASE_EXPOSE_HEADERS)
   for (const [name, value] of upstream.headers) {
     const lower = name.toLowerCase()
     if (DROP_RESPONSE_HEADERS.has(lower) || lower.startsWith('access-control-')) continue
+    if (dropEncoding && (lower === 'content-encoding' || lower === 'content-length')) continue
     headers.append(name, value)
     expose.add(lower)
+  }
+  if (finalUrl) {
+    headers.set('x-dsh-final-url', finalUrl)
+    expose.add('x-dsh-final-url')
   }
   headers.set('cache-control', 'no-store')
   if (corsOrigin !== null) {
@@ -221,6 +228,36 @@ async function relayGit(request, url, subpath, corsOrigin) {
   return relayResponse(upstream, corsOrigin)
 }
 
+async function relayFetch(request, url, corsOrigin) {
+  const raw = url.searchParams.get('url')
+  if (!raw) return text('missing url parameter', 400, corsHeaders(corsOrigin))
+  let target
+  try {
+    target = new URL(raw)
+  } catch {
+    return text('invalid url parameter', 400, corsHeaders(corsOrigin))
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return text('only http and https URLs are supported', 400, corsHeaders(corsOrigin))
+  }
+  const headers = new Headers()
+  for (const [name, value] of request.headers) {
+    const lower = name.toLowerCase()
+    if (DROP_REQUEST_HEADERS.has(lower) || lower === 'accept-encoding') continue
+    if (DROP_REQUEST_PREFIXES.some((p) => lower.startsWith(p))) continue
+    headers.append(name, value)
+  }
+  const init = {
+    method: request.method,
+    headers,
+    body: hasBody(request.method) ? request.body : undefined,
+    redirect: url.searchParams.get('redirect') === 'manual' ? 'manual' : 'follow',
+  }
+  if (init.body !== undefined) init.duplex = 'half'
+  const upstream = await fetch(target.href, init)
+  return relayResponse(upstream, corsOrigin, { dropEncoding: true, finalUrl: upstream.url || target.href })
+}
+
 /** Handle `/_relay/*` requests (shared by Cloudflare Workers and local `scripts/serve.mjs`). */
 export async function handleRelay(request, url = new URL(request.url), prefix = '/_relay') {
   const subpath = url.pathname.slice(prefix.length) || '/'
@@ -233,11 +270,12 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
   if (!allowed) return text('origin not allowed', 403)
 
   if (request.method === 'OPTIONS') return preflight(request, corsOrigin ?? url.origin)
-  if (request.method !== 'GET' && request.method !== 'POST') {
+  if (!RELAY_METHODS.has(request.method)) {
     return text('method not allowed', 405, { ...corsHeaders(corsOrigin), allow: ALLOWED_METHODS })
   }
 
   try {
+    if (subpath === '/fetch') return await relayFetch(request, url, corsOrigin)
     if (subpath.startsWith('/git/')) return await relayGit(request, url, subpath, corsOrigin)
 
     const match = /^\/(platform|harness)(\/.*)$/.exec(subpath)
