@@ -91,6 +91,18 @@ npm run test            # Playwright Test (all projects); pass `-- --project=chr
 npm run deploy          # deploy dist/ + src/edge/worker.js to Cloudflare Workers (dsh.1919114.xyz)
 ```
 
+Chrome tests run in parallel (one persistent profile each); WebKit runs one test at a time because
+Playwright's WebKit shares OPFS across profiles. Tests tagged `@network` reach live services
+(`--grep-invert @network` skips them).
+
+## CI and deployment (`.github/workflows/ci.yml`)
+
+Every push and pull request: typecheck, build, then Playwright per project (chrome, webkit) in parallel
+jobs, plus the `@network` tests as a non-blocking job. A push to `main` that passes deploys to
+Cloudflare Workers (needs the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets).
+The prepared upstream tree is cached on the submodule commit + `patches/deepseek-harness.patch`, so
+upstream's `pnpm install` + `build:artifacts` only runs when either changes.
+
 ## DeepSeek account sign-in and the same-origin edge relay
 
 API keys need nothing (`api.deepseek.com` allows CORS). `platform.deepseek.com`, `harness.deepseek.com` and
