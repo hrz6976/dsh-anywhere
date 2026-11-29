@@ -38,7 +38,8 @@
     "diff": "9.0.0",
     "fflate": "0.8.3",
     "isomorphic-git": "1.44.13",
-    "just-bash": "3.6.0"
+    "just-bash": "3.6.0",
+    "reamkit": "^1.36.1"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

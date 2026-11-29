@@ -16,6 +16,7 @@
  * All are patched here instead of in the upstream checkout so the fixes travel with this repo.
  */
 import { Buffer } from 'buffer'
+import * as workerOfficeKit from './libreoffice-kit.ts'
 import * as workerPty from './pty.ts'
 import { sharpModule } from './sharp.ts'
 import * as shellChildProcess from './shell/child-process.ts'
@@ -109,6 +110,8 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   table['node-pty'] = () => workerPty
   // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).
   table.sharp = () => sharpModule
+  // Office document → PDF preview conversion in pure JS via reamkit (see libreoffice-kit.ts).
+  table['@deepseek-ai/libreoffice-kit'] = () => workerOfficeKit
   // Shell work (the bash tool, search tools, terminals) runs on just-bash (see shell/child-process.ts).
   table.child_process = () => shellChildProcess
   table['node:child_process'] = () => shellChildProcess
