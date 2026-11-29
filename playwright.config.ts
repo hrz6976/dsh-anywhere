@@ -3,15 +3,14 @@ import { defineConfig, devices } from '@playwright/test'
 
 const PORT = Number(process.env.E2E_PORT ?? 4319)
 const LAN_IP = Object.values(networkInterfaces()).flat().find(i => i?.family === 'IPv4' && !i.internal)?.address
+const CI = process.env.CI !== undefined
 
 export default defineConfig({
   testDir: './tests',
   timeout: 60_000,
   expect: { timeout: 20_000 },
-  fullyParallel: false,
-  workers: 1,
-  retries: 0,
-  reporter: [['list']],
+  retries: CI ? 1 : 0,
+  reporter: CI ? [['github'], ['html', { open: 'never' }]] : [['list']],
   use: {
     baseURL: `http://127.0.0.1:${String(PORT)}/`,
     locale: 'zh-CN',
@@ -21,7 +20,7 @@ export default defineConfig({
   webServer: {
     command: 'node scripts/serve.mjs',
     url: `http://127.0.0.1:${String(PORT)}/`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !CI,
     env: {
       PORT: String(PORT),
       HOST: '0.0.0.0',
@@ -29,7 +28,9 @@ export default defineConfig({
   },
   projects: [
     {
+      // Every test owns a persistent Chromium profile, so OPFS is isolated and tests run in parallel.
       name: 'chrome',
+      fullyParallel: true,
       use: {
         browserName: 'chromium',
         channel: process.env.CHROME_CHANNEL ?? 'chrome',
@@ -40,7 +41,9 @@ export default defineConfig({
       },
     },
     {
+      // Playwright's WebKit shares OPFS across temporary profiles: one test at a time.
       name: 'webkit',
+      workers: 1,
       use: {
         ...devices['iPhone 13'],
       },

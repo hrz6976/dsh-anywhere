@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      # The prepared upstream tree (patched sources, node_modules, built lib/ and apps/web/dist) is what
+      # `tsdown` and `pack-dist` read, and it only changes with the submodule pin or the patch.
+      - name: Upstream cache key
+        id: upstream
+        run: echo "key=upstream-${{ runner.os }}-node${{ env.NODE_VERSION }}-$(git rev-parse HEAD:vendor/deepseek-harness)-${{ hashFiles('patches/deepseek-harness.patch') }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v6.1.0
+        id: upstream-cache
+        with:
+          key: ${{ steps.upstream.outputs.key }}
+          path: |
+            vendor/deepseek-harness
+            !vendor/deepseek-harness/.git
+
+      - if: steps.upstream-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@v5.0.0
+        with:
+          package_json_file: vendor/deepseek-harness/package.json
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Build upstream
+        if: steps.upstream-cache.outputs.cache-hit != 'true'
+        run: |
+          npm run patch:upstream
+          cd vendor/deepseek-harness
+          pnpm install --frozen-lockfile
+          pnpm run build:artifacts
+
+      - if: steps.upstream-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          key: ${{ steps.upstream.outputs.key }}
+          path: |
+            vendor/deepseek-harness
+            !vendor/deepseek-harness/.git
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: dist
+          path: dist
+          retention-days: 7
+
+  e2e:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chrome, webkit]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: dist
+          path: dist
+      - run: npx playwright install --with-deps ${{ matrix.project }}
+      - run: npx playwright test --project ${{ matrix.project }} --grep-invert @network
+      - if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: playwright-report-${{ matrix.project }}
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+
+  # Tests that reach jsDelivr, PyPI, GitHub or platform.deepseek.com: reported, never blocking.
+  e2e-network:
+    needs: build
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: dist
+          path: dist
+      - run: npx playwright install --with-deps chrome
+      - run: npx playwright test --project chrome --grep @network
+      - if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: playwright-report-network
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, e2e]
+    runs-on: ubuntu-24.04
+    environment:
+      name: production
+      url: https://dsh.1919114.xyz/
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: dist
+          path: dist
+      - run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

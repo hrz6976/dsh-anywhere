@@ -328,7 +328,7 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('hello\nhello\n')
   })
 
-  test('curl', async ({ page }) => {
+  test('curl', { tag: '@network' }, async ({ page }) => {
     const results = await mockModel(page, [[
       { type: 'tool_use', id: 'c', name: 'bash', input: { description: 't', command: 'curl -sS -o /dev/null -w "%{http_code}" https://api.github.com/zen' } },
     ], [{ type: 'text', text: 'done' }]])
@@ -338,7 +338,7 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('200')
   })
 
-  test('python', async ({ page }) => {
+  test('python', { tag: '@network' }, async ({ page }) => {
     test.setTimeout(150_000)
     const script = 'printf "import json, numpy as np\\nopen(\'py.json\',\'w\').write(json.dumps({\'s\': int(np.arange(5).sum())}))\\n" > t.py && python3 t.py && cat py.json && pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"'
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }], [{ type: 'text', text: 'done' }]])
@@ -349,7 +349,7 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('tab-ok')
   })
 
-  test('pdftotext', async ({ page }) => {
+  test('pdftotext', { tag: '@network' }, async ({ page }) => {
     test.setTimeout(90_000)
     const pdf = readFileSync(join(ROOT, 'fixtures-sample-pdf.b64'), 'utf8')
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'pdf', name: 'bash', input: { description: 't', command: 'pdftotext -f 2 sample.pdf - && pdftotext sample.pdf && grep -c page sample.txt' } }], [{ type: 'text', text: 'done' }]])
@@ -386,7 +386,7 @@ test.describe('chrome-only', () => {
     await page.getByText(/[0-9a-f]{7} first/).waitFor({ timeout: 15_000 })
   })
 
-  test('signIn', async ({ page, context }) => {
+  test('signIn', { tag: '@network' }, async ({ page, context }) => {
     await page.goto('/')
     await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
     const popup = context.waitForEvent('page', { timeout: 20_000 })
@@ -400,7 +400,7 @@ test.describe('chrome-only', () => {
     await callback.getByText(/state mismatch/).waitFor({ timeout: 10_000 })
   })
 
-  test('signInPaste', async ({ page, context }) => {
+  test('signInPaste', { tag: '@network' }, async ({ page, context }) => {
     test.skip(LAN_BASE === undefined, 'no LAN IPv4 address')
     await page.goto(LAN_BASE!)
     await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
