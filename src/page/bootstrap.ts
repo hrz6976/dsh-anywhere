@@ -38,11 +38,21 @@ const config = resolveHostConfig()
 const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
 const ctrl = createControlClient(worker, config)
 const progress = trackBoot(ctrl, worker, () => {
-  if ('serviceWorker' in navigator) {
-    void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err: unknown) => {
-      console.warn('[dsh-browser] Service Worker registration skipped:', err)
-    })
-  }
+  if (!('serviceWorker' in navigator)) return
+  const hadController = navigator.serviceWorker.controller !== null
+  let reloading = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return
+    reloading = true
+    void api.flush().catch(() => {}).finally(() => { location.reload() })
+  })
+  void navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then((reg) => {
+    const checkUpdate = (): void => { void reg.update().catch(() => {}) }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate() })
+    setInterval(checkUpdate, 30 * 60_000)
+  }).catch((err: unknown) => {
+    console.warn('[dsh-browser] Service Worker registration skipped:', err)
+  })
 })
 const api = createBrowserApi(ctrl)
 const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)

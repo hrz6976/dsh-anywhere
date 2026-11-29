@@ -45,10 +45,18 @@ export interface CallbackDelivery {
   call<T>(op: 'oauthCallback', payload: { href: string }): Promise<T>
 }
 
-/** Validate a pasted/received OAuth callback URL. */
+/** Validate a pasted/received OAuth callback URL (auto-prepending `http://` when iOS omits it). */
 export function parseCallbackUrl(value: string): URL {
+  const trimmed = value.trim().replace(/^[<"'`]+|[>"'`]+$/g, '')
+  const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.startsWith('//')
+      ? `http:${trimmed}`
+      : trimmed.startsWith('/oauth/callback')
+        ? `${DEFAULT_LOOPBACK_CALLBACK_ORIGIN}${trimmed}`
+        : `http://${trimmed}`
   let url: URL
-  try { url = new URL(value.trim()) } catch { throw new Error('That is not a URL. Copy the whole address from the sign-in tab.') }
+  try { url = new URL(normalized) } catch { throw new Error('That is not a URL. Copy the whole address from the sign-in tab.') }
   if (!isLoopbackHttpOrigin(url.origin) || url.pathname !== '/oauth/callback') {
     throw new Error('Expected an address like http://127.0.0.1:…/oauth/callback?code=…')
   }
