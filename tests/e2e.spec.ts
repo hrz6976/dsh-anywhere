@@ -293,7 +293,7 @@ test.describe('chrome-only', () => {
     expect((await download).suggestedFilename()).toBe('default.zip')
     await page.locator('[data-files-path]').first().click({ button: 'right' })
     const chooser = page.waitForEvent('filechooser')
-    await page.getByText('上传文件到此处…').click()
+    await page.getByText('上传文件…').click()
     const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'menu.txt')
     writeFileSync(file, 'via menu\n')
     await (await chooser).setFiles(file)
