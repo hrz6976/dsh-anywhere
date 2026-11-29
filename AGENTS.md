@@ -6,3 +6,4 @@ Grow the system in layers. Start from the smallest version that works end to end
 Keep components modular and concerns clearly separated.
 Use the dependencies already in the project before writing your own code or adding packages. Check a library's documentation and types before assuming it lacks a capability. Add an established, well-maintained library when it reduces overall complexity or improves reliability; do not reimplement common functionality without a clear reason.
 Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
+Patches minimal to the vendored upstream.
