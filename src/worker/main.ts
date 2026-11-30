@@ -72,10 +72,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'getCorsProxy':
       return isCorsProxyEnabled((req.payload as { provider: string }).provider)
     case 'setCorsProxy': {
-      const { provider, baseURL } = req.payload as { provider: string; baseURL: string | null }
-      const enabled = setCorsProxyState(requireVfs(), provider, baseURL)
+      const { provider, enabled, baseURL } = req.payload as { provider: string; enabled: boolean; baseURL?: string | null }
+      const active = setCorsProxyState(requireVfs(), provider, enabled, baseURL)
       await mirror.flush()
-      return { enabled }
+      return { enabled: active }
     }
     case 'writeFile':
       return await ops.writeFile(req.payload as Parameters<typeof ops.writeFile>[0])
