@@ -26,7 +26,8 @@ import { isCorsProxyEnabled, loadCorsProxyState, resetCorsProxyState, setCorsPro
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
 import { setDefaultGitCorsProxy } from './shell/commands/git.ts'
-import { execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm } from './vm/boot.ts'
+import { execInVm, getGuestFsClient, getLinuxVm, getVmStatus, resetLinuxVmData, stopLinuxVm } from './vm/boot.ts'
+import { GuestFsError } from './vm/fs-client.ts'
 import { createWorkspaceOps } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
@@ -55,6 +56,156 @@ function requireVfs() {
   const vfs = host?.vfs
   if (vfs === undefined) throw new Error('dsh-browser: the workspace is still booting')
   return vfs
+}
+
+async function runVmFsProbe(_opts?: { mode?: 'full' | 'bench' }) {
+  const tSpawn = performance.now()
+  const fs = await getGuestFsClient()
+  const spawnMs = Math.round(performance.now() - tSpawn)
+  const ping = await fs.ping()
+
+  const root = '/workspaces/default/fsd-probe'
+  await fs.rm(root, { recursive: true, force: true })
+  await fs.mkdir(root, { recursive: true })
+
+  // 1. resolve (missing leaf + existing dir)
+  const resMissing = await fs.resolve('sub/new.txt', root)
+
+  // 2. writeAtomic createIfAbsent + duplicate rejection
+  const bin = new Uint8Array([0, 1, 2, 127, 128, 255, 10])
+  const w1 = await fs.writeAtomic(`${root}/bin.dat`, bin, {
+    expectedKind: 'createIfAbsent',
+    allowedRoots: [root],
+  })
+  let dupCode: string | null = null
+  try {
+    await fs.writeAtomic(`${root}/bin.dat`, bin, { expectedKind: 'createIfAbsent', allowedRoots: [root] })
+  } catch (e) {
+    dupCode = e instanceof GuestFsError ? e.code : String(e)
+  }
+
+  // 3. read full + range
+  const rFull = await fs.read(`${root}/bin.dat`)
+  const rRange = await fs.read(`${root}/bin.dat`, { offset: 2, length: 3 })
+
+  // 4. version-guarded update + stale rejection
+  const w2 = await fs.writeAtomic(`${root}/bin.dat`, new TextEncoder().encode('v2'), {
+    expectedKind: 'replaceIfVersion',
+    expectedVersion: w1.stat.version,
+    allowedRoots: [root],
+  })
+  let staleCode: string | null = null
+  try {
+    await fs.writeAtomic(`${root}/bin.dat`, new TextEncoder().encode('v3'), {
+      expectedKind: 'replaceIfVersion',
+      expectedVersion: w1.stat.version,
+      allowedRoots: [root],
+    })
+  } catch (e) {
+    staleCode = e instanceof GuestFsError ? e.code : String(e)
+  }
+
+  // 5. openat2 confinement checks (outside root, read-only, symlink parent escape, symlink leaf escape)
+  const deny = async (fn: () => Promise<unknown>): Promise<string | null> => {
+    try { await fn(); return null } catch (e) { return e instanceof GuestFsError ? e.code : String(e) }
+  }
+  await execInVm('sh', ['-ec', `ln -sfn /etc ${root}/esc_dir && ln -sfn /etc/hosts ${root}/esc_file`])
+  const deniedOutside = await deny(() => fs.writeAtomic('/tmp/dsh-guest/outside.txt', new Uint8Array([1]), { allowedRoots: [root] }))
+  const deniedReadOnly = await deny(() => fs.writeAtomic(`${root}/ro.txt`, new Uint8Array([1]), { allowedRoots: [] }))
+  const deniedSymlinkParent = await deny(() => fs.writeAtomic(`${root}/esc_dir/pwned`, new Uint8Array([1]), { allowedRoots: [root] }))
+  const deniedSymlinkLeaf = await deny(() => fs.writeAtomic(`${root}/esc_file`, new Uint8Array([1]), { allowedRoots: [root] }))
+
+  // 6. copyFile, link, rename, mkdtemp, unlink version check
+  await fs.copyFile(`${root}/bin.dat`, `${root}/bin.copy`)
+  await fs.link(`${root}/bin.copy`, `${root}/bin.link`)
+  const copyText = new TextDecoder().decode((await fs.read(`${root}/bin.link`)).bytes)
+  const tmpDir = await fs.mkdtemp('/tmp/dsh-guest/probe-')
+  await fs.rename(`${root}/bin.link`, `${root}/bin.renamed`)
+  await fs.unlink(`${root}/bin.renamed`, { expectedVersion: w2.stat.version, allowedRoots: [root] }).catch(async () => {
+    const st = await fs.stat(`${root}/bin.renamed`)
+    if (st) await fs.unlink(`${root}/bin.renamed`, { expectedVersion: st.version, allowedRoots: [root] })
+  })
+  await fs.rm(tmpDir, { recursive: true, force: true })
+
+  // 7. inotify push delivery when guest bash mutates a watched directory
+  const watchDir = `${root}/watch-dir`
+  await fs.mkdir(watchDir, { recursive: true })
+  const events: Array<{ mask: number; name?: string }> = []
+  let notifyHit: (() => void) | null = null
+  const sawEvent = new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 5000)
+    notifyHit = () => { clearTimeout(timer); resolve(true) }
+  })
+  const unwatch = await fs.watch(watchDir, (ev) => {
+    events.push(ev)
+    if (ev.name === 'touched.txt') notifyHit?.()
+  })
+  await execInVm('sh', ['-ec', `printf "hi" > ${watchDir}/touched.txt`])
+  const watchDelivered = await sawEvent
+  await unwatch()
+
+  // 8. Benchmarks: 1-entry & 100-entry list (idle vs. CPU-busy guest)
+  const dir1 = `${root}/dir1`
+  const dir100 = `${root}/dir100`
+  await execInVm('sh', [
+    '-ec',
+    `mkdir -p ${dir1} ${dir100} && printf x > ${dir1}/only.txt && i=0; while [ $i -lt 100 ]; do printf "file-%03d" $i > ${dir100}/f$(printf "%03d" $i).txt; i=$((i+1)); done`,
+  ])
+
+  const measure = async (fn: () => Promise<unknown>, rounds: number) => {
+    const samples: number[] = []
+    for (let i = 0; i < rounds; i++) {
+      const t0 = performance.now()
+      await fn()
+      samples.push(performance.now() - t0)
+    }
+    samples.sort((a, b) => a - b)
+    const p50 = samples[Math.floor(samples.length * 0.5)]!
+    const p99 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.99))]!
+    return { p50: Number(p50.toFixed(2)), p99: Number(p99.toFixed(2)) }
+  }
+
+  const list1 = await fs.list(dir1)
+  const list100 = await fs.list(dir100)
+  const idle1 = await measure(() => fs.list(dir1), 20)
+  const idle100 = await measure(() => fs.list(dir100), 20)
+
+  // Start a guest CPU busy loop in background while measuring RPC latency.
+  const { kernel } = await getLinuxVm()
+  const busy = await kernel.spawn('sh', ['-c', 'i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done'], { pty: false, user: 'root' })
+  void busy.stdout.cancel().catch(() => {})
+  void busy.stderr.cancel().catch(() => {})
+  const busy1 = await measure(() => fs.list(dir1), 15)
+  const busy100 = await measure(() => fs.list(dir100), 15)
+  busy.kill('SIGKILL')
+  await busy.ended.catch(() => {})
+
+  await fs.rm(root, { recursive: true, force: true })
+
+  return {
+    spawnMs,
+    ping,
+    resMissing,
+    w1Op: w1.operation,
+    w2Op: w2.operation,
+    dupCode,
+    staleCode,
+    rFullBytes: Array.from(rFull.bytes),
+    rRangeBytes: Array.from(rRange.bytes),
+    deniedOutside,
+    deniedReadOnly,
+    deniedSymlinkParent,
+    deniedSymlinkLeaf,
+    copyText,
+    watchDelivered,
+    watchEventsCount: events.length,
+    list1Count: list1.length,
+    list100Count: list100.length,
+    list100First: list100[0]?.name ?? null,
+    list100Last: list100.at(-1)?.name ?? null,
+    list100HasVersion: Boolean(list100[0]?.stat?.version),
+    bench: { idle1, idle100, busy1, busy100 },
+  }
 }
 
 async function handleControl(req: ControlRequest): Promise<unknown> {
@@ -86,6 +237,8 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'vmStop':
       await stopLinuxVm()
       return { stopped: true }
+    case 'vmFsProbe':
+      return await runVmFsProbe(req.payload as { mode?: 'full' | 'bench' } | undefined)
     case 'getCorsProxy':
       return isCorsProxyEnabled((req.payload as { provider: string }).provider)
     case 'setCorsProxy': {

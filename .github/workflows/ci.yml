@@ -30,6 +30,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
       # The prepared upstream tree (patched sources, node_modules, built lib/ and apps/web/dist) is what
       # `tsdown` and `pack-dist` read, and it only changes with the submodule pin or the patch.
       - name: Upstream cache key

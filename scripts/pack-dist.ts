@@ -7,6 +7,7 @@
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -221,8 +222,25 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   }
   const alpineBytes = readFileSync(alpineCache)
   writeFileSync(join(distrosDir, 'alpine.erofs'), alpineBytes)
+
+  // Cross-compile static aarch64 musl `dsh-fsd` from src/guest/dsh-fsd.c (cached by source SHA-256).
+  const fsdSrc = join(PROJECT_ROOT, 'src/guest/dsh-fsd.c')
+  const fsdHash = createHash('sha256').update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
+  const fsdCacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/fsd')
+  mkdirSync(fsdCacheDir, { recursive: true })
+  const fsdCached = join(fsdCacheDir, `dsh-fsd-${fsdHash}`)
+  if (!existsSync(fsdCached)) {
+    const zigBin = process.env.ZIG ?? 'zig'
+    execFileSync(
+      zigBin,
+      ['cc', '-target', 'aarch64-linux-musl', '-mcpu=generic', '-static', '-O2', '-s', '-Wall', '-Wextra', '-Werror', '-o', fsdCached, fsdSrc],
+      { stdio: 'inherit' },
+    )
+  }
+  const fsdBytes = readFileSync(fsdCached)
+  writeFileSync(join(vmDir, 'dsh-fsd'), fsdBytes)
   console.log(
-    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) → dist/vm/, alpine.erofs (${(alpineBytes.byteLength / 1048576).toFixed(2)} MB) → dist/distros/`,
+    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) + dsh-fsd (${(fsdBytes.byteLength / 1024).toFixed(1)} KiB) → dist/vm/, alpine.erofs (${(alpineBytes.byteLength / 1048576).toFixed(2)} MB) → dist/distros/`,
   )
 }
 

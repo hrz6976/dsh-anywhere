@@ -77,6 +77,7 @@ export function createBrowserApi(ctrl: ControlClient) {
       ...opts,
     }),
     vmStop: () => ctrl.call<{ stopped: boolean }>('vmStop'),
+    vmFsProbe: () => ctrl.call<Record<string, unknown>>('vmFsProbe'),
   }
 }
 
