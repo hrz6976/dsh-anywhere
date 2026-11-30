@@ -22,6 +22,7 @@ import { isShellStartFrame } from '#dsh-runtime/shell/process/protocol.ts'
 import { runShellProcess } from '#dsh-runtime/shell/process/host.ts'
 import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse, resolveRelayBase } from '../shared/protocol.ts'
 import { configureAccountBridge, deliverOAuthCallback, installAccountRelayFetch, rewriteTunnelFrame } from './account-bridge.ts'
+import { isCorsProxyEnabled, loadCorsProxyState, resetCorsProxyState, setCorsProxyState } from './cors-proxy.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
 import { setDefaultGitCorsProxy } from './shell/commands/git.ts'
@@ -65,8 +66,17 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'storageStatus':
       return { backend: mirror.backend, usage: host?.vfs === undefined ? null : ops.persistedUsage() }
     case 'resetStorage':
+      resetCorsProxyState()
       await mirror.clear()
       return { reset: true, backend: mirror.backend }
+    case 'getCorsProxy':
+      return isCorsProxyEnabled((req.payload as { provider: string }).provider)
+    case 'setCorsProxy': {
+      const { provider, baseURL } = req.payload as { provider: string; baseURL: string | null }
+      const enabled = setCorsProxyState(requireVfs(), provider, baseURL)
+      await mirror.flush()
+      return { enabled }
+    }
     case 'writeFile':
       return await ops.writeFile(req.payload as Parameters<typeof ops.writeFile>[0])
     case 'readFile':
@@ -137,6 +147,7 @@ function startHost(image: string, overlays: string[]): void {
       hydrate: async (vfs, root) => {
         reportBoot('restore')
         const stats = await mirror.hydrate(vfs, root)
+        loadCorsProxyState(vfs, root)
         // The terminal resolves its shell as an executable file; the Worker shell answers to both.
         for (const shell of ['/bin/bash', '/bin/sh']) {
           if (!vfs.existsSync(shell)) vfs.seed(shell, new Uint8Array(), { mode: 0o755 })

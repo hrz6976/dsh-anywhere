@@ -22,8 +22,10 @@ import {
   type ControlEvent,
   isLoopbackHttpOrigin,
   RELAYED_ACCOUNT_ORIGINS,
+  relayFetchUrl,
   resolveRelayBase,
 } from '../shared/protocol.ts'
+import { shouldProxyOrigin } from './cors-proxy.ts'
 
 const START_SIGN_IN_PATH = /\/api\/account\/startSignIn$/
 
@@ -35,7 +37,7 @@ export function configureAccountBridge(next: BrowserHostConfig, emit: (event: Co
   notify = emit
 }
 
-/** Route non-CORS DeepSeek account origins through the configured relay. */
+/** Route non-CORS DeepSeek account origins (and opt-in proxied LLM provider origins) through the configured relay. */
 export function installAccountRelayFetch(): void {
   const nativeFetch = globalThis.fetch.bind(globalThis)
   const relay = resolveRelayBase(self.location.origin)
@@ -45,10 +47,21 @@ export function installAccountRelayFetch(): void {
     let url: URL
     try { url = new URL(href) } catch { return nativeFetch(input, init) }
     const key = RELAYED_ACCOUNT_ORIGINS[url.origin]
-    if (key === undefined) return nativeFetch(input, init)
-    const target = `${relay}/${key}${url.pathname}${url.search}`
-    if (input instanceof Request) return nativeFetch(new Request(target, input), init)
-    return nativeFetch(target, init)
+    if (key !== undefined) {
+      const target = `${relay}/${key}${url.pathname}${url.search}`
+      if (input instanceof Request) return nativeFetch(new Request(target, input), init)
+      return nativeFetch(target, init)
+    }
+    if (shouldProxyOrigin(url.origin)) {
+      const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined)
+      const followRedirects = redirect !== 'manual' && redirect !== 'error'
+      const { target, relayed } = relayFetchUrl(url.href, followRedirects)
+      if (relayed) {
+        if (input instanceof Request) return nativeFetch(new Request(target, input), init)
+        return nativeFetch(target, init)
+      }
+    }
+    return nativeFetch(input, init)
   }
 }
 
