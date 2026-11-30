@@ -277,6 +277,45 @@ test.describe('chrome-only', () => {
     await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
     const stored = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
     expect(stored['deepseek-official']).toBeUndefined()
+
+    // Verify catalog pi-ai provider (e.g. opencode-go) exposes the CORS proxy checkbox in Advanced settings.
+    await page.getByRole('button', { name: '添加模型提供商' }).click()
+    await page.locator('select').first().selectOption('opencode-go')
+    await page.getByRole('button', { name: '高级设置' }).click()
+    await expect(page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })).toBeVisible()
+
+    // Verify arbitrary custom API provider also exposes the CORS proxy checkbox on the creation card.
+    await page.getByRole('tab', { name: '自定义模型 API' }).click()
+    const customPanel = page.getByRole('tabpanel', { name: '自定义模型 API' })
+    const customCheckbox = customPanel.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
+    await expect(customCheckbox).not.toBeChecked()
+    await customCheckbox.click()
+    await expect(customCheckbox).toBeChecked()
+
+    // Verify provider-agnostic CORS proxy persistence for default-origin (opencode-go) and arbitrary custom endpoints.
+    await page.evaluate(async () => {
+      const api = (globalThis as unknown as {
+        __DSH_BROWSER__: {
+          getCorsProxy: (p: string) => Promise<boolean>
+          setCorsProxy: (p: string, enabled: boolean, baseURL?: string | null) => Promise<{ enabled: boolean }>
+        }
+      }).__DSH_BROWSER__
+      await api.setCorsProxy('opencode-go', true)
+      await api.setCorsProxy('acme-relay', true, 'https://relay.acme.example/v1')
+    })
+    const multi = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
+    expect(multi['opencode-go']).toBe('https://opencode.ai')
+    expect(multi['acme-relay']).toBe('https://relay.acme.example/v1')
+    await page.evaluate(async () => {
+      const api = (globalThis as unknown as {
+        __DSH_BROWSER__: { setCorsProxy: (p: string, enabled: boolean) => Promise<{ enabled: boolean }> }
+      }).__DSH_BROWSER__
+      await api.setCorsProxy('opencode-go', false)
+      await api.setCorsProxy('acme-relay', false)
+    })
+    const cleaned = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
+    expect(cleaned['opencode-go']).toBeUndefined()
+    expect(cleaned['acme-relay']).toBeUndefined()
   })
 
   test('search', async ({ page }) => {

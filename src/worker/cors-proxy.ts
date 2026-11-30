@@ -10,6 +10,17 @@ import { DEFAULT_ROOT } from '#dsh-runtime/image-layout.ts'
 
 const CORS_PROXY_FILE = 'home/cors-proxy.json'
 
+/**
+ * Fallback origins for built-in providers whose catalog entry carries no provider-level
+ * `defaultBaseURL` (their endpoints live per-model in the catalog, or default in the adapter).
+ */
+const DEFAULT_PROVIDER_ORIGINS: Readonly<Record<string, string>> = {
+  'deepseek-official': 'https://api.deepseek.com/anthropic',
+  'opencode': 'https://opencode.ai',
+  'opencode-go': 'https://opencode.ai',
+  'typesafe': 'https://api.typesafe.ai',
+}
+
 /** Provider id → configured baseURL while CORS proxy is enabled for that provider. */
 const entries = new Map<string, string>()
 /** Origins currently routed through `/_relay/fetch`. */
@@ -73,22 +84,31 @@ export function shouldProxyOrigin(origin: string): boolean {
   return proxiedOrigins.has(origin)
 }
 
-/** Enable (with `baseURL`) or disable (`null`) CORS proxy bypass for `provider` and persist to VFS. */
-export function setCorsProxyState(vfs: MemoryVfs, provider: string, baseURL: string | null, root = DEFAULT_ROOT): boolean {
-  if (baseURL === null || baseURL.trim() === '') {
+/** Enable (with `baseURL` or known default) or disable CORS proxy bypass for `provider` and persist to VFS. */
+export function setCorsProxyState(
+  vfs: MemoryVfs,
+  provider: string,
+  enabled: boolean,
+  baseURL?: string | null,
+  root = DEFAULT_ROOT,
+): boolean {
+  if (!enabled) {
     entries.delete(provider)
   } else {
-    const trimmed = baseURL.trim()
+    const resolved = baseURL?.trim() || DEFAULT_PROVIDER_ORIGINS[provider] || ''
+    if (resolved === '') {
+      throw new Error(`dsh-browser: specify an API Base URL to enable CORS proxy for "${provider}"`)
+    }
     let parsed: URL
     try {
-      parsed = new URL(trimmed)
+      parsed = new URL(resolved)
     } catch {
-      throw new Error(`dsh-browser: invalid CORS proxy baseURL "${trimmed}"`)
+      throw new Error(`dsh-browser: invalid CORS proxy baseURL "${resolved}"`)
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error(`dsh-browser: unsupported CORS proxy protocol "${parsed.protocol}"`)
     }
-    entries.set(provider, trimmed)
+    entries.set(provider, resolved)
   }
   rebuildOrigins()
   const path = filePath(root)
