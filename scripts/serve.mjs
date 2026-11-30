@@ -7,7 +7,8 @@
  *
  * Env: PORT (4173), HOST (127.0.0.1), BASE_PREFIX ('' by default).
  */
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize, resolve } from 'node:path'
 import { Readable } from 'node:stream'
@@ -31,6 +32,8 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.erofs': 'application/octet-stream',
 }
 
 async function serveRelay(req, res, url) {
@@ -97,13 +100,51 @@ const server = createServer(async (req, res) => {
     return
   }
   try {
-    const body = await readFile(join(DIST_DIR, rel))
-    // Never set Content-Encoding: gzip on .tar.gz — the Worker inflates gzip itself.
-    res.writeHead(200, {
-      'content-type': MIME[extname(rel)] ?? (rel === 'open-in-app/apps' ? MIME['.json'] : 'application/octet-stream'),
+    const filePath = join(DIST_DIR, rel)
+    const info = await stat(filePath)
+    if (!info.isFile()) throw new Error('not a file')
+    const contentType = MIME[extname(rel)] ?? (rel === 'open-in-app/apps' ? MIME['.json'] : 'application/octet-stream')
+    const etag = `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
+    const baseHeaders = {
+      'content-type': contentType,
       'cache-control': 'no-cache',
-    })
-    res.end(body)
+      'accept-ranges': 'bytes',
+      etag,
+    }
+    const rangeHeader = req.headers.range
+    if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+      if (match === null || (match[1] === '' && match[2] === '')) {
+        res.writeHead(416, { 'content-range': `bytes */${String(info.size)}` })
+        res.end()
+        return
+      }
+      const start = match[1] === '' ? Math.max(0, info.size - Number(match[2])) : Number(match[1])
+      const end = match[1] === '' || match[2] === '' ? info.size - 1 : Math.min(info.size - 1, Number(match[2]))
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= info.size) {
+        res.writeHead(416, { 'content-range': `bytes */${String(info.size)}` })
+        res.end()
+        return
+      }
+      // Never set Content-Encoding: gzip on .tar.gz — the Worker inflates gzip itself.
+      res.writeHead(206, {
+        ...baseHeaders,
+        'content-range': `bytes ${String(start)}-${String(end)}/${String(info.size)}`,
+        'content-length': String(end - start + 1),
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(filePath, { start, end }).pipe(res)
+      return
+    }
+    res.writeHead(200, { ...baseHeaders, 'content-length': String(info.size) })
+    if (req.method === 'HEAD') {
+      res.end()
+      return
+    }
+    createReadStream(filePath).pipe(res)
   } catch {
     res.writeHead(404)
     res.end(`Not Found: ${rel}`)

@@ -40,6 +40,7 @@ interface PythonWheelsConfig {
 }
 
 const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
+  dependencies: { unkernel: string }
   config: { unpackableBundles: string[]; pythonWheels?: PythonWheelsConfig }
 }
 const UNPACKABLE_BUNDLES = new Set(pkg.config.unpackableBundles)
@@ -194,6 +195,39 @@ async function packPythonWheels(config: PythonWheelsConfig | undefined): Promise
 
 await packPythonWheels(pkg.config.pythonWheels)
 
+// 3b. Emit stripped UP unkernel.wasm and cached Alpine distro image (outside SW precache)
+async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
+  const { withoutSmpPatch } = await import(join(PROJECT_ROOT, 'vendor/unkernel/js/core/kpatch.ts')) as {
+    withoutSmpPatch: (bundle: Uint8Array) => Uint8Array
+  }
+  const vmDir = join(DIST_DIR, 'vm')
+  const distrosDir = join(DIST_DIR, 'distros')
+  mkdirSync(vmDir, { recursive: true })
+  mkdirSync(distrosDir, { recursive: true })
+
+  const rawKernel = readFileSync(join(PROJECT_ROOT, 'node_modules/unkernel/dist/unkernel.wasm'))
+  const upKernel = withoutSmpPatch(new Uint8Array(rawKernel.buffer, rawKernel.byteOffset, rawKernel.byteLength))
+  writeFileSync(join(vmDir, 'unkernel.wasm'), upKernel)
+
+  const tag = `v${unkernelVersion.replace(/^[^0-9]*/, '')}`
+  const cacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm', tag)
+  mkdirSync(cacheDir, { recursive: true })
+  const alpineCache = join(cacheDir, 'alpine.erofs')
+  if (!existsSync(alpineCache)) {
+    const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Failed to download ${url}: HTTP ${String(res.status)}`)
+    writeFileSync(alpineCache, new Uint8Array(await res.arrayBuffer()))
+  }
+  const alpineBytes = readFileSync(alpineCache)
+  writeFileSync(join(distrosDir, 'alpine.erofs'), alpineBytes)
+  console.log(
+    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) → dist/vm/, alpine.erofs (${(alpineBytes.byteLength / 1048576).toFixed(2)} MB) → dist/distros/`,
+  )
+}
+
+await packLinuxVmAssets(pkg.dependencies.unkernel)
+
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
 const outAssetDir = join(DIST_DIR, 'dsh-browser')
@@ -259,6 +293,15 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
 
 /wheels/*.whl
   Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+
+/vm/*.wasm
+  Cache-Control: no-cache
+  Content-Type: application/wasm
+
+/distros/*.erofs
+  Accept-Ranges: bytes
+  Cache-Control: no-cache
   Content-Type: application/octet-stream
 
 /open-in-app/apps

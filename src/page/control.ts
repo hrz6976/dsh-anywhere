@@ -60,6 +60,23 @@ export function createBrowserApi(ctrl: ControlClient) {
     getCorsProxy: (provider: string) => ctrl.call<boolean>('getCorsProxy', { provider }),
     setCorsProxy: (provider: string, enabled: boolean, baseURL?: string | null) =>
       ctrl.call<{ enabled: boolean }>('setCorsProxy', { provider, enabled, baseURL: baseURL ?? null }),
+    vmStatus: () => ctrl.call<{
+      support: { ok: boolean; jspi: boolean; problems: string[] }
+      opfs: boolean
+      running: boolean
+      backend: 'opfs' | 'idb' | null
+      bootMs: number | null
+    }>('vmStatus'),
+    vmExec: (
+      file: string,
+      args: string[] = [],
+      opts: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean } = {},
+    ) => ctrl.call<{ exitCode: number | null; signal: number | null; stdout: string; stderr: string }>('vmExec', {
+      file,
+      args,
+      ...opts,
+    }),
+    vmStop: () => ctrl.call<{ stopped: boolean }>('vmStop'),
   }
 }
 
