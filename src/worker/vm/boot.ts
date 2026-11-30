@@ -15,6 +15,7 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
+import { GuestFsClient } from './fs-client.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -57,6 +58,9 @@ interface RunningVm {
 
 let active: RunningVm | null = null
 let booting: Promise<RunningVm> | null = null
+let fsClient: GuestFsClient | null = null
+let fsClientStarting: Promise<GuestFsClient> | null = null
+let fsdInstalledForKernel: WorkerKernel | null = null
 
 function assetUrl(relativePath: string): string {
   return new URL(relativePath, self.location.href).href
@@ -101,8 +105,60 @@ async function bootOnce(): Promise<RunningVm> {
   active = state
   void kernel.exited.then(() => {
     if (active?.kernel === kernel) active = null
+    if (fsdInstalledForKernel === kernel) fsdInstalledForKernel = null
+    fsClient = null
   })
   return state
+}
+
+async function ensureGuestFsd(kernel: WorkerKernel): Promise<void> {
+  if (fsdInstalledForKernel === kernel) return
+  const res = await fetch(assetUrl('../vm/dsh-fsd'))
+  if (!res.ok) throw new Error(`dsh-browser: failed to fetch /vm/dsh-fsd (HTTP ${String(res.status)})`)
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  const hashBuf = await crypto.subtle.digest('SHA-256', bytes)
+  const digest = Array.from(new Uint8Array(hashBuf), b => b.toString(16).padStart(2, '0')).join('')
+
+  const check = await kernel.exec(
+    'sh',
+    ['-c', 'test -x /data/.dsh-fsd && cat /data/.dsh-fsd.sha 2>/dev/null || true'],
+    { user: 'root' },
+  )
+  if (check.stdout.trim() !== digest) {
+    const install = await kernel.spawn(
+      'sh',
+      ['-ec', `cat > /data/.dsh-fsd.tmp && chmod 0755 /data/.dsh-fsd.tmp && mv /data/.dsh-fsd.tmp /data/.dsh-fsd && printf '%s\\n' '${digest}' > /data/.dsh-fsd.sha`],
+      { pty: false, user: 'root' },
+    )
+    const stderrPromise = new Response(install.stderr).text()
+    void install.stdout.cancel().catch(() => {})
+    const writer = install.stdin.getWriter()
+    await writer.write(bytes)
+    await writer.close()
+    const ended = await install.ended
+    const stderrText = await stderrPromise
+    if (ended.type !== 'exit' || ended.code !== 0) {
+      throw new Error(`dsh-browser: failed to install /data/.dsh-fsd (${ended.type}): ${stderrText}`)
+    }
+  }
+  fsdInstalledForKernel = kernel
+}
+
+/** Return the resident `dsh-fsd` RPC client, booting the VM and installing the binary on demand. */
+export async function getGuestFsClient(): Promise<GuestFsClient> {
+  if (fsClient !== null) return fsClient
+  if (fsClientStarting !== null) return await fsClientStarting
+  fsClientStarting = (async () => {
+    const { kernel } = await getLinuxVm()
+    await ensureGuestFsd(kernel)
+    const client = await GuestFsClient.spawn(kernel)
+    fsClient = client
+    void client.closedPromise.then(() => {
+      if (fsClient === client) fsClient = null
+    })
+    return client
+  })().finally(() => { fsClientStarting = null })
+  return await fsClientStarting
 }
 
 /** Return the running Linux VM, booting it lazily on first demand. */
@@ -143,6 +199,11 @@ export async function stopLinuxVm(): Promise<void> {
   const current = active
   if (current === null) return
   active = null
+  const client = fsClient
+  fsClient = null
+  if (client !== null) {
+    await client.close()
+  }
   try {
     await current.kernel.sync()
   } catch {
