@@ -233,6 +233,52 @@ test.describe('chrome-only', () => {
     expect(results).toHaveLength(0)
   })
 
+  test('corsProxy', async ({ page }) => {
+    const relayedTargets: string[] = []
+    await page.route('**/_relay/fetch*', async (route) => {
+      const target = new URL(route.request().url()).searchParams.get('url') ?? ''
+      relayedTargets.push(target)
+      if (target.includes('/messages')) {
+        return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse([{ type: 'text', text: 'Proxied reply' }], 1) })
+      }
+      return route.fulfill({ json: {} })
+    })
+    await onboard(page)
+    await page.getByText('更多').last().click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByText('模型', { exact: true }).first().click()
+    await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
+    await page.getByRole('button', { name: '高级设置' }).click()
+    await page.getByLabel('API 地址').fill('https://api-internal.deepseek.example/anthropic')
+    const checkbox = page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
+    await expect(checkbox).not.toBeChecked()
+    await checkbox.click()
+    await expect(checkbox).toBeChecked()
+    await page.getByRole('button', { name: '保存' }).click()
+    await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
+
+    // Verify persistence across reload and that inference requests route through /_relay/fetch.
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    await send(page, 'hello via proxy')
+    await page.getByText('Proxied reply').first().waitFor({ timeout: 20_000 })
+    expect(relayedTargets.some(u => u === 'https://api-internal.deepseek.example/anthropic/v1/messages')).toBe(true)
+
+    // Verify checkbox remains checked after reload, then disable it and confirm removal.
+    await page.getByText('更多').last().click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByText('模型', { exact: true }).first().click()
+    await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
+    await page.getByRole('button', { name: '高级设置' }).click()
+    const reloadedCheckbox = page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
+    await expect(reloadedCheckbox).toBeChecked()
+    await reloadedCheckbox.click()
+    await page.getByRole('button', { name: '保存' }).click()
+    await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
+    const stored = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
+    expect(stored['deepseek-official']).toBeUndefined()
+  })
+
   test('search', async ({ page }) => {
     const results = await mockModel(page, [[
       { type: 'tool_use', id: 'glob-all', name: 'glob', input: { pattern: '**/*.md' } },

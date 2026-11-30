@@ -57,6 +57,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
     /** Write files under `dir` (default `~/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
+    getCorsProxy: (provider: string) => ctrl.call<boolean>('getCorsProxy', { provider }),
+    setCorsProxy: (provider: string, baseURL: string | null) => ctrl.call<{ enabled: boolean }>('setCorsProxy', { provider, baseURL }),
   }
 }
 
