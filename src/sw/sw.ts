@@ -54,6 +54,8 @@ sw.addEventListener('fetch', (event) => {
   if (url.origin !== sw.location.origin) return
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
+  // Never intercept distro disk images or byte-range requests (Cache API rejects 206 Partial Content).
+  if (url.pathname.startsWith('/distros/') || req.headers.has('range')) return
 
   // Navigation requests: network-first (revalidating HTML), falling back to cached index.html offline.
   if (req.mode === 'navigate') {

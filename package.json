@@ -42,20 +42,105 @@
         "pyjwt"
       ],
       "imports": {
-        "openpyxl": { "packages": ["et-xmlfile", "openpyxl"], "pyodide": [] },
-        "docx": { "packages": ["typing-extensions", "python-docx"], "pyodide": ["lxml"] },
-        "pptx": { "packages": ["typing-extensions", "xlsxwriter", "python-pptx"], "pyodide": ["lxml", "pillow"] },
-        "xlsxwriter": { "packages": ["xlsxwriter"], "pyodide": [] },
-        "pypdf": { "packages": ["pypdf"], "pyodide": [] },
-        "seaborn": { "packages": ["seaborn"], "pyodide": ["numpy", "pandas", "matplotlib"] },
-        "tabulate": { "packages": ["tabulate"], "pyodide": [] },
-        "markdown": { "packages": ["markdown"], "pyodide": [] },
-        "toml": { "packages": ["toml"], "pyodide": [] },
-        "json5": { "packages": ["json5"], "pyodide": [] },
-        "dotenv": { "packages": ["python-dotenv"], "pyodide": [] },
-        "xmltodict": { "packages": ["xmltodict"], "pyodide": [] },
-        "qrcode": { "packages": ["qrcode"], "pyodide": ["pillow"] },
-        "jwt": { "packages": ["pyjwt"], "pyodide": [] }
+        "openpyxl": {
+          "packages": [
+            "et-xmlfile",
+            "openpyxl"
+          ],
+          "pyodide": []
+        },
+        "docx": {
+          "packages": [
+            "typing-extensions",
+            "python-docx"
+          ],
+          "pyodide": [
+            "lxml"
+          ]
+        },
+        "pptx": {
+          "packages": [
+            "typing-extensions",
+            "xlsxwriter",
+            "python-pptx"
+          ],
+          "pyodide": [
+            "lxml",
+            "pillow"
+          ]
+        },
+        "xlsxwriter": {
+          "packages": [
+            "xlsxwriter"
+          ],
+          "pyodide": []
+        },
+        "pypdf": {
+          "packages": [
+            "pypdf"
+          ],
+          "pyodide": []
+        },
+        "seaborn": {
+          "packages": [
+            "seaborn"
+          ],
+          "pyodide": [
+            "numpy",
+            "pandas",
+            "matplotlib"
+          ]
+        },
+        "tabulate": {
+          "packages": [
+            "tabulate"
+          ],
+          "pyodide": []
+        },
+        "markdown": {
+          "packages": [
+            "markdown"
+          ],
+          "pyodide": []
+        },
+        "toml": {
+          "packages": [
+            "toml"
+          ],
+          "pyodide": []
+        },
+        "json5": {
+          "packages": [
+            "json5"
+          ],
+          "pyodide": []
+        },
+        "dotenv": {
+          "packages": [
+            "python-dotenv"
+          ],
+          "pyodide": []
+        },
+        "xmltodict": {
+          "packages": [
+            "xmltodict"
+          ],
+          "pyodide": []
+        },
+        "qrcode": {
+          "packages": [
+            "qrcode"
+          ],
+          "pyodide": [
+            "pillow"
+          ]
+        },
+        "jwt": {
+          "packages": [
+            "pyjwt"
+          ],
+          "pyodide": []
+        }
       }
     }
   },
@@ -75,7 +160,8 @@
     "fflate": "0.8.3",
     "isomorphic-git": "1.44.13",
     "just-bash": "3.6.0",
-    "reamkit": "^1.36.1"
+    "reamkit": "^1.36.1",
+    "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

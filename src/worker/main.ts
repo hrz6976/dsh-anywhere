@@ -26,6 +26,7 @@ import { isCorsProxyEnabled, loadCorsProxyState, resetCorsProxyState, setCorsPro
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
 import { setDefaultGitCorsProxy } from './shell/commands/git.ts'
+import { execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm } from './vm/boot.ts'
 import { createWorkspaceOps } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
@@ -67,8 +68,24 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { backend: mirror.backend, usage: host?.vfs === undefined ? null : ops.persistedUsage() }
     case 'resetStorage':
       resetCorsProxyState()
+      await resetLinuxVmData()
       await mirror.clear()
       return { reset: true, backend: mirror.backend }
+    case 'vmStatus':
+      return await getVmStatus()
+    case 'vmExec': {
+      const { file, args, cwd, env, syncAfter } = req.payload as {
+        file: string
+        args?: string[]
+        cwd?: string
+        env?: Record<string, string>
+        syncAfter?: boolean
+      }
+      return await execInVm(file, args, { cwd, env, syncAfter })
+    }
+    case 'vmStop':
+      await stopLinuxVm()
+      return { stopped: true }
     case 'getCorsProxy':
       return isCorsProxyEnabled((req.payload as { provider: string }).provider)
     case 'setCorsProxy': {
