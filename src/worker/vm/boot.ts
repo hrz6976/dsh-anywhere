@@ -21,6 +21,7 @@ import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/i
 import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
 import { pythonCommands, pythonLaunchers } from '../modules/python/install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
+import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { GuestFsClient } from './fs-client.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
@@ -109,6 +110,32 @@ export async function getDistroManifest(): Promise<DistroManifest> {
   return await cachedManifest
 }
 
+let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
+let reportAsset: (event: VmAssetProgress) => void = () => {}
+
+export function preloadVmAssets(report: (event: VmAssetProgress) => void) {
+  reportAsset = report
+  return prepareVmAssets()
+}
+
+function prepareVmAssets() {
+  assetLoad ??= getDistroManifest().then(async manifest => {
+    const load = async (asset: VmAssetProgress['asset'], path: string, size: number) => {
+      try { return await loadVmAsset(assetUrl(path), asset, size, reportAsset) }
+      catch (error) {
+        reportAsset({ event: 'vm-asset', asset, state: 'failed', loaded: 0, total: size })
+        throw error
+      }
+    }
+    const [kernel, alpine] = await Promise.all([
+      load('kernel', manifest.kernel, manifest.kernelBytes),
+      load('alpine', manifest.core, manifest.coreBytes),
+    ])
+    return { kernel, alpine }
+  }).catch((error: unknown) => { assetLoad = undefined; throw error })
+  return assetLoad
+}
+
 export async function getVmStatus(): Promise<VmSupportStatus> {
   const [rawSupport, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
   const support: SupportReport = opfs
@@ -161,49 +188,57 @@ async function bootOnce(): Promise<RunningVm> {
   }
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
+  const assets = await prepareVmAssets()
+  const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      kernel = await createKernel({
-        worker: true,
-        cpus: 1,
-        kernel: assetUrl('../vm/unkernel.wasm'),
-        distro: assetUrl(manifest.core),
-        disks: [
-          { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
-        ],
-        commands: {
-          ...pythonCommands(manifest.python, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
-          ...createFfmpegCommands({
-            getFsClient: getGuestFsClient,
-            getWasmUrls: () => ({
-              coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href, manifest.distrosBase),
-              wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href, manifest.distrosBase),
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        kernel = await createKernel({
+          worker: true,
+          cpus: 1,
+          kernel: new Response(assets.kernel),
+          distro: { kind: 'http', url: alpineUrl, readOnly: true },
+          disks: [
+            { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
+          ],
+          commands: {
+            ...pythonCommands(manifest.python, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
+            ...createFfmpegCommands({
+              getFsClient: getGuestFsClient,
+              getWasmUrls: () => ({
+                coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href, manifest.distrosBase),
+                wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href, manifest.distrosBase),
+              }),
             }),
-          }),
-          ...createOfficeCommands({
-            getFsClient: getGuestFsClient,
-          }),
-        },
-        ...(net !== undefined ? { net } : {}),
-        log: (line) => { console.info(`[unkernel] ${line}`) },
-      })
-      break
-    } catch (err) {
-      if (err instanceof DiskInUseError || (err instanceof Error && err.name === 'DiskInUseError')) {
-        const delay = RETRY_DELAYS_MS[attempt]
-        if (delay !== undefined) {
-          await new Promise(resolve => setTimeout(resolve, delay))
-          continue
+            ...createOfficeCommands({
+              getFsClient: getGuestFsClient,
+            }),
+          },
+          ...(net !== undefined ? { net } : {}),
+          log: (line) => { console.info(`[unkernel] ${line}`) },
+        })
+        break
+      } catch (err) {
+        if (err instanceof DiskInUseError || (err instanceof Error && err.name === 'DiskInUseError')) {
+          const delay = RETRY_DELAYS_MS[attempt]
+          if (delay !== undefined) {
+            await new Promise(resolve => setTimeout(resolve, delay))
+            continue
+          }
+          throw new Error(
+            'dsh-browser: workspace disk is locked by another tab; close the other DeepSeek Harness tab and retry.',
+            { cause: err },
+          )
         }
-        throw new Error(
-          'dsh-browser: workspace disk is locked by another tab; close the other DeepSeek Harness tab and retry.',
-          { cause: err },
-        )
+        throw err
       }
-      throw err
     }
+  } catch (error) {
+    URL.revokeObjectURL(alpineUrl)
+    throw error
   }
+  void kernel.exited.finally(() => URL.revokeObjectURL(alpineUrl)).catch(() => {})
   const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + pythonLaunchers(manifest.python)], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()

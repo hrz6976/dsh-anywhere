@@ -5,6 +5,7 @@
  * - Canonical bind mounts (`/workspaces`, `/dsh/home/attachments`, `/tmp/dsh-guest`)
  * - OPFS ext4 `/data` persistence across a full page reload and clean wipe on `resetStorage()`
  */
+import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -143,4 +144,64 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   expect(afterReset.stdout.trim()).toBe('GONE')
 
   await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
+})
+
+test('kernel, Alpine and VFS overlap on cold start and work on offline reload', async ({ page, context, baseURL, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Measures an isolated persistent Chrome install')
+  const { createServer, get } = await import('node:http')
+  const { promise: release, resolve: resume } = Promise.withResolvers<void>()
+  const counts = new Map<string, number>()
+  const totals = new Map<string, number>()
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, baseURL)
+    const path = url.pathname
+    counts.set(path, (counts.get(path) ?? 0) + 1)
+    const upstream = get(url, { headers: req.headers }, async response => {
+      res.writeHead(response.statusCode!, response.headers)
+      const large = /\/(vfs-image\..+\.tar\.gz|unkernel\..+\.wasm|alpine-core\..+\.erofs)$/.test(path)
+      let first = true
+      for await (const bytes of response) {
+        if (res.destroyed) break
+        if (first && large) {
+          totals.set(path, Number(response.headers['content-length']))
+          res.write(bytes.subarray(0, 1))
+          await release
+          res.write(bytes.subarray(1))
+        } else if (!res.write(bytes)) {
+          await once(res, 'drain')
+        }
+        first = false
+      }
+      res.end()
+    })
+    upstream.on('error', () => res.destroy())
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('Missing test server port')
+    await page.goto(`http://127.0.0.1:${addr.port}/`, { waitUntil: 'commit' })
+    await expect.poll(() => totals.size).toBe(3)
+    resume()
+    await page.locator('[data-composer-input]').waitFor()
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    const exec = () => page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-s']))
+    expect((await exec()).stdout.trim()).toBe('Linux')
+    for (const [path, count] of counts) {
+      if (/\/(unkernel\.|alpine-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
+      expect(path).not.toContain('/distros/python/')
+    }
+    await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
+    await context.setOffline(true)
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor()
+    expect((await exec()).stdout.trim()).toBe('Linux')
+    expect(counts.get('/')).toBe(1)
+  } finally {
+    resume()
+    await context.setOffline(false)
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+  }
 })

@@ -1,0 +1,41 @@
+// The kernel and the base distro are immutable. Cache complete responses across app builds,
+// then let unkernel read the local distro Blob (including its HTTP-style Range probes).
+import { VM_ASSET_CACHE, type ControlEvent } from '../../shared/protocol.ts'
+
+export type VmAssetProgress = Extract<ControlEvent, { event: 'vm-asset' }>
+
+export async function loadVmAsset(
+  url: string, asset: VmAssetProgress['asset'], size: number, report: (event: VmAssetProgress) => void,
+): Promise<Blob> {
+  const cache = await caches.open(VM_ASSET_CACHE).catch(() => undefined)
+  const cached = await cache?.match(url).catch(() => undefined)
+  if (cached) {
+    const blob = await cached.blob()
+    if (blob.size === size) {
+      report({ event: 'vm-asset', asset, state: 'cached', loaded: size, total: size })
+      return blob
+    }
+  }
+  const notify = (loaded: number, state: VmAssetProgress['state']) =>
+    report({ event: 'vm-asset', asset, state, loaded, total: size })
+  notify(0, 'loading')
+  const response = await fetch(url, { cache: 'force-cache' })
+  if (!response.ok || !response.body) throw new Error(`Failed to load ${asset}: HTTP ${response.status}`)
+  let loaded = 0
+  let last = -Infinity
+  const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength
+      if (performance.now() - last > 100) {
+        notify(loaded, 'loading')
+        last = performance.now()
+      }
+      controller.enqueue(chunk)
+    },
+  }))
+  const blob = await new Response(stream, { headers: { 'Content-Type': response.headers.get('Content-Type') ?? 'application/octet-stream' } }).blob()
+  if (blob.size !== size) throw new Error(`Incomplete ${asset}: expected ${size} bytes, received ${blob.size}`)
+  notify(loaded, 'ready')
+  await cache?.put(url, new Response(blob)).catch(() => {})
+  return blob
+}

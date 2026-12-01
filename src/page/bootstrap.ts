@@ -9,7 +9,6 @@ import '../shared/polyfills.ts'
 import {
   chooseWorkerHostSource,
   connectWorkerHost,
-  IMAGE_FILE_NAME,
 } from '#dsh-runtime/client/index.ts'
 import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig, suppressIosBlankPopup,
@@ -19,10 +18,9 @@ import { trackBoot } from './boot-progress.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
 
-// `?v=<build digest>` on this module's URL (see scripts/build.ts) pins the Worker and image
-// to the same build, so the Service Worker cannot serve a previous deploy's copies.
+// The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
-const image = `./vfs/${IMAGE_FILE_NAME}${buildQuery}`
+const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)

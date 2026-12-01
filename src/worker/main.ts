@@ -21,7 +21,7 @@ import { type ControlEvent, type ControlHandshake, type ControlRequest, type Con
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
-import { execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { getGuestSyncCallLog } from './vm/node-fs-router.ts'
 import { runVmFsProbe, runVmNodeFsProbe, runVmRuntimeProbe } from './vm/probes.ts'
 import {
@@ -140,11 +140,12 @@ function isControlHandshake(data: unknown): data is ControlHandshake {
 }
 
 function startHost(image: string, overlays: string[]): void {
+  void preloadVmAssets(event => controlPort?.postMessage(event)).catch(error => console.warn('Linux preload failed', error))
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void mirrorReady().then((mirror) => {
     let bytes = 0
-    let lastReport = 0
+    let lastReport = -Infinity
     reportBoot('download', 0)
     const created = createWorkerHost({
       staticModules: extendNodeBuiltins(createNodeBuiltins()),

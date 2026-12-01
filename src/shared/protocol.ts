@@ -34,6 +34,7 @@ export type ControlResponse =
 /** Unsolicited Worker → page notifications on the control port. */
 export type ControlEvent =
   | { readonly event: 'boot'; readonly phase: 'storage' | 'download' | 'unpack' | 'restore' | 'host'; readonly bytes?: number }
+  | { readonly event: 'vm-asset'; readonly asset: 'kernel' | 'alpine'; readonly state: 'loading' | 'cached' | 'ready' | 'failed'; readonly loaded: number; readonly total: number }
   | { readonly event: 'boot-error'; readonly message: string }
   | { readonly event: 'account-sign-in-started'; readonly callbackOrigin: string; readonly rewritten: boolean }
 
@@ -53,6 +54,8 @@ export interface WorkspaceFile {
   readonly bytes: Uint8Array
 }
 
+export const VM_ASSET_CACHE = 'dsh-linux-assets-v1'
+
 export type PythonGroup = 'python' | 'packages' | 'documents'
 export interface PythonPackages {
   links: [PythonGroup, string][]
@@ -62,6 +65,9 @@ export interface PythonPackages {
 
 export interface DistroManifest {
   readonly distrosBase?: string
+  readonly kernel: string
+  readonly kernelBytes: number
+  readonly coreBytes: number
   readonly core: string
   readonly python: PythonPackages
   readonly ffmpeg?: {

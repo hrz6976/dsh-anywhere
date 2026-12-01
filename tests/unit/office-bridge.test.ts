@@ -35,7 +35,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
     const { createKernel } = await import('unkernel/node')
     const corePath = resolve(join(ROOT, 'dist/dsh-browser'), manifest.core)
     packages = await servePythonPackages()
-    const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/vm/unkernel.wasm')))
+    const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/dsh-browser', manifest.kernel)))
     const kernel = await createKernel({
       kernel: wasmModule,
       cpus: 1,

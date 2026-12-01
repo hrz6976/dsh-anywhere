@@ -1,7 +1,7 @@
 /**
  * Post-bundle assembly for dsh-browser (`dist/`):
  * 1. Copies upstream `apps/web/dist` shell assets (minus preview pages and source maps).
- * 2. Packs `dist/vfs/vfs-image.tar.gz` + `dist/vfs/lazy/*.tar.gz` via upstream `webworker-packer`,
+ * 2. Packs `dist/vfs/vfs-image.<hash>.tar.gz` + `dist/vfs/lazy/*.tar.gz` via upstream `webworker-packer`,
  *    including `@dsh-browser/browser-workspace` and optional/connector bundles.
  * 3. Splices the versioned bootstrap script into `dist/index.html`, updates `manifest.webmanifest`,
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
@@ -20,7 +20,6 @@ const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_REPO = resolve(process.env.DSH_REPO_ROOT ?? join(PROJECT_ROOT, 'vendor/deepseek-harness'))
 const DIST_DIR = join(PROJECT_ROOT, 'dist')
 const WEB_DIST = join(DSH_REPO, 'apps/web/dist')
-const RUNTIME_DIR = join(DSH_REPO, 'packages/experimental/webworker-runtime')
 const PACKER_DIR = join(DSH_REPO, 'packages/experimental/webworker-packer')
 const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
 const LINUX_RUNTIME_DIR = join(PROJECT_ROOT, 'plugins/linux-runtime')
@@ -29,7 +28,6 @@ if (!existsSync(WEB_DIST)) {
   throw new Error(`Missing upstream web build at ${WEB_DIST}. Run pnpm run build:artifacts in ${DSH_REPO} first.`)
 }
 
-const { IMAGE_FILE_NAME } = await import(join(RUNTIME_DIR, 'src/index.ts')) as { IMAGE_FILE_NAME: string }
 const { packageAssetReference } = await import(join(DSH_REPO, 'packages/client/modules/src/assets.ts'))
 const { packVfsImage, collectModuleNames } = await import(join(PACKER_DIR, 'src/pack.ts'))
 const { IMAGE_ENTRY_SEEDS } = await import(join(PACKER_DIR, 'src/rules.ts')) as { IMAGE_ENTRY_SEEDS: readonly string[] }
@@ -144,7 +142,8 @@ if (packResult.missing.length > 0) {
 
 const vfsDir = join(DIST_DIR, 'vfs')
 mkdirSync(vfsDir, { recursive: true })
-const imageOut = join(vfsDir, IMAGE_FILE_NAME)
+const imageName = `vfs-image.${createHash('sha256').update(packResult.image).digest('hex').slice(0, 16)}.tar.gz`
+const imageOut = join(vfsDir, imageName)
 writeFileSync(imageOut, packResult.image)
 for (const archive of packResult.lazyArchives) {
   const archivePath = join(vfsDir, archive.name)
@@ -168,7 +167,8 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   mkdirSync(distrosDir, { recursive: true })
 
   const { upKernel, rawByteLength } = await buildUpKernelWasm(PROJECT_ROOT)
-  const kernelWasmPath = join(vmDir, 'unkernel.wasm')
+  const kernelName = `unkernel.${createHash('sha256').update(upKernel).digest('hex').slice(0, 12)}.wasm`
+  const kernelWasmPath = join(vmDir, kernelName)
   writeFileSync(kernelWasmPath, upKernel)
 
   const epoxyJsSrc = fileURLToPath(import.meta.resolve('@mercuryworkshop/epoxy-tls/minimal-epoxy'))
@@ -185,7 +185,8 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
     fsdBinaryPath: fsdCached,
   })
 
-  const coreFileName = `alpine-core.${layered.core.hash}.erofs`
+  const coreDigest = createHash('sha256').update(readFileSync(layered.core.erofsPath)).digest('hex').slice(0, 12)
+  const coreFileName = `alpine-core.${coreDigest}.erofs`
   copyFileSync(layered.core.erofsPath, join(vmDir, coreFileName))
   const { fsck } = await ensureHostErofsTools(PROJECT_ROOT, process.env.ZIG ?? 'zig')
   const python = packPython(fsck, layered.core.erofsPath, layered.pythonExtra.erofsPath, distrosDir)
@@ -216,6 +217,9 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
     `${JSON.stringify({
+      kernel: `../vm/${kernelName}`,
+      kernelBytes: upKernel.byteLength,
+      coreBytes: layered.core.sizeBytes,
       core: `../vm/${coreFileName}`,
       python,
       ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
@@ -271,6 +275,7 @@ Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the c
 const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
 html = html.replace('<body>', '<body>' + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
+  .replace('IMAGE_URL', `./vfs/${imageName}`)
   .replace('IMAGE_BYTES', String(packResult.image.byteLength))
   .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
@@ -300,10 +305,11 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
   Cache-Control: public, max-age=31536000, immutable
 
 /vfs/*.tar.gz
+  Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/gzip
 
-/vm/*.wasm
-  Cache-Control: no-cache
+/vm/unkernel.*.wasm
+  Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/wasm
 
 /vm/*.erofs
@@ -339,7 +345,7 @@ const { count, size, warnings } = await injectManifest({
     ...pageAssets,
     { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
     { url: versioned('./dsh-browser/worker.js'), revision: null },
-    { url: versioned(`./vfs/${IMAGE_FILE_NAME}`), revision: null },
+    { url: `./vfs/${imageName}`, revision: null },
     { url: './vm/distro-manifest.json', revision: buildDigest },
   ],
   maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,

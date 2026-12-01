@@ -11,7 +11,7 @@ it('runs core tools without Python, installs native packages on first use inside
   expect(statSync(core).size).toBeLessThan(15 * 1024 * 1024)
   const vm = await createKernel({
     worker: true, cpus: 1, distro: core,
-    kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'vm/unkernel.wasm'))),
+    kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'dsh-browser', manifest.kernel))),
     commands: pythonCommands(manifest.python, server.url, (): Pick<import('unkernel/web').WorkerKernel, 'exec'> => vm),
     log: () => {},
   })

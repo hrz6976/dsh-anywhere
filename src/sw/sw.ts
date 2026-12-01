@@ -4,6 +4,8 @@
  * Precache entries (with revision hashes) are injected at build time by `workbox-build`'s
  * `injectManifest` (the Workbox manifest placeholder). Never intercepts `/_relay/*` or `/oauth/callback`.
  */
+import { VM_ASSET_CACHE } from '../shared/protocol.ts'
+
 type SwManifestEntry = string | { url: string; revision: string | null }
 
 const sw = globalThis as unknown as ServiceWorkerGlobalScope
@@ -80,12 +82,13 @@ sw.addEventListener('fetch', (event) => {
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
   // Never intercept large R2 distro layers under `/distros/`.
   if (url.pathname.startsWith('/distros/')) return
+  // The Host Worker owns the durable cache for complete Linux assets.
   // Serve byte-range probes on cached `/vm/*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')
   if (rangeHeader !== null) {
     if (url.pathname.startsWith('/vm/') && url.pathname.endsWith('.erofs')) {
       event.respondWith((async () => {
-        const cache = await caches.open(CACHE_NAME)
+        const cache = await caches.open(VM_ASSET_CACHE)
         const cached = await cache.match(url.href)
         if (cached) return sliceCachedRange(await cached.arrayBuffer(), rangeHeader)
         return await fetch(req)
@@ -93,6 +96,8 @@ sw.addEventListener('fetch', (event) => {
     }
     return
   }
+
+  if (/\/vm\/(unkernel\.[a-f0-9]+\.wasm|alpine-core\.[a-f0-9]+\.erofs)$/.test(url.pathname)) return
 
   // Serve this controller's installed shell. Registration checks independently for a new build.
   if (req.mode === 'navigate') {
