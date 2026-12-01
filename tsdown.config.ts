@@ -152,4 +152,18 @@ export default defineConfig([
     dts: false,
     clean: false,
   },
+  // 6. Linux VM Cordis runtime plugin (ctx.fs, ctx.subprocess, ctx.sandbox)
+  {
+    entry: { index: 'plugins/linux-runtime/src/index.ts' },
+    outDir: 'plugins/linux-runtime/lib',
+    format: ['esm'],
+    platform: 'node',
+    target: 'es2022',
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { neverBundle: [/^@deepseek-ai\//, /^node:/, '@dsh-browser/vm-bridge', /^unkernel(?:\/|$)/] },
+    outputOptions: { codeSplitting: false },
+  },
 ])
