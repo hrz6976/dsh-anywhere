@@ -4,7 +4,7 @@
  * 1. Same-origin, non-HTTP(S), and loopback/private/LAN URLs always use native browser `fetch`.
  * 2. Cross-origin HTTP(S) requests try native browser `fetch` first and remember reachable CORS
  *    origins (`'direct'`), keeping zero-overhead browser networking whenever possible.
- * 3. Known non-CORS DeepSeek account origins (`platform.deepseek.com`, `harness.deepseek.com`) and
+ * 3. Known non-CORS DeepSeek origins and
  *    any cross-origin request that fails with a network/CORS `TypeError` (or returns an
  *    `opaqueredirect` when `redirect: 'manual'` is requested) lazily load `@mercuryworkshop/epoxy-tls`
  *    (`minimal`, single-threaded `rustls` + `hyper` WASM) and tunnel end-to-end TLS over `/_relay/wisp/`.
@@ -33,6 +33,7 @@ export interface NetworkConfigVfs {
 const PRESET_WISP_ORIGINS: readonly string[] = [
   'https://platform.deepseek.com',
   'https://harness.deepseek.com',
+  'https://api-internal.deepseek.com',
 ]
 
 const WISP_HANDSHAKE_TIMEOUT_MS = 15_000
@@ -406,13 +407,7 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
         void backup?.body?.cancel().catch(() => {})
         throw err
       }
-      try {
-        return await fetchViaWisp(url, backup ?? input, init, markWisp)
-      } catch (wispErr) {
-        // Preserve redirect: 'error' rejection once Wisp confirmed upstream reachability; otherwise surface original fetch TypeError.
-        if (originModes.get(url.origin) === 'wisp') throw wispErr
-        throw err
-      }
+      return await fetchViaWisp(url, backup ?? input, init, markWisp)
     }
   }
 
