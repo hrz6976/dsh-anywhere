@@ -20,22 +20,26 @@
     "serve": "node scripts/serve.mjs",
     "dev:edge": "wrangler dev",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:cloudflare": "vitest run --config vitest.cloudflare.config.ts",
     "test": "playwright test",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@mercuryworkshop/wisp-js": "^0.5.4",
     "core-js": "3.51.0",
     "fflate": "0.8.3",
     "reamkit": "^1.36.1",
     "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.1",
     "@playwright/test": "1.65.1",
     "@types/node": "22.20.1",
     "tsdown": "0.22.2",
     "tsx": "4.23.13",
     "typescript": "6.0.3",
+    "vitest": "^4.1.12",
     "workbox-build": "7.4.1",
-    "wrangler": "4.40.0"
+    "wrangler": "^4.169.1"
   }
 }

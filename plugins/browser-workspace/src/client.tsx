@@ -15,9 +15,11 @@ import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Mo
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs' | 'memory'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
+interface VmStatus { support: { ok: boolean; problems: string[] }; running: boolean; backend: 'opfs' | 'idb' | null; bootMs: number | null }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
   storageStatus(): Promise<StorageStatus>
+  vmStatus(): Promise<VmStatus>
   resetStorage(): Promise<unknown>
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
@@ -42,6 +44,10 @@ const T = zh
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
       menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
+      vmRunning: 'Linux 沙箱运行中', vmStandby: 'Linux 沙箱待机', vmUnsupported: '浏览器不支持 Linux 沙箱（需 WebAssembly JSPI）',
+      jspiTitle: '当前浏览器不支持内置 Linux 沙箱',
+      jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
+      gotIt: '知道了',
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
@@ -56,6 +62,10 @@ const T = zh
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
       menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
+      vmRunning: 'Linux VM running', vmStandby: 'Linux VM standby', vmUnsupported: 'Linux VM unsupported (WebAssembly JSPI required)',
+      jspiTitle: 'Browser does not support the Linux sandbox',
+      jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
+      gotIt: 'Got it',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -98,14 +108,20 @@ const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
 function StorageRow() {
   const [status, setStatus] = useState<StorageStatus | null>(null)
+  const [vm, setVm] = useState<VmStatus | null>(null)
   useEffect(() => {
-    const refresh = (): void => { void api()?.storageStatus().then(setStatus, () => {}) }
+    const refresh = (): void => {
+      void api()?.storageStatus().then(setStatus, () => {})
+      void api()?.vmStatus().then(setVm, () => {})
+    }
     refresh()
     window.addEventListener(STORAGE_CHANGED, refresh)
     return () => { window.removeEventListener(STORAGE_CHANGED, refresh) }
   }, [])
+  const vmText = vm === null ? '' : !vm.support.ok ? T.vmUnsupported : vm.running ? T.vmRunning : T.vmStandby
   const detail = status === null ? '…'
     : [status.backend === 'opfs' ? T.storageOpfs : T.storageMemory,
+        vmText,
         status.usage ? T.usage(status.usage.files, formatBytes(status.usage.bytes)) : '',
         status.backend === 'opfs' && status.persisted !== null ? (status.persisted ? T.persisted : T.notPersisted) : '',
       ].filter(Boolean).join(' · ')
@@ -297,6 +313,28 @@ const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/dsh\/home
 
 export const inject = ['slots', 'contextMenus', 'sessions']
 
+function UnsupportedBrowserModal() {
+  const [problems, setProblems] = useState<string[] | null>(null)
+  useEffect(() => {
+    void api()?.vmStatus().then((vm) => {
+      if (!vm.support.ok) setProblems(vm.support.problems)
+    }, () => {})
+  }, [])
+  if (problems === null) return null
+  return (
+    <Modal
+      open
+      onClose={() => { setProblems(null) }}
+      title={T.jspiTitle}
+      closeLabel={T.close}
+      description={T.jspiBody}
+      footer={<Button variant="primary" onClick={() => { setProblems(null) }}>{T.gotIt}</Button>}
+    >
+      {problems.length > 0 ? <div style={note(true)}>{problems.join(' · ')}</div> : null}
+    </Modal>
+  )
+}
+
 export function apply(ctx: Context): void {
   const slots = (ctx as unknown as { slots: {
     inject(name: string, register: () => (() => void) | Generator<() => void>): void
@@ -306,9 +344,10 @@ export function apply(ctx: Context): void {
   slots.inject('settings.general.group.data.item', () => slots.register({
     name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,
   }, DataRows))
-  slots.inject('shell.overlay', () => slots.register({
-    name: 'shell.overlay', id: 'dsh-browser-finish-sign-in',
-  }, FinishSignInModal))
+  slots.inject('shell.overlay', function* () {
+    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
+    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-unsupported-vm' }, UnsupportedBrowserModal)
+  })
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.download' }, IconDownloadOutlineRegular)

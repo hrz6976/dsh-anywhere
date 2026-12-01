@@ -75,9 +75,14 @@ const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? 
 }
 
 // Flush durable storage whenever the page backgrounds or unloads (mobile suspends aggressively).
+// When entering bfcache (`event.persisted`), stop the Linux VM cleanly so the OPFS SyncAccessHandle
+// lock is released and another tab or restore never hits DiskInUseError.
 const flush = (): void => { void api.flush().catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
-window.addEventListener('pagehide', flush)
+window.addEventListener('pagehide', (event: PageTransitionEvent) => {
+  if (event.persisted) void api.vmStop().catch(() => {})
+  else flush()
+})
 
 try {
   await connectWorkerHost(worker, { image, overlays })

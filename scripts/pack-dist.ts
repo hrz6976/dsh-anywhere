@@ -274,10 +274,6 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
 /vfs/*.tar.gz
   Content-Type: application/gzip
 
-/wheels/*.whl
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/octet-stream
-
 /vm/*.wasm
   Cache-Control: no-cache
   Content-Type: application/wasm
@@ -290,6 +286,9 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
 /open-in-app/apps
   Content-Type: application/json; charset=utf-8
 `)
+
+// Exclude large `.erofs` images (> 25 MiB Workers Assets limit) from `[assets]`; R2 serves `/distros/*` in prod.
+writeFileSync(join(DIST_DIR, '.assetsignore'), 'distros/\n')
 
 const swPath = join(DIST_DIR, 'sw.js')
 const { count, size, warnings } = await injectManifest({

@@ -7,6 +7,7 @@ const CI = process.env.CI !== undefined
 
 export default defineConfig({
   testDir: './tests',
+  testIgnore: ['**/cloudflare/**'],
   timeout: 60_000,
   expect: { timeout: 20_000 },
   retries: CI ? 1 : 0,
