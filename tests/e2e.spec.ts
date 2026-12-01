@@ -574,7 +574,7 @@ test.describe('chrome-only', () => {
   })
 
   test('curl', { tag: '@network' }, async ({ page }) => {
-    const cmd = 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.github.com/zen && curl -sS https://example.com | grep -o "Example Domain" | head -n 1'
+    const cmd = 'curl -fsS -o /tmp/example.html -w "%{http_code}\\n" https://example.com/ && grep -o "Example Domain" /tmp/example.html | head -n 1'
     const results = await mockModel(page, [[
       { type: 'tool_use', id: 'c', name: 'bash', input: { description: 't', command: cmd } },
     ], [{ type: 'text', text: 'done' }]])
