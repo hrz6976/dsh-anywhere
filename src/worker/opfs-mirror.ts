@@ -301,7 +301,8 @@ class OpfsMirror implements DurableVfsMirror {
             const buf = new Uint8Array(size)
             if (size > 0) sync.read(buf, { at: 0 })
             if (rel === PLATFORM_HOME_PATCH && !keepsBrowserRows(buf)) continue
-            const mode = this.modes[rel]
+            // A shutdown can persist credential bytes before flush() saves their mode.
+            const mode = this.modes[rel] ?? (rel === 'home/.credentials.yaml' ? 0o600 : undefined)
             vfs.seed(absPath, buf, mode === undefined ? {} : { mode })
             files += 1
           } finally {
