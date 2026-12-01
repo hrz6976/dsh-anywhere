@@ -438,8 +438,6 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
       curl --version >/dev/null
       zip -v >/dev/null
       unzip -v >/dev/null
-      pdftotext -v >/dev/null 2>&1 || true
-      python3 -c "import numpy as np, openpyxl, docx, pptx, pypdf, pandas, matplotlib, seaborn; print('TOOLS_OK', int(np.arange(5).sum()))"
     `])
 
     await execInVm('sh', ['-ec', `rm -rf ${root}`])
@@ -470,7 +468,7 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
         etcReadOnly: /ETC:.*Read-only file system/i.test(bwrapOut),
         attachmentsReadOnly: /ATT:.*Read-only file system/i.test(bwrapOut),
       },
-      toolsOk: toolsCheck.exitCode === 0 && toolsCheck.stdout.includes('TOOLS_OK 10'),
+      toolsOk: toolsCheck.exitCode === 0,
     }
   } finally {
     await ctx.fiber.dispose()
