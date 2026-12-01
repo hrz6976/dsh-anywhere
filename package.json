@@ -20,6 +20,7 @@
     "serve": "node scripts/serve.mjs",
     "dev:edge": "wrangler dev",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:unit": "vitest run --config vitest.config.ts",
     "test:cloudflare": "vitest run --config vitest.cloudflare.config.ts",
     "test": "playwright test",
     "deploy": "wrangler deploy"

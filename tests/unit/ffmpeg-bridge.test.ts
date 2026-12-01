@@ -1,0 +1,192 @@
+/**
+ * Vitest unit & VM integration tests for the modular Ephemeral WASM `ffmpeg` / `ffprobe` bridge:
+ * - Guest CLI `ffmpeg` & `ffprobe` via `createFfmpegCommands()` (`kwcmd` vsock port 1020)
+ * - Verifies `ffprobe` returns exit code `0` (not `-1` as in upstream `@ffmpeg/core` `bind.js`)
+ * - Multi-file pattern outputs (`frames/f_%02d.png`), binary pipe `stdin`/`stdout` (`pipe:0` / `pipe:1`)
+ * - `bwrap` & `assertWritableGuestPath` read-only / attachment protection (`EROFS`)
+ * - Cancellation (`AbortSignal`) and idle Worker termination (`0 B` retained WASM linear memory)
+ */
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { WorkerKernel } from 'unkernel/web'
+import type { DistroManifest } from '../../src/shared/protocol.ts'
+import {
+  createFfmpegCommands,
+  isFfmpegWorkerAlive,
+  runFfmpegWorker,
+  terminateFfmpegWorker,
+} from '../../src/worker/modules/ffmpeg/index.ts'
+import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
+
+const ROOT = resolve(import.meta.dirname, '../..')
+const CORE_JS_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core'))).href
+const WASM_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))).href
+
+describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
+  let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
+  let fsClient: GuestFsClient | null = null
+
+  beforeAll(async () => {
+    const { createKernel } = await import('unkernel/node')
+    const manifest = JSON.parse(readFileSync(join(ROOT, 'dist/vm/distro-manifest.json'), 'utf8')) as DistroManifest
+    const corePath = resolve(join(ROOT, 'dist/dsh-browser'), manifest.core)
+    const wasmModule = await WebAssembly.compile(readFileSync(join(ROOT, 'dist/vm/unkernel.wasm')))
+    const kernel = await createKernel({
+      kernel: wasmModule,
+      cpus: 1,
+      memoryMiB: 512,
+      distro: corePath,
+      commands: createFfmpegCommands({
+        getFsClient: async () => {
+          if (fsClient !== null) return fsClient
+          fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
+          return fsClient
+        },
+        getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL }),
+      }),
+      log: () => {},
+      onOutput: () => {},
+    })
+    await kernel.exec('sh', ['-euc', 'mkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest'], { user: 'root' })
+    vm = kernel as unknown as typeof vm
+  })
+
+  afterAll(async () => {
+    await terminateFfmpegWorker()
+    if (fsClient !== null) await fsClient.close()
+    await vm.stop()
+  })
+
+  it('runs ffmpeg synthesis, ffprobe JSON inspection (exit 0), pattern frames, and binary pipes inside bwrap', async () => {
+    // 1. Synthesize a 1-second MP4 with H.264 video + AAC audio inside bwrap
+    const synth = await vm.exec(
+      'bwrap',
+      [
+        '--ro-bind', '/', '/',
+        '--dev', '/dev',
+        '--proc', '/proc',
+        '--bind', '/tmp', '/tmp',
+        '--bind', '/workspaces/default', '/workspaces/default',
+        '--ro-bind', '/dsh/home/attachments', '/dsh/home/attachments',
+        '--setenv', 'DSH_SANDBOX_MODE', 'workspace-write',
+        '--',
+        'ffmpeg', '-y',
+        '-f', 'lavfi', '-i', 'testsrc=duration=1:size=96x64:rate=4',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-shortest',
+        '/workspaces/default/sample.mp4',
+      ],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(synth.exitCode, synth.stderr).toBe(0)
+
+    // 2. Probe with `ffprobe` — must exit 0 (not -1!) and output valid JSON on stdout
+    const probe = await vm.exec(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration:stream=codec_name', '-of', 'json', 'sample.mp4'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(probe.exitCode, probe.stderr).toBe(0)
+    const parsed = JSON.parse(probe.stdout) as {
+      streams: Array<{ codec_name: string }>
+      format: { duration: string }
+    }
+    expect(parsed.streams.map(s => s.codec_name).sort()).toEqual(['aac', 'h264'])
+    expect(Number(parsed.format.duration)).toBeGreaterThan(0.8)
+
+    // 3. Multi-file pattern extraction into a guest subdirectory (`frames/f_%02d.png`)
+    const frames = await vm.exec(
+      'sh',
+      ['-ec', 'mkdir -p /workspaces/default/frames && ffmpeg -y -i /workspaces/default/sample.mp4 -vf fps=2 /workspaces/default/frames/f_%02d.png && ls /workspaces/default/frames'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(frames.exitCode, frames.stderr).toBe(0)
+    expect(frames.stdout).toContain('f_01.png')
+    expect(frames.stdout).toContain('f_02.png')
+    const pngStat = await fsClient!.read('/workspaces/default/frames/f_01.png', { offset: 0, length: 8 })
+    expect(Array.from(pngStat.bytes)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+    // 4. Lossless binary stdin (`pipe:0`) and binary stdout (`pipe:1`) without UTF-8 corruption
+    const piped = await vm.exec(
+      'sh',
+      [
+        '-ec',
+        'cat /workspaces/default/sample.mp4 | ffmpeg -i pipe:0 -vn -acodec pcm_s16le -ar 8000 -ac 1 -f wav pipe:1 > /workspaces/default/piped.wav && ffprobe -v error -show_entries stream=codec_name -of default=nw=1:nk=1 /workspaces/default/piped.wav',
+      ],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(piped.exitCode, piped.stderr).toBe(0)
+    expect(piped.stdout.trim()).toBe('pcm_s16le')
+  })
+
+  it('enforces sandbox writable-root rules and rejects read-only / attachment writes', async () => {
+    const etcWrite = await vm.exec(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '/etc/pwn.wav'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(etcWrite.exitCode).not.toBe(0)
+    expect(etcWrite.stderr).toContain('EROFS')
+
+    const attWrite = await vm.exec(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '/dsh/home/attachments/pwn.wav'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(attWrite.exitCode).not.toBe(0)
+    expect(attWrite.stderr).toContain('EROFS')
+
+    const roSandbox = await vm.exec(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '/workspaces/default/nope.wav'],
+      { user: 'root', cwd: '/workspaces/default', env: { DSH_SANDBOX_MODE: 'read-only' } },
+    )
+    expect(roSandbox.exitCode).not.toBe(0)
+    expect(roSandbox.stderr).toContain('EROFS')
+  })
+
+  it('auto-terminates the Worker after idleMs and terminates immediately on AbortSignal', async () => {
+    const res = await runFfmpegWorker(
+      {
+        tool: 'ffmpeg',
+        args: ['-version'],
+        cwd: '/',
+        stdin: new Uint8Array(0),
+        dirs: ['/'],
+        files: [],
+        coreJsUrl: CORE_JS_URL,
+        wasmUrl: WASM_URL,
+      },
+      { idleMs: 120 },
+    )
+    expect(res.exitCode).toBe(0)
+    expect(new TextDecoder().decode(res.stdout)).toContain('ffmpeg version')
+    expect(isFfmpegWorkerAlive()).toBe(true)
+
+    await new Promise(r => setTimeout(r, 220))
+    expect(isFfmpegWorkerAlive()).toBe(false)
+
+    // Mid-encode cancellation via AbortSignal
+    const ac = new AbortController()
+    const longTask = runFfmpegWorker(
+      {
+        tool: 'ffmpeg',
+        args: ['-y', '-f', 'lavfi', '-i', 'testsrc=duration=60:size=640x480:rate=30', '-c:v', 'libx264', '/tmp/long.mp4'],
+        cwd: '/tmp',
+        stdin: new Uint8Array(0),
+        dirs: ['/tmp'],
+        files: [],
+        coreJsUrl: CORE_JS_URL,
+        wasmUrl: WASM_URL,
+      },
+      { signal: ac.signal, idleMs: 5_000 },
+    )
+    setTimeout(() => ac.abort(new Error('cancelled-by-test')), 80)
+    await expect(longTask).rejects.toThrow(/cancelled-by-test/)
+    expect(isFfmpegWorkerAlive()).toBe(false)
+  })
+})
+

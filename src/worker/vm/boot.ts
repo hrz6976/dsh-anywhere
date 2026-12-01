@@ -157,40 +157,49 @@ async function bootOnce(): Promise<RunningVm> {
     setOfficeWasmBaseUrl(loBase.endsWith('/') ? loBase : `${loBase}/`)
   }
   const net = buildNetSpec()
-  let kernel: WorkerKernel
-  try {
-    kernel = await createKernel({
-      worker: true,
-      cpus: 1,
-      kernel: assetUrl('../vm/unkernel.wasm'),
-      distro: assetUrl(manifest.core),
-      disks: [
-        { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
-        createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href)),
-      ],
-      commands: {
-        ...createFfmpegCommands({
-          getFsClient: getGuestFsClient,
-          getWasmUrls: () => ({
-            coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href),
-            wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href),
+  const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
+  let kernel!: WorkerKernel
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      kernel = await createKernel({
+        worker: true,
+        cpus: 1,
+        kernel: assetUrl('../vm/unkernel.wasm'),
+        distro: assetUrl(manifest.core),
+        disks: [
+          { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
+          createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href)),
+        ],
+        commands: {
+          ...createFfmpegCommands({
+            getFsClient: getGuestFsClient,
+            getWasmUrls: () => ({
+              coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href),
+              wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href),
+            }),
           }),
-        }),
-        ...createOfficeCommands({
-          getFsClient: getGuestFsClient,
-        }),
-      },
-      ...(net !== undefined ? { net } : {}),
-      log: (line) => { console.info(`[unkernel] ${line}`) },
-    })
-  } catch (err) {
-    if (err instanceof DiskInUseError || (err instanceof Error && err.name === 'DiskInUseError')) {
-      throw new Error(
-        'dsh-browser: workspace disk is locked by another tab; close the other DeepSeek Harness tab and retry.',
-        { cause: err },
-      )
+          ...createOfficeCommands({
+            getFsClient: getGuestFsClient,
+          }),
+        },
+        ...(net !== undefined ? { net } : {}),
+        log: (line) => { console.info(`[unkernel] ${line}`) },
+      })
+      break
+    } catch (err) {
+      if (err instanceof DiskInUseError || (err instanceof Error && err.name === 'DiskInUseError')) {
+        const delay = RETRY_DELAYS_MS[attempt]
+        if (delay !== undefined) {
+          await new Promise(resolve => setTimeout(resolve, delay))
+          continue
+        }
+        throw new Error(
+          'dsh-browser: workspace disk is locked by another tab; close the other DeepSeek Harness tab and retry.',
+          { cause: err },
+        )
+      }
+      throw err
     }
-    throw err
   }
   const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT], { user: 'root' })
   if (init.exitCode !== 0) {
