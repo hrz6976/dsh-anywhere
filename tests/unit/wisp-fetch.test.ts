@@ -198,6 +198,29 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     }
   })
 
+  it('routes the internal Messages POST through Wisp on the first request and reports relay failures', async () => {
+    let nativeAttempts = 0
+    const ctrl = createSmartFetch({
+      selfOrigin: 'https://dsh.1919114.xyz',
+      nativeFetch: async () => { nativeAttempts++; throw new TypeError('native preflight failed') },
+      wispUrl: 'invalid:',
+      loadWasm: () => epoxyWasmBytes,
+    })
+    try {
+      const post = { method: 'POST', body: '{"stream":true}' }
+      const relayFailure = await ctrl.fetch('https://api-internal.deepseek.com/anthropic/v1/messages', post)
+        .catch((error: unknown) => String(error))
+      expect(nativeAttempts).toBe(0)
+      expect(relayFailure).toMatch(/error|invalid/i)
+      const fallbackFailure = await ctrl.fetch('https://example.test/messages', post)
+        .catch((error: unknown) => String(error))
+      expect(nativeAttempts).toBe(1)
+      expect(fallbackFailure).toBe(relayFailure)
+    } finally {
+      ctrl.dispose()
+    }
+  })
+
   it('falls back to epoxy-tls over Wisp on CORS TypeError, caches origin, handles redirects/abort, and reconnects on socket drop', async () => {
     let nativeAttempts = 0
     const targetOrigin = `http://nocors.example.test:${String(upstreamPort)}`
