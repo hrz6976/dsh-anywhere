@@ -17,9 +17,8 @@
  */
 import { Buffer } from 'buffer'
 import * as workerOfficeKit from './libreoffice-kit.ts'
-import * as workerPty from './pty.ts'
 import { sharpModule } from './sharp.ts'
-import * as shellChildProcess from './shell/child-process.ts'
+import { GUEST_ROOTS } from './vm/boot.ts'
 import { getRoutedNodeFsModules } from './vm/node-fs-router.ts'
 import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
@@ -99,15 +98,24 @@ function extendModule(table: Record<string, StaticModuleFactory>, name: string, 
   table[`node:${name}`] = factory
 }
 
-/** The Worker's single user; `shell` names the program the Worker shell answers to. */
+/** The Worker's single user; `shell` points at the Alpine VM's interactive shell. */
 function userInfo(): { uid: number; gid: number; username: string; homedir: string; shell: string } {
-  return { uid: 1000, gid: 1000, username: 'dsh', homedir: workerOs.homedir(), shell: '/bin/bash' }
+  return { uid: 0, gid: 0, username: 'root', homedir: workerOs.homedir(), shell: '/bin/bash' }
 }
 
-/** Extend the Worker's builtin module table: `node:crypto`/`node:os` gaps, `node-pty`, and `node:child_process` on just-bash. */
+const ripgrepModule = Object.freeze({
+  __esModule: true,
+  rgPath: '/usr/bin/rg',
+  default: Object.freeze({ rgPath: '/usr/bin/rg' }),
+})
+
+/** Extend the Worker's builtin module table with Linux VM routing, `node:crypto`/`node:os` gaps, and native shims. */
 export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): Record<string, StaticModuleFactory> {
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
-  extendModule(table, 'os', workerOs as unknown as ModuleFace, { userInfo })
+  extendModule(table, 'os', workerOs as unknown as ModuleFace, {
+    userInfo,
+    tmpdir: () => GUEST_ROOTS.tmp,
+  })
   // Route async `node:fs` / `node:fs/promises` under GUEST_ROOTS to `dsh-fsd`; keep host metadata on MemoryVfs.
   const { fsModule, fsPromisesModule } = getRoutedNodeFsModules()
   table.fs = () => fsModule
@@ -116,15 +124,12 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   table['node:fs/promises'] = () => fsPromisesModule
   // Internal bridge exposing the singleton unkernel VM + dsh-fsd client to `@dsh-browser/linux-runtime`.
   table['@dsh-browser/vm-bridge'] = () => vmBridgeModule
-  // The terminal panel's pty: a line-disciplined session over just-bash (see pty.ts).
-  table['node-pty'] = () => workerPty
+  // Search tools (`glob` / `grep`) spawn ripgrep via `ctx.subprocess` inside the Linux VM.
+  table['@vscode/ripgrep'] = () => ripgrepModule
   // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).
   table.sharp = () => sharpModule
   // Office document → PDF preview conversion in pure JS via reamkit (see libreoffice-kit.ts).
   table['@deepseek-ai/libreoffice-kit'] = () => workerOfficeKit
-  // Shell work (the bash tool, search tools, terminals) runs on just-bash (see shell/child-process.ts).
-  table.child_process = () => shellChildProcess
-  table['node:child_process'] = () => shellChildProcess
   return table
 }
 

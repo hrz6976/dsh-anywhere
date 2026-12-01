@@ -261,7 +261,12 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
       try {
         const { kernel } = await getLinuxVm()
         if (terminated) return { exitCode: null, signal: 'SIGTERM' }
-        const proc = await kernel.spawn(spec.argv[0]!, spec.argv.slice(1), {
+        const ignoreStdin = spec.stdio.stdin === 'ignore'
+        const spawnFile = ignoreStdin ? '/bin/sh' : spec.argv[0]!
+        const spawnArgs = ignoreStdin
+          ? ['-c', 'exec "$@" </dev/null', 'sh', ...spec.argv]
+          : spec.argv.slice(1)
+        const proc = await kernel.spawn(spawnFile, spawnArgs, {
           pty: false,
           cwd: spec.cwd,
           env: buildGuestEnv(spec.env),

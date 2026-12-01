@@ -203,10 +203,10 @@ test('settings', async ({ page, browserName }) => {
 
 test('defaultWorkspace', async ({ page }) => {
   await onboard(page)
-  expect(await readText(page, '/dsh/home/workspaces/default/README.md')).toContain('~/workspaces/default')
+  expect(await readText(page, '/workspaces/default/README.md')).toContain('/workspaces/default')
   const doc = JSON.parse((await readText(page, '/dsh/home/storages/workspace.json')) ?? '{}') as { tables: { workspaces: Record<string, { path: string }> } }
   const paths = Object.values(doc.tables.workspaces).map(w => w.path)
-  expect(paths).toContain('/dsh/home/workspaces/default')
+  expect(paths).toContain('/workspaces/default')
 })
 
 test('persistence', async ({ page }) => {
@@ -216,7 +216,7 @@ test('persistence', async ({ page }) => {
   ]))
   await page.reload()
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
-  expect(await readText(page, '/dsh/home/workspaces/default/keep.txt')).toBe('kept\n')
+  expect(await readText(page, '/workspaces/default/keep.txt')).toBe('kept\n')
   await page.waitForTimeout(3000)
   await expect(page.getByRole('button', { name: '添加 API Key' })).toHaveCount(0)
 })
@@ -414,9 +414,9 @@ test.describe('chrome-only', () => {
       await page.unrouteAll()
       const tag = String(idx)
       const results = await mockModel(page, [[
-        { type: 'tool_use', id: 'w-in', name: 'write', input: { file_path: `/dsh/home/workspaces/default/p${tag}.txt`, content: 'x\n' } },
-        { type: 'tool_use', id: 'w-out', name: 'write', input: { file_path: `/dsh/home/p${tag}.txt`, content: 'x\n' } },
-        { type: 'tool_use', id: 'sh', name: 'bash', input: { description: 't', command: `touch /dsh/home/workspaces/default/b${tag}.txt; touch /dsh/home/b${tag}.txt` } },
+        { type: 'tool_use', id: 'w-in', name: 'write', input: { file_path: `/workspaces/default/p${tag}.txt`, content: 'x\n' } },
+        { type: 'tool_use', id: 'w-out', name: 'write', input: { file_path: `/workspaces/p${tag}.txt`, content: 'x\n' } },
+        { type: 'tool_use', id: 'sh', name: 'bash', input: { description: 't', command: `touch /workspaces/default/b${tag}.txt; touch /workspaces/b${tag}.txt` } },
       ], [{ type: 'text', text: 'done' }]])
       if (idx === 0) await onboard(page)
       else {
@@ -426,10 +426,10 @@ test.describe('chrome-only', () => {
       await choosePermission(page, mode)
       await send(page, `perm ${mode}`)
       await expect.poll(() => results.length).toBeGreaterThanOrEqual(3)
-      expect((await readText(page, `/dsh/home/workspaces/default/p${tag}.txt`)) !== null).toBe(inside)
-      expect((await readText(page, `/dsh/home/workspaces/default/b${tag}.txt`)) !== null).toBe(inside)
-      expect((await readText(page, `/dsh/home/p${tag}.txt`)) !== null).toBe(outside)
-      expect((await readText(page, `/dsh/home/b${tag}.txt`)) !== null).toBe(outside)
+      expect((await readText(page, `/workspaces/default/p${tag}.txt`)) !== null).toBe(inside)
+      expect((await readText(page, `/workspaces/default/b${tag}.txt`)) !== null).toBe(inside)
+      expect((await readText(page, `/workspaces/p${tag}.txt`)) !== null).toBe(outside)
+      expect((await readText(page, `/workspaces/b${tag}.txt`)) !== null).toBe(outside)
     }
   })
 
@@ -451,19 +451,19 @@ test.describe('chrome-only', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'menu.txt')
     writeFileSync(file, 'via menu\n')
     await (await chooser).setFiles(file)
-    await expect.poll(() => readText(page, '/dsh/home/workspaces/default/menu.txt')).toBe('via menu\n')
+    await expect.poll(() => readText(page, '/workspaces/default/menu.txt')).toBe('via menu\n')
   })
 
   test('terminal', async ({ page }) => {
     await onboard(page)
     await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
     await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
-    await page.getByText('Simulated bash').waitFor({ timeout: 15_000 })
+    await page.locator('.xterm-rows').getByText(/[#$]/).first().waitFor({ timeout: 25_000 })
     await page.locator('.xterm-helper-textarea').first().focus()
     await page.keyboard.type('echo term-ok > term.txt && cat term.txt')
     await page.keyboard.press('Enter')
-    await page.getByText(/^term-ok$/).first().waitFor({ timeout: 10_000 })
-    expect(await readText(page, '/dsh/home/workspaces/default/term.txt')).toBe('term-ok\n')
+    await page.getByText(/^term-ok$/).first().waitFor({ timeout: 15_000 })
+    expect(await readText(page, '/workspaces/default/term.txt')).toBe('term-ok\n')
   })
 
   test('stopCommand', async ({ page }) => {
@@ -490,7 +490,7 @@ test.describe('chrome-only', () => {
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
     expect(results[0]!.error).toBe(false)
     expect(results[0]!.text).toContain('6\n0\n')
-    expect(results[0]!.text).toContain('Emulated Browser Shell')
+    expect(results[0]!.text).toMatch(/Linux unkernel .* aarch64 Linux/)
   })
 
   test('archive', async ({ page }) => {
@@ -566,7 +566,7 @@ test.describe('chrome-only', () => {
     expect(byId.get('par-3')!.text).toContain('par3-ok True')
   })
 
-  test('pdftotext', { tag: '@network' }, async ({ page }) => {
+  test('pdftotext', async ({ page }) => {
     test.setTimeout(90_000)
     const pdf = readFileSync(join(ROOT, 'fixtures-sample-pdf.b64'), 'utf8')
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'pdf', name: 'bash', input: { description: 't', command: 'pdftotext -f 2 sample.pdf - && pdftotext sample.pdf && grep -c page sample.txt' } }], [{ type: 'text', text: 'done' }]])
@@ -588,19 +588,19 @@ test.describe('chrome-only', () => {
     await choosePermission(page, '仅可查看')
     await send(page, 'commit read-only')
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
-    expect(results[0]!.text).toMatch(/EACCES|denied/)
-    expect(await readText(page, '/dsh/home/workspaces/default/.git/HEAD')).toBeNull()
+    expect(results[0]!.text).toMatch(/EACCES|denied|Read-only file system/i)
+    expect(await readText(page, '/workspaces/default/.git/HEAD')).toBeNull()
   })
 
   test('gitTerminal', async ({ page }) => {
     await onboard(page)
     await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
     await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
-    await page.getByText('Simulated bash').waitFor({ timeout: 15_000 })
+    await page.locator('.xterm-rows').getByText(/[#$]/).first().waitFor({ timeout: 25_000 })
     await page.locator('.xterm-helper-textarea').first().focus()
-    await page.keyboard.type('git init -q && git config user.name T && git config user.email t@t && git add -A && git commit -q -m first && git log --oneline')
+    await page.keyboard.type('git init -q && git config user.name T && git config user.email t@t && git add -A && git commit -q -m first && git --no-pager log --oneline')
     await page.keyboard.press('Enter')
-    await page.getByText(/[0-9a-f]{7} first/).waitFor({ timeout: 15_000 })
+    await page.getByText(/[0-9a-f]{7} .*first/).waitFor({ timeout: 15_000 })
   })
 
   test('signIn', { tag: '@network' }, async ({ page, context }) => {

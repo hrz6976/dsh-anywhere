@@ -16,17 +16,13 @@ import { installAsyncContextHooks } from '#dsh-runtime/polyfill/async-context/as
 import { createNodeBuiltins, REPLACED_PREFIXES } from '#dsh-runtime/node/builtins.ts'
 import { whenRequestListener } from '#dsh-runtime/node/builtin_modules/implemented/http.ts'
 import { installTimerGlobals } from '#dsh-runtime/node/globals/timers.ts'
-import { installProcessGlobal } from '#dsh-runtime/node/globals/process.ts'
 import { installCryptoGlobals } from '#dsh-runtime/node/globals/crypto.ts'
-import { isShellStartFrame } from '#dsh-runtime/shell/process/protocol.ts'
-import { runShellProcess } from '#dsh-runtime/shell/process/host.ts'
-import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse, resolveRelayBase } from '../shared/protocol.ts'
+import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse } from '../shared/protocol.ts'
 import { configureAccountBridge, deliverOAuthCallback, installAccountRelayFetch, rewriteTunnelFrame } from './account-bridge.ts'
 import { isCorsProxyEnabled, loadCorsProxyState, resetCorsProxyState, setCorsProxyState } from './cors-proxy.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
-import { setDefaultGitCorsProxy } from './shell/commands/git.ts'
-import { execInVm, getGuestFsClient, getLinuxVm, getVmStatus, resetLinuxVmData, stopLinuxVm } from './vm/boot.ts'
+import { execInVm, getGuestFsClient, getLinuxVm, getVmStatus, resetLinuxVmData, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { GuestFsError } from './vm/fs-client.ts'
 import { clearGuestSyncCallLog, getGuestSyncCallLog, getRoutedNodeFsModules } from './vm/node-fs-router.ts'
 import { createWorkspaceOps } from './workspace-ops.ts'
@@ -38,18 +34,13 @@ installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
 installAccountRelayFetch()
-// The shell's `git` reaches git hosts through the relay's smart-HTTP proxy.
-const relayBase = resolveRelayBase(self.location.origin)
-setDefaultGitCorsProxy(relayBase === '' ? null : `${relayBase}/git`)
 
 let host: WorkerHost | undefined
 let controlPort: MessagePort | undefined
 function reportBoot(phase: Extract<ControlEvent, { event: 'boot' }>['phase'], bytes?: number): void {
   controlPort?.postMessage({ event: 'boot', phase, bytes } satisfies ControlEvent)
 }
-let shellRole = false
 const pending: unknown[] = []
-// Lazy: shell child Workers load this same bundle and must not probe storage.
 let mirrorPromise: Promise<DurableVfsMirror> | undefined
 const mirrorReady = (): Promise<DurableVfsMirror> => (mirrorPromise ??= createDurableMirror())
 
@@ -546,10 +537,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
   const ops = createWorkspaceOps(requireVfs, mirror)
   switch (req.op) {
     case 'flush':
-      await mirror.flush()
+      await Promise.all([mirror.flush(), syncLinuxVmIfRunning()])
       return { flushed: true, backend: mirror.backend }
     case 'storageStatus':
-      return { backend: mirror.backend, usage: host?.vfs === undefined ? null : ops.persistedUsage() }
+      return { backend: mirror.backend, usage: host?.vfs === undefined ? null : await ops.persistedUsage() }
     case 'resetStorage':
       resetCorsProxyState()
       await resetLinuxVmData()
@@ -589,9 +580,9 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'writeFile':
       return await ops.writeFile(req.payload as Parameters<typeof ops.writeFile>[0])
     case 'readFile':
-      return ops.readFile((req.payload as { path: string }).path)
+      return await ops.readFile((req.payload as { path: string }).path)
     case 'exportDirectory':
-      return { files: ops.exportDirectory((req.payload as { dir?: string } | undefined)?.dir) }
+      return { files: await ops.exportDirectory((req.payload as { dir?: string } | undefined)?.dir) }
     case 'importFiles': {
       const { files, dir } = req.payload as { files: Parameters<typeof ops.importFiles>[0]; dir?: string }
       return await ops.importFiles(files, dir)
@@ -657,10 +648,6 @@ function startHost(image: string, overlays: string[]): void {
         reportBoot('restore')
         const stats = await mirror.hydrate(vfs, root)
         loadCorsProxyState(vfs, root)
-        // The terminal resolves its shell as an executable file; the Worker shell answers to both.
-        for (const shell of ['/bin/bash', '/bin/sh']) {
-          if (!vfs.existsSync(shell)) vfs.seed(shell, new Uint8Array(), { mode: 0o755 })
-        }
         console.info(`dsh-browser: hydrated VFS from ${mirror.backend} (files=${String(stats.files)}, dirs=${String(stats.directories)}, seededWorkspace=${String(stats.seededDefaultWorkspace)})`)
         reportBoot('host')
       },
@@ -678,14 +665,6 @@ function startHost(image: string, overlays: string[]): void {
 
 self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
-
-  // A worker started by the host's shell runs one command and closes.
-  if (host === undefined && isShellStartFrame(data)) {
-    shellRole = true
-    installProcessGlobal({ cwd: data.cwd, env: data.env })
-    runShellProcess(data, self)
-    return
-  }
 
   if (isControlHandshake(data)) {
     const { port, config } = data
@@ -706,8 +685,6 @@ self.addEventListener('message', (event: MessageEvent) => {
 
   const frame = rewriteTunnelFrame(event.data)
   if (host === undefined) {
-    // A shell-role worker's later frames belong to runShellProcess's own listener.
-    if (shellRole) return
     pending.push(frame)
     return
   }

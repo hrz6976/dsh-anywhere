@@ -42,8 +42,27 @@ export interface VmExecOutput {
   readonly stderr: string
 }
 
+const DEFAULT_README = [
+  '# DeepSeek Harness Browser Workspace',
+  '',
+  'This workspace (`/workspaces/default`) lives on a persistent Linux ext4 disk in your browser\'s private storage (OPFS).',
+  '',
+  '- Add an API key in **Settings → Models** to start chatting with DeepSeek.',
+  '- Right-click a folder in the Files panel to upload files or download it as a ZIP.',
+  '- Files you create or edit here survive reloads and Home Screen restarts.',
+  '',
+].join('\n')
+
 const INIT_SCRIPT = [
   'mkdir -p /data/workspaces/default /data/home /data/attachments /data/tmp',
+  `if [ ! -e /data/workspaces/.dsh-seeded ]; then`,
+  `  if [ ! -e /data/workspaces/default/README.md ]; then`,
+  `    cat <<'DSH_README_EOF' > /data/workspaces/default/README.md`,
+  DEFAULT_README.trimEnd(),
+  'DSH_README_EOF',
+  '  fi',
+  '  touch /data/workspaces/.dsh-seeded',
+  'fi',
   `mkdir -p ${GUEST_ROOTS.workspaces} ${GUEST_ROOTS.attachments} ${GUEST_ROOTS.tmp}`,
   `mountpoint -q ${GUEST_ROOTS.workspaces} || mount --bind /data/workspaces ${GUEST_ROOTS.workspaces}`,
   `mountpoint -q ${GUEST_ROOTS.attachments} || mount --bind /data/attachments ${GUEST_ROOTS.attachments}`,
@@ -151,6 +170,16 @@ export async function execInVm(
     signal: res.signal,
     stdout: res.stdout,
     stderr: res.stderr,
+  }
+}
+
+/** Flush ext4 dirty pages to OPFS if the Linux VM is currently running (no-op if not yet booted). */
+export async function syncLinuxVmIfRunning(): Promise<void> {
+  if (active === null) return
+  try {
+    await active.kernel.sync()
+  } catch {
+    // Best-effort sync.
   }
 }
 

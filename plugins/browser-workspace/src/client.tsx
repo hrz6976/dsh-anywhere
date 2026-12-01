@@ -33,7 +33,7 @@ const T = zh
       storage: '浏览器存储', storageOpfs: '工作区、会话与设置保存在此浏览器的私有存储（OPFS）中，刷新或离线后仍在。',
       storageMemory: '此浏览器无法使用持久存储（例如隐私模式），刷新或关闭页面后数据会丢失。',
       usage: (files: number, size: string) => `${String(files)} 个文件 · ${size}`, persisted: '已申请持久化', notPersisted: '浏览器可能在空间不足时清理',
-      import: '导入到工作区', importDesc: '把文件或 ZIP 压缩包放入默认工作区（~/workspaces/default）。也可在文件面板中右键任意文件夹上传。', importBtn: '选择文件…',
+      import: '导入到工作区', importDesc: '把文件或 ZIP 压缩包放入默认工作区（/workspaces/default）。也可在文件面板中右键任意文件夹上传。', importBtn: '选择文件…',
       imported: (n: number) => `已导入 ${String(n)} 个文件`,
       export: '导出工作区', exportDesc: '把默认工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '下载 ZIP',
       reset: '清空浏览器数据', resetDesc: '删除此浏览器中保存的工作区文件、会话、设置与密钥，然后重新加载。', resetBtn: '清空…',
@@ -41,13 +41,13 @@ const T = zh
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
-      menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对浏览器存储（~）中的文件夹操作',
+      menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
       storageMemory: 'Persistent storage is unavailable in this browser (e.g. private mode); data is lost on reload or when the page closes.',
       usage: (files: number, size: string) => `${String(files)} files · ${size}`, persisted: 'persistence granted', notPersisted: 'may be evicted under storage pressure',
-      import: 'Import into workspace', importDesc: 'Copy files or a ZIP archive into the default workspace (~/workspaces/default). You can also right-click any folder in the Files panel.', importBtn: 'Choose files…',
+      import: 'Import into workspace', importDesc: 'Copy files or a ZIP archive into the default workspace (/workspaces/default). You can also right-click any folder in the Files panel.', importBtn: 'Choose files…',
       imported: (n: number) => `Imported ${String(n)} file(s)`,
       export: 'Export workspace', exportDesc: 'Download the default workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Download ZIP',
       reset: 'Clear browser data', resetDesc: 'Delete the workspace files, sessions, settings and keys saved in this browser, then reload.', resetBtn: 'Clear…',
@@ -55,7 +55,7 @@ const T = zh
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
-      menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in browser storage (~) are supported',
+      menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -293,7 +293,7 @@ function absoluteDirectory(sessions: Sessions, target: DirectoryTarget): string 
   return relative === '' || relative === '.' ? cwd : `${cwd.replace(/\/+$/, '')}/${relative}`
 }
 
-const inBrowserStorage = (dir: string): boolean => /^\/dsh\/(?:home|workspace)(?:\/|$)/.test(dir)
+const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/dsh\/home)(?:\/|$)/.test(dir)
 
 export const inject = ['slots', 'contextMenus', 'sessions']
 
