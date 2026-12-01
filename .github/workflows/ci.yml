@@ -75,7 +75,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: node_modules/.cache/dsh-vm
-          key: dsh-vm-${{ runner.os }}-${{ hashFiles('src/guest/dsh-fsd.c', 'scripts/build-alpine-erofs.ts', 'package-lock.json') }}
+          key: dsh-vm-${{ runner.os }}-${{ hashFiles('src/guest/dsh-fsd.c', 'scripts/build-alpine-erofs.ts', 'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts', 'package-lock.json') }}
           restore-keys: |
             dsh-vm-${{ runner.os }}-
 
@@ -90,6 +90,7 @@ jobs:
         with:
           name: dist
           path: dist
+          include-hidden-files: true
           retention-days: 7
 
   e2e:
@@ -153,7 +154,7 @@ jobs:
           retention-days: 7
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [build, e2e]
     runs-on: ubuntu-24.04
     environment:
@@ -192,7 +193,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - run: npx wrangler deploy
+      - run: npx wrangler deploy ${{ github.event_name == 'push' && '--containers-rollout=none' || '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
