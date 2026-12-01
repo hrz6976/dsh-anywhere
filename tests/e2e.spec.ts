@@ -197,7 +197,7 @@ test('settings', async ({ page, browserName }) => {
     await page.getByText(text).first().waitFor()
   }
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: '下载 ZIP' }).click()
+  await page.getByRole('button', { name: '下载', exact: true }).click()
   expect((await download).suggestedFilename()).toBe('dsh-workspace.zip')
 })
 
