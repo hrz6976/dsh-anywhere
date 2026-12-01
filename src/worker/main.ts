@@ -28,6 +28,7 @@ import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
 import { setDefaultGitCorsProxy } from './shell/commands/git.ts'
 import { execInVm, getGuestFsClient, getLinuxVm, getVmStatus, resetLinuxVmData, stopLinuxVm } from './vm/boot.ts'
 import { GuestFsError } from './vm/fs-client.ts'
+import { clearGuestSyncCallLog, getGuestSyncCallLog, getRoutedNodeFsModules } from './vm/node-fs-router.ts'
 import { createWorkspaceOps } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
@@ -208,6 +209,119 @@ async function runVmFsProbe(_opts?: { mode?: 'full' | 'bench' }) {
   }
 }
 
+async function runVmNodeFsProbe() {
+  const { fsModule, fsPromisesModule } = getRoutedNodeFsModules()
+  const fsp = fsPromisesModule as {
+    mkdir(p: string, o?: { recursive?: boolean }): Promise<string | undefined>
+    mkdtemp(p: string): Promise<string>
+    writeFile(p: string, d: string | Uint8Array, o?: { flag?: string }): Promise<void>
+    readFile(p: string, o?: BufferEncoding): Promise<string | Uint8Array>
+    stat(p: string, o?: { bigint?: boolean }): Promise<{ isFile(): boolean; isDirectory(): boolean; ino: number | bigint; mtimeNs?: bigint; size: number | bigint }>
+    lstat(p: string): Promise<{ isSymbolicLink(): boolean }>
+    readdir(p: string, o?: { withFileTypes?: boolean }): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }>>
+    opendir(p: string): Promise<{ read(): Promise<{ name: string } | null>; close(): Promise<void> }>
+    copyFile(s: string, d: string): Promise<void>
+    rename(s: string, d: string): Promise<void>
+    link(s: string, d: string): Promise<void>
+    open(p: string, flags?: string | number, mode?: number): Promise<{ write(d: string): Promise<{ bytesWritten: number }>; stat(o?: { bigint?: boolean }): Promise<{ size: number | bigint }>; close(): Promise<void> }>
+    realpath(p: string): Promise<string>
+    rm(p: string, o?: { recursive?: boolean; force?: boolean }): Promise<void>
+  }
+  const fsSync = fsModule as {
+    constants: Record<string, number>
+    existsSync(p: string): boolean
+    realpathSync: ((p: string) => string) & { native: (p: string) => string }
+    createReadStream(p: string, o?: { start?: number; end?: number; encoding?: BufferEncoding }): AsyncIterable<string | Uint8Array>
+  }
+
+  const root = '/workspaces/default/nodefs-probe'
+  await fsp.rm(root, { recursive: true, force: true })
+  await fsp.mkdir(root, { recursive: true })
+
+  // 1. writeFile, readFile, BigInt stat, realpath
+  await fsp.writeFile(`${root}/hello.txt`, '0123456789abcdef')
+  const text = await fsp.readFile(`${root}/hello.txt`, 'utf8') as string
+  const biStat = await fsp.stat(`${root}/hello.txt`, { bigint: true })
+  const real = await fsp.realpath(`${root}/hello.txt`)
+
+  // 2. createReadStream with byte range
+  let streamed = ''
+  for await (const chunk of fsSync.createReadStream(`${root}/hello.txt`, { start: 4, end: 9, encoding: 'utf8' })) {
+    streamed += String(chunk)
+  }
+
+  // 3. symlink + readdir(withFileTypes) + opendir
+  await execInVm('sh', ['-ec', `ln -sf hello.txt ${root}/sym.txt`])
+  const lstatSym = await fsp.lstat(`${root}/sym.txt`)
+  const dirents = await fsp.readdir(root, { withFileTypes: true })
+  const dirHandle = await fsp.opendir(root)
+  const opendirNames: string[] = []
+  for (let d = await dirHandle.read(); d !== null; d = await dirHandle.read()) opendirNames.push(d.name)
+  await dirHandle.close()
+
+  // 4. open with numeric O_CREAT | O_EXCL | O_WRONLY (attachment-local staging pattern)
+  const flags = (fsSync.constants.O_CREAT ?? 64) | (fsSync.constants.O_EXCL ?? 128) | (fsSync.constants.O_WRONLY ?? 1)
+  const fh = await fsp.open(`${root}/staged.txt`, flags, 0o600)
+  await fh.write('staged-body')
+  const fhStat = await fh.stat({ bigint: true })
+  await fh.close()
+  let exclCode: string | null = null
+  try {
+    await fsp.open(`${root}/staged.txt`, flags, 0o600)
+  } catch (e) {
+    exclCode = (e as { code?: string }).code ?? String(e)
+  }
+
+  // 5. copyFile across stores (guest -> host MemoryVfs -> guest) & EXDEV on cross-store rename/link
+  const hostCopy = '/dsh/tmp/nodefs-cross-copy.txt'
+  await fsp.copyFile(`${root}/staged.txt`, hostCopy)
+  const hostRead = await fsp.readFile(hostCopy, 'utf8') as string
+  let renameExdev: string | null = null
+  try {
+    await fsp.rename(`${root}/staged.txt`, '/dsh/tmp/should-exdev.txt')
+  } catch (e) {
+    renameExdev = (e as { code?: string }).code ?? String(e)
+  }
+  let linkExdev: string | null = null
+  try {
+    await fsp.link(`${root}/staged.txt`, '/dsh/tmp/should-exdev-link.txt')
+  } catch (e) {
+    linkExdev = (e as { code?: string }).code ?? String(e)
+  }
+  await fsp.rm(hostCopy, { force: true })
+
+  // 6. mkdtemp under /tmp/dsh-guest
+  const guestTmp = await fsp.mkdtemp('/tmp/dsh-guest/nodefs-')
+  await fsp.rm(guestTmp, { recursive: true, force: true })
+
+  // 7. Sync-call logger catches sync probes on guest roots (and realpathSync.native exists)
+  clearGuestSyncCallLog()
+  fsSync.existsSync(`${root}/hello.txt`)
+  const hasNativeRealpathSync = typeof fsSync.realpathSync.native === 'function'
+  try { fsSync.realpathSync.native(`${root}/hello.txt`) } catch { /* expected on MemoryVfs */ }
+  const syncCalls = getGuestSyncCallLog()
+
+  await fsp.rm(root, { recursive: true, force: true })
+
+  return {
+    text,
+    real,
+    streamed,
+    biIsBigInt: typeof biStat.ino === 'bigint' && typeof biStat.mtimeNs === 'bigint' && biStat.size === 16n,
+    isSym: lstatSym.isSymbolicLink(),
+    direntSummary: dirents.map(d => ({ name: d.name, f: d.isFile(), s: d.isSymbolicLink() })),
+    opendirNames,
+    fhSize: Number(fhStat.size),
+    exclCode,
+    hostRead,
+    renameExdev,
+    linkExdev,
+    guestTmpPrefixOk: guestTmp.startsWith('/tmp/dsh-guest/nodefs-'),
+    hasNativeRealpathSync,
+    loggedOps: syncCalls.map(c => c.op),
+  }
+}
+
 async function handleControl(req: ControlRequest): Promise<unknown> {
   const mirror = await mirrorReady()
   const ops = createWorkspaceOps(requireVfs, mirror)
@@ -239,6 +353,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { stopped: true }
     case 'vmFsProbe':
       return await runVmFsProbe(req.payload as { mode?: 'full' | 'bench' } | undefined)
+    case 'vmNodeFsProbe':
+      return await runVmNodeFsProbe()
+    case 'vmSyncCallLog':
+      return { calls: getGuestSyncCallLog() }
     case 'getCorsProxy':
       return isCorsProxyEnabled((req.payload as { provider: string }).provider)
     case 'setCorsProxy': {

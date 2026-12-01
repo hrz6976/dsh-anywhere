@@ -8,8 +8,7 @@
  * directly into the existing sidebar PDF previewer with zero COOP/COEP or native binary overhead.
  */
 import { Ream } from 'reamkit'
-import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
-import type { MemoryVfs } from '#dsh-runtime/index.ts'
+import { readRoutedFileBytes, writeRoutedFileBytes } from './vm/node-fs-router.ts'
 
 const encoder = new TextEncoder()
 
@@ -42,8 +41,7 @@ function targetFormatFor(outputPath: string): ReamTarget | undefined {
 
 async function convertFile(inputPath: string, outputPath: string, format: ReamTarget, signal?: AbortSignal): Promise<{ missingFonts: string[] }> {
   signal?.throwIfAborted()
-  const vfs = requireActiveVfs() as MemoryVfs
-  const input = vfs.readFileSync(inputPath) as Uint8Array
+  const input = await readRoutedFileBytes(inputPath)
   let output: Uint8Array | string
   try {
     const doc = Ream.parse(input)
@@ -55,7 +53,7 @@ async function convertFile(inputPath: string, outputPath: string, format: ReamTa
   }
   signal?.throwIfAborted()
   const bytes = typeof output === 'string' ? encoder.encode(output) : output
-  vfs.writeFileSync(outputPath, bytes)
+  await writeRoutedFileBytes(outputPath, bytes)
   return { missingFonts: [] }
 }
 

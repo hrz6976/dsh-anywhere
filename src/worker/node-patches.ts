@@ -20,6 +20,7 @@ import * as workerOfficeKit from './libreoffice-kit.ts'
 import * as workerPty from './pty.ts'
 import { sharpModule } from './sharp.ts'
 import * as shellChildProcess from './shell/child-process.ts'
+import { getRoutedNodeFsModules } from './vm/node-fs-router.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
@@ -106,6 +107,12 @@ function userInfo(): { uid: number; gid: number; username: string; homedir: stri
 export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): Record<string, StaticModuleFactory> {
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
   extendModule(table, 'os', workerOs as unknown as ModuleFace, { userInfo })
+  // Route async `node:fs` / `node:fs/promises` under GUEST_ROOTS to `dsh-fsd`; keep host metadata on MemoryVfs.
+  const { fsModule, fsPromisesModule } = getRoutedNodeFsModules()
+  table.fs = () => fsModule
+  table['node:fs'] = () => fsModule
+  table['fs/promises'] = () => fsPromisesModule
+  table['node:fs/promises'] = () => fsPromisesModule
   // The terminal panel's pty: a line-disciplined session over just-bash (see pty.ts).
   table['node-pty'] = () => workerPty
   // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).
