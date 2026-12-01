@@ -3,21 +3,35 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-PATCH_FILE="$PROJECT_ROOT/patches/deepseek-harness.patch"
-DSH_REPO="${DSH_REPO_ROOT:-$PROJECT_ROOT/vendor/deepseek-harness}"
-PINNED_REF="$(node -p "require('$PROJECT_ROOT/package.json').config.upstreamRef")"
+PINNED_DSH_REF="$(node -p "require('$PROJECT_ROOT/package.json').config.upstreamRef")"
 
-if [ ! -d "$DSH_REPO/.git" ] && [ ! -f "$DSH_REPO/.git" ]; then
-  echo "Upstream repo not found at $DSH_REPO (expected $PINNED_REF)." >&2
-  echo "Run: git submodule update --init vendor/deepseek-harness (or set DSH_REPO_ROOT)." >&2
-  exit 1
-fi
+apply_patch() {
+  local repo_dir="$1"
+  local patch_file="$2"
+  local expected_hint="$3"
 
-if git -C "$DSH_REPO" apply --reverse --check "$PATCH_FILE" 2>/dev/null; then
-  echo "Upstream patch already applied in $DSH_REPO."
-  exit 0
-fi
+  if [ ! -d "$repo_dir/.git" ] && [ ! -f "$repo_dir/.git" ]; then
+    echo "Upstream repo not found at $repo_dir ($expected_hint)." >&2
+    echo "Run: git submodule update --init $repo_dir" >&2
+    exit 1
+  fi
 
-git -C "$DSH_REPO" apply --check "$PATCH_FILE"
-git -C "$DSH_REPO" apply "$PATCH_FILE"
-echo "Applied $PATCH_FILE to $DSH_REPO."
+  if git -C "$repo_dir" apply --reverse --check "$patch_file" 2>/dev/null; then
+    echo "Upstream patch already applied in $repo_dir."
+    return 0
+  fi
+
+  git -C "$repo_dir" apply --check "$patch_file"
+  git -C "$repo_dir" apply "$patch_file"
+  echo "Applied $patch_file to $repo_dir."
+}
+
+apply_patch \
+  "${DSH_REPO_ROOT:-$PROJECT_ROOT/vendor/deepseek-harness}" \
+  "$PROJECT_ROOT/patches/deepseek-harness.patch" \
+  "expected $PINNED_DSH_REF"
+
+apply_patch \
+  "${DSH_LO_KIT_ROOT:-$PROJECT_ROOT/vendor/dsh-libreoffice-kit}" \
+  "$PROJECT_ROOT/patches/dsh-libreoffice-kit.patch" \
+  "expected b19bb73"

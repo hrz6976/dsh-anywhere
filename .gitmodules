@@ -4,3 +4,6 @@
 [submodule "vendor/unkernel"]
 	path = vendor/unkernel
 	url = https://github.com/pithings/unkernel.git
+[submodule "vendor/dsh-libreoffice-kit"]
+	path = vendor/dsh-libreoffice-kit
+	url = https://github.com/deepseek-ai/dsh-libreoffice-kit.git
