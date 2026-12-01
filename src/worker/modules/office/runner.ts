@@ -9,6 +9,11 @@
  *    of `.doc`/`.docx`/`.ppt`/`.pptx`/`.xls`/`.xlsx` to `pdf`/`html`/`md`/`svg`/`docx`/`xlsx`.
  */
 import { zlibSync } from 'fflate'
+import {
+  DownloadProgressTracker,
+  readResponseBytes,
+  type ProgressCallback,
+} from '../../vm/fetch-progress.ts'
 
 export type OfficeErrorCode =
   | 'input-too-large'
@@ -236,7 +241,7 @@ function resolveAssetUrl(baseUrl: string, rel: string): string {
   return new URL(rel.replace(/^\/+/, ''), normalizedBase).href
 }
 
-async function readUrlBytes(url: string): Promise<Uint8Array | null> {
+async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Promise<Uint8Array | null> {
   if (url.startsWith('file://')) {
     const { readFile } = await import('node:fs/promises')
     const { fileURLToPath } = await import('node:url')
@@ -248,9 +253,13 @@ async function readUrlBytes(url: string): Promise<Uint8Array | null> {
   }
   try {
     const res = await fetch(url)
-    if (!res.ok) return null
-    return new Uint8Array(await res.arrayBuffer())
+    if (!res.ok) {
+      tracker?.addTotal(null)
+      return null
+    }
+    return await readResponseBytes(res, tracker)
   } catch {
+    tracker?.addTotal(null)
     return null
   }
 }
@@ -295,7 +304,7 @@ async function probeWasmManifest(wasmBaseUrl: string): Promise<{ url: string; ma
   }
 }
 
-async function loadWasmAssets(wasmBaseUrl: string): Promise<LoadedWasmAssets | null> {
+async function loadWasmAssets(wasmBaseUrl: string, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
   if (cachedAssetsPromise !== null && cachedBaseUrl === wasmBaseUrl) return await cachedAssetsPromise
   cachedBaseUrl = wasmBaseUrl
   cachedAssetsPromise = (async () => {
@@ -311,14 +320,21 @@ async function loadWasmAssets(wasmBaseUrl: string): Promise<LoadedWasmAssets | n
         family: inferFontFamilyFromFileName(file),
       }))
 
+    const tracker = wasmBaseUrl.startsWith('file://')
+      ? undefined
+      : new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, {
+        expectedResponses: 3 + faceSpecs.length,
+      })
+    tracker?.start()
     const [loaderBytes, wasmBytes, dataBytes, ...fontBytesList] = await Promise.all([
-      readUrlBytes(loaderUrl),
-      readUrlBytes(wasmUrl),
-      readUrlBytes(dataUrl),
-      ...faceSpecs.map(spec => readUrlBytes(resolveAssetUrl(wasmBaseUrl, spec.file))),
+      readUrlBytes(loaderUrl, tracker),
+      readUrlBytes(wasmUrl, tracker),
+      readUrlBytes(dataUrl, tracker),
+      ...faceSpecs.map(spec => readUrlBytes(resolveAssetUrl(wasmBaseUrl, spec.file), tracker)),
     ])
     if (loaderBytes === null || wasmBytes === null || dataBytes === null) return null
 
+    tracker?.initializing()
     const [factory, wasmModule] = await Promise.all([
       evaluateCjsLoader(new TextDecoder().decode(loaderBytes), loaderUrl),
       WebAssembly.compile(wasmBytes as Uint8Array<ArrayBuffer>),
@@ -1216,7 +1232,10 @@ async function convertWithReamkit(bytes: Uint8Array, format: string, maxOutputBy
   return out
 }
 
-export async function runOfficeJob(req: OfficeJobRequest): Promise<OfficeJobResponse> {
+export async function runOfficeJob(
+  req: OfficeJobRequest,
+  onProgress?: ProgressCallback,
+): Promise<OfficeJobResponse> {
   if (req.op === 'discover') {
     const probed = await probeWasmManifest(req.wasmBaseUrl)
     if (probed !== null) {
@@ -1237,7 +1256,7 @@ export async function runOfficeJob(req: OfficeJobRequest): Promise<OfficeJobResp
 
   const maxOutputBytes = req.maxOutputBytes ?? 128 * 1024 * 1024
   const timeoutMs = req.timeoutMs ?? 120_000
-  const assets = await loadWasmAssets(req.wasmBaseUrl)
+  const assets = await loadWasmAssets(req.wasmBaseUrl, onProgress)
 
   if (req.op === 'renderImages') {
     if (assets === null) {

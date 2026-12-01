@@ -1,0 +1,136 @@
+/**
+ * Minimal, throttled HTTP download progress reporting for on-demand R2 WASM assets.
+ *
+ * Emits concise newline-terminated status lines suitable for both interactive terminals and
+ * non-TTY agent subprocess logs (`stderr`), without ANSI escape codes or carriage-return noise.
+ */
+
+export type ProgressCallback = (message: string) => void
+
+export function formatByteSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${String(bytes)} B`
+}
+
+export interface DownloadProgressOptions {
+  /** Number of parallel HTTP responses expected in this batch (defaults to 1). */
+  readonly expectedResponses?: number
+  /** Minimum interval in ms between incremental progress lines (defaults to 1500 ms). */
+  readonly intervalMs?: number
+}
+
+export class DownloadProgressTracker {
+  private readonly prefix: string
+  private readonly label: string
+  private readonly onProgress: ProgressCallback | undefined
+  private readonly expectedResponses: number
+  private readonly intervalMs: number
+  private knownResponses = 0
+  private loadedBytes = 0
+  private totalBytes = 0
+  private unknownTotal = false
+  private lastReportAt = 0
+  private lastReportedBytes = 0
+  private started = false
+
+  constructor(
+    prefix: string,
+    label: string,
+    onProgress?: ProgressCallback,
+    opts: DownloadProgressOptions = {},
+  ) {
+    this.prefix = prefix
+    this.label = label
+    this.onProgress = onProgress
+    this.expectedResponses = opts.expectedResponses ?? 1
+    this.intervalMs = opts.intervalMs ?? 1_500
+  }
+
+  start(): void {
+    if (this.started || !this.onProgress) return
+    this.started = true
+    this.lastReportAt = performance.now()
+    this.onProgress(`${this.prefix} Fetching ${this.label}...`)
+  }
+
+  addTotal(bytes: number | null): void {
+    this.knownResponses += 1
+    if (bytes !== null && Number.isFinite(bytes) && bytes > 0) {
+      this.totalBytes += bytes
+    } else {
+      this.unknownTotal = true
+    }
+  }
+
+  addLoaded(bytes: number): void {
+    if (bytes <= 0) return
+    this.loadedBytes += bytes
+    if (!this.onProgress) return
+    const now = performance.now()
+    if (now - this.lastReportAt < this.intervalMs || this.loadedBytes === this.lastReportedBytes) return
+    this.lastReportAt = now
+    this.lastReportedBytes = this.loadedBytes
+    this.emitProgress()
+  }
+
+  initializing(): void {
+    if (!this.onProgress || !this.started) return
+    const size = this.loadedBytes > 0 ? ` (${formatByteSize(this.loadedBytes)})` : ''
+    this.onProgress(`${this.prefix} Initializing ${this.label}${size}...`)
+  }
+
+  private emitProgress(): void {
+    if (!this.onProgress) return
+    if (this.knownResponses >= this.expectedResponses && !this.unknownTotal && this.totalBytes > 0) {
+      const pct = Math.min(100, Math.round((this.loadedBytes / this.totalBytes) * 100))
+      this.onProgress(
+        `${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)} / ${formatByteSize(this.totalBytes)} (${String(pct)}%)`,
+      )
+    } else {
+      this.onProgress(`${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)}`)
+    }
+  }
+}
+
+export async function readResponseBytes(
+  res: Response,
+  tracker?: DownloadProgressTracker,
+): Promise<Uint8Array> {
+  const headerLen = res.headers.get('content-length')
+  const contentLength = headerLen !== null && /^\d+$/.test(headerLen.trim())
+    ? Number(headerLen.trim())
+    : null
+  tracker?.addTotal(contentLength)
+
+  if (!res.body) {
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    tracker?.addLoaded(bytes.byteLength)
+    return bytes
+  }
+
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value.byteLength === 0) continue
+      chunks.push(value)
+      total += value.byteLength
+      tracker?.addLoaded(value.byteLength)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+
+  if (chunks.length === 1) return chunks[0]!
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}

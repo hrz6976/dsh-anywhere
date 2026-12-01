@@ -15,6 +15,7 @@ export interface WorkerWireRequest<Req> {
 export type WorkerWireResponse<Res> =
   | { readonly id: number; readonly ok: true; readonly res: Res }
   | { readonly id: number; readonly ok: false; readonly code?: string; readonly error: string }
+  | { readonly id: number; readonly progress: string }
 
 interface PlatformWorkerHandle<Req> {
   post(msg: WorkerWireRequest<Req>, transfer: ArrayBuffer[]): void
@@ -45,6 +46,7 @@ export interface EphemeralRunOptions {
   readonly transferInput?: boolean
   readonly idleMs?: number
   readonly workerEntryUrl?: string
+  readonly onProgress?: (message: string) => void
 }
 
 /** Transfer a whole owned buffer, copying only shared memory and partial views. */
@@ -202,6 +204,10 @@ export function createEphemeralWorkerPool<Req, Res>(
 
           worker.onMessage = (msg) => {
             if (msg.id !== id) return
+            if ('progress' in msg) {
+              opts.onProgress?.(msg.progress)
+              return
+            }
             scheduleIdle(idleMs)
             if (msg.ok) {
               finish(() => resolve(msg.res))
@@ -229,7 +235,10 @@ export function createEphemeralWorkerPool<Req, Res>(
 
 /** Shared sub-Worker entry binder for both Web `WorkerGlobalScope` and Node `worker_threads`. */
 export function bindWorkerEntry<Req, Res>(
-  handler: (req: Req) => Promise<{ readonly res: Res; readonly transfer?: ArrayBuffer[] }>,
+  handler: (
+    req: Req,
+    onProgress: (message: string) => void,
+  ) => Promise<{ readonly res: Res; readonly transfer?: ArrayBuffer[] }>,
   errorCodeOf?: (err: unknown) => string | undefined,
 ): void {
   interface PortLike {
@@ -239,7 +248,10 @@ export function bindWorkerEntry<Req, Res>(
   async function dispatch(port: PortLike, msg: WorkerWireRequest<Req>): Promise<void> {
     if (typeof msg?.id !== 'number') return
     try {
-      const { res, transfer } = await handler(msg.req)
+      const reportProgress = (progress: string) => {
+        port.postMessage({ id: msg.id, progress })
+      }
+      const { res, transfer } = await handler(msg.req, reportProgress)
       port.postMessage({ id: msg.id, ok: true, res }, transfer)
     } catch (err) {
       const code = errorCodeOf?.(err)

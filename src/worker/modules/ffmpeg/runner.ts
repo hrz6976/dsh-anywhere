@@ -5,6 +5,11 @@
  * `MEMFS` + WASM instance per invocation (~2 ms warm start) so C globals, `abort()` stack
  * unwinds, and `MEMFS` files never leak across calls.
  */
+import {
+  DownloadProgressTracker,
+  readResponseBytes,
+  type ProgressCallback,
+} from '../../vm/fetch-progress.ts'
 
 export interface StagedFile {
   readonly path: string
@@ -152,7 +157,7 @@ async function loadFactory(coreJsUrl: string): Promise<FfmpegCoreFactory> {
   return await cachedFactory
 }
 
-async function loadWasmModule(wasmUrl: string): Promise<WebAssembly.Module> {
+async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): Promise<WebAssembly.Module> {
   if (cachedWasmModule !== null && cachedWasmUrl === wasmUrl) return await cachedWasmModule
   cachedWasmUrl = wasmUrl
   cachedWasmModule = (async () => {
@@ -162,12 +167,13 @@ async function loadWasmModule(wasmUrl: string): Promise<WebAssembly.Module> {
       const bytes = await readFile(fileURLToPath(wasmUrl))
       return await WebAssembly.compile(bytes)
     }
+    const tracker = new DownloadProgressTracker('[ffmpeg]', 'FFmpeg runtime', onProgress, { expectedResponses: 1 })
+    tracker.start()
     const res = await fetch(wasmUrl)
     if (!res.ok) throw new Error(`Failed to fetch ffmpeg-core.wasm (${String(res.status)}) from ${wasmUrl}`)
-    if (typeof WebAssembly.compileStreaming === 'function' && res.headers.get('content-type')?.includes('application/wasm')) {
-      return await WebAssembly.compileStreaming(res)
-    }
-    return await WebAssembly.compile(await res.arrayBuffer())
+    const bytes = await readResponseBytes(res, tracker)
+    tracker.initializing()
+    return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>)
   })()
   cachedWasmModule.catch(() => {
     if (cachedWasmUrl === wasmUrl) {
@@ -178,10 +184,13 @@ async function loadWasmModule(wasmUrl: string): Promise<WebAssembly.Module> {
   return await cachedWasmModule
 }
 
-export async function runFfmpegInMemory(req: FfmpegRunRequest): Promise<FfmpegRunResponse> {
+export async function runFfmpegInMemory(
+  req: FfmpegRunRequest,
+  onProgress?: ProgressCallback,
+): Promise<FfmpegRunResponse> {
   const [createCore, wasmModule] = await Promise.all([
     loadFactory(req.coreJsUrl),
-    loadWasmModule(req.wasmUrl),
+    loadWasmModule(req.wasmUrl, onProgress),
   ])
 
   let stdinOffset = 0
