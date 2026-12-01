@@ -9,6 +9,7 @@ export interface ControlHandshake {
   readonly t: 'dsh-browser-ctrl'
   readonly port: MessagePort
   readonly config: BrowserHostConfig
+  readonly memoryMiB: number
 }
 
 /** Page-decided settings the Worker needs before boot. */

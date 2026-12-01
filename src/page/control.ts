@@ -1,4 +1,5 @@
 /** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
+import { autoMemoryMiB } from '../../vendor/unkernel/js/web/memory.ts'
 import type {
   BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, NetworkConfigStatus, StorageStatus, WorkspaceFile,
 } from '../shared/protocol.ts'
@@ -27,7 +28,8 @@ export function createControlClient(worker: Worker, config: BrowserHostConfig): 
     else entry.reject(new Error(data.error))
   })
   channel.port1.start()
-  const handshake: ControlHandshake = { t: 'dsh-browser-ctrl', port: channel.port2, config }
+  // Run upstream's sizing on the page, where its coarse-pointer check is available.
+  const handshake: ControlHandshake = { t: 'dsh-browser-ctrl', port: channel.port2, config, memoryMiB: autoMemoryMiB().mib }
   worker.postMessage(handshake, [channel.port2])
 
   return {

@@ -27,6 +27,12 @@ import { GuestFsClient } from './fs-client.ts'
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
 
+let memoryMiB: number | undefined
+
+export function setVmMemoryMiB(value: number): void {
+  memoryMiB = value
+}
+
 /** Canonical bind-mounted directories backed by persistent ext4 `/data`. */
 export const GUEST_ROOTS = {
   workspaces: '/workspaces',
@@ -196,6 +202,7 @@ async function bootOnce(): Promise<RunningVm> {
       try {
         kernel = await createKernel({
           worker: true,
+          memoryMiB,
           cpus: 1,
           kernel: new Response(assets.kernel),
           distro: { kind: 'http', url: alpineUrl, readOnly: true },

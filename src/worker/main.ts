@@ -21,7 +21,7 @@ import { type ControlEvent, type ControlHandshake, type ControlRequest, type Con
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
-import { preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { getGuestSyncCallLog } from './vm/node-fs-router.ts'
 import { runVmFsProbe, runVmNodeFsProbe, runVmRuntimeProbe } from './vm/probes.ts'
 import {
@@ -194,6 +194,7 @@ self.addEventListener('message', (event: MessageEvent) => {
 
   if (isControlHandshake(data)) {
     const { port, config } = data
+    setVmMemoryMiB(data.memoryMiB)
     controlPort = port
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)
