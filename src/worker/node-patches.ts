@@ -21,6 +21,7 @@ import * as workerPty from './pty.ts'
 import { sharpModule } from './sharp.ts'
 import * as shellChildProcess from './shell/child-process.ts'
 import { getRoutedNodeFsModules } from './vm/node-fs-router.ts'
+import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
@@ -113,6 +114,8 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   table['node:fs'] = () => fsModule
   table['fs/promises'] = () => fsPromisesModule
   table['node:fs/promises'] = () => fsPromisesModule
+  // Internal bridge exposing the singleton unkernel VM + dsh-fsd client to `@dsh-browser/linux-runtime`.
+  table['@dsh-browser/vm-bridge'] = () => vmBridgeModule
   // The terminal panel's pty: a line-disciplined session over just-bash (see pty.ts).
   table['node-pty'] = () => workerPty
   // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).

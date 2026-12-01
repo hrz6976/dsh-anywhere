@@ -22,6 +22,7 @@ const WEB_DIST = join(DSH_REPO, 'apps/web/dist')
 const RUNTIME_DIR = join(DSH_REPO, 'packages/experimental/webworker-runtime')
 const PACKER_DIR = join(DSH_REPO, 'packages/experimental/webworker-packer')
 const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
+const LINUX_RUNTIME_DIR = join(PROJECT_ROOT, 'plugins/linux-runtime')
 
 if (!existsSync(WEB_DIST)) {
   throw new Error(`Missing upstream web build at ${WEB_DIST}. Run pnpm run build:artifacts in ${DSH_REPO} first.`)
@@ -94,9 +95,10 @@ removeSourceMaps(DIST_DIR)
 // 2. Pack browser-trimmed VFS image + lazy chunk archives
 console.log('[2/3] Packing browser-trimmed VFS image...')
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
+const linuxRuntimeManifest = JSON.parse(readFileSync(join(LINUX_RUNTIME_DIR, 'package.json'), 'utf8')) as { name: string }
 const webTemplate = PROFILE_TEMPLATES.web
 const bundles = [...new Set([...webTemplate.bundles, ...PACKED_OPTIONAL_BUNDLES])]
-const rosterSet = new Set<string>([...bundles, pluginManifest.name])
+const rosterSet = new Set<string>([...bundles, pluginManifest.name, linuxRuntimeManifest.name])
 for (const bundle of bundles) collectModuleNames(readBundlePatches(bundle), rosterSet)
 
 const composedBase = composeEntries([webTemplate.bundles.flatMap((b: string) => readBundlePatches(b))])
@@ -111,6 +113,7 @@ const homePatch = [
 ]
 const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
+workspaces.set(linuxRuntimeManifest.name, LINUX_RUNTIME_DIR)
 
 const pageAssets: { url: string; revision: null }[] = []
 const packResult = packVfsImage({
