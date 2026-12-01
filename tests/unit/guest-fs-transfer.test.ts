@@ -9,6 +9,7 @@ it('round-trips 160 MiB through the VM filesystem bridge', async () => {
   const dist = resolve(import.meta.dirname, '../../dist')
   const { core } = JSON.parse(readFileSync(resolve(dist, 'vm/distro-manifest.json'), 'utf8'))
   const kernel = await createKernel({
+    worker: true, cpus: 1,
     kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'vm/unkernel.wasm'))),
     distro: resolve(dist, 'dsh-browser', core), memoryMiB: 768,
     log: () => {}, onOutput: () => {},
