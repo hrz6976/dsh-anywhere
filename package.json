@@ -9,140 +9,9 @@
     "unpackableBundles": [
       "@deepseek-ai/dsh-tencent-meeting"
     ],
-    "pyodideVersion": "0.29.5",
-    "pdfjsVersion": "6.5.438",
     "allowedOrigins": [
       "https://dsh.1919114.xyz"
-    ],
-    "gitHosts": [
-      "github.com",
-      "gitlab.com",
-      "codeberg.org",
-      "bitbucket.org",
-      "gitee.com",
-      "git.sr.ht"
-    ],
-    "pythonWheels": {
-      "packages": [
-        "et-xmlfile",
-        "openpyxl",
-        "typing-extensions",
-        "python-docx",
-        "xlsxwriter",
-        "python-pptx",
-        "pypdf",
-        "seaborn",
-        "tabulate",
-        "markdown",
-        "toml",
-        "json5",
-        "python-dotenv",
-        "xmltodict",
-        "qrcode",
-        "pyjwt"
-      ],
-      "imports": {
-        "openpyxl": {
-          "packages": [
-            "et-xmlfile",
-            "openpyxl"
-          ],
-          "pyodide": []
-        },
-        "docx": {
-          "packages": [
-            "typing-extensions",
-            "python-docx"
-          ],
-          "pyodide": [
-            "lxml"
-          ]
-        },
-        "pptx": {
-          "packages": [
-            "typing-extensions",
-            "xlsxwriter",
-            "python-pptx"
-          ],
-          "pyodide": [
-            "lxml",
-            "pillow"
-          ]
-        },
-        "xlsxwriter": {
-          "packages": [
-            "xlsxwriter"
-          ],
-          "pyodide": []
-        },
-        "pypdf": {
-          "packages": [
-            "pypdf"
-          ],
-          "pyodide": []
-        },
-        "seaborn": {
-          "packages": [
-            "seaborn"
-          ],
-          "pyodide": [
-            "numpy",
-            "pandas",
-            "matplotlib"
-          ]
-        },
-        "tabulate": {
-          "packages": [
-            "tabulate"
-          ],
-          "pyodide": []
-        },
-        "markdown": {
-          "packages": [
-            "markdown"
-          ],
-          "pyodide": []
-        },
-        "toml": {
-          "packages": [
-            "toml"
-          ],
-          "pyodide": []
-        },
-        "json5": {
-          "packages": [
-            "json5"
-          ],
-          "pyodide": []
-        },
-        "dotenv": {
-          "packages": [
-            "python-dotenv"
-          ],
-          "pyodide": []
-        },
-        "xmltodict": {
-          "packages": [
-            "xmltodict"
-          ],
-          "pyodide": []
-        },
-        "qrcode": {
-          "packages": [
-            "qrcode"
-          ],
-          "pyodide": [
-            "pillow"
-          ]
-        },
-        "jwt": {
-          "packages": [
-            "pyjwt"
-          ],
-          "pyodide": []
-        }
-      }
-    }
+    ]
   },
   "scripts": {
     "patch:upstream": "bash scripts/apply-upstream-patch.sh",
@@ -156,10 +25,7 @@
   },
   "dependencies": {
     "core-js": "3.51.0",
-    "diff": "9.0.0",
     "fflate": "0.8.3",
-    "isomorphic-git": "1.44.13",
-    "just-bash": "3.6.0",
     "reamkit": "^1.36.1",
     "unkernel": "0.3.0-261130-3ef745b"
   },

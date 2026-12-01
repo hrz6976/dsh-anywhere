@@ -36,14 +36,9 @@ const { configTrees, describePack, indexWorkspacePackages, installationManifest 
 const { bundlePatchPaths, composeEntries, loadOverlayPatches, resolveBundleDir } = await import(join(DSH_REPO, 'packages/boot/app-boot/lib/index.js'))
 const { PROFILE_TEMPLATES, OPTIONAL_BUNDLES, CONNECTOR_BUNDLES } = await import(join(DSH_REPO, 'packages/util/official-bundles/lib/index.js'))
 
-interface PythonWheelsConfig {
-  readonly packages: readonly string[]
-  readonly imports: Readonly<Record<string, { readonly packages: readonly string[]; readonly pyodide: readonly string[] }>>
-}
-
 const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
   dependencies: { unkernel: string }
-  config: { unpackableBundles: string[]; pythonWheels?: PythonWheelsConfig }
+  config: { unpackableBundles: string[] }
 }
 const UNPACKABLE_BUNDLES = new Set(pkg.config.unpackableBundles)
 const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]
@@ -52,6 +47,9 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   'session-persistence-jsonl': { compression: 'none' },
   'web': { fetchProvider: 'deepseek-fetch-api' },
+  'sandbox-policy': { workspaceRoot: '/workspaces/default' },
+  'office-kit': { outputDirectory: '/tmp/dsh-guest/office-kit/outputs' },
+  'spill-local': { root: '/tmp/dsh-guest/spills' },
 }
 
 function findRow(rows: unknown, id: string): { config?: unknown } | undefined {
@@ -109,7 +107,15 @@ const homePatch = [
     const config = typeof row.config === 'object' && row.config !== null && !Array.isArray(row.config) ? row.config : {}
     return [{ id, config: { ...config, ...fields } }]
   }),
-  { insert: [{ id: 'dsh-browser-workspace', name: pluginManifest.name }] },
+  { id: 'subprocess', disabled: true },
+  { id: 'sandbox', disabled: true },
+  { id: 'fs-sandbox', disabled: true },
+  {
+    insert: [
+      { id: 'dsh-browser-linux-runtime', name: linuxRuntimeManifest.name },
+      { id: 'dsh-browser-workspace', name: pluginManifest.name },
+    ],
+  },
 ]
 const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
@@ -147,59 +153,7 @@ for (const archive of packResult.lazyArchives) {
 }
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
-// 3. Populate lazy Python wheels in dist/wheels/ (outside VFS & SW precache so cold boot pays 0 KB)
-async function packPythonWheels(config: PythonWheelsConfig | undefined): Promise<void> {
-  if (config === undefined || config.packages.length === 0) return
-  const cacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-wheels')
-  const wheelsDir = join(DIST_DIR, 'wheels')
-  mkdirSync(cacheDir, { recursive: true })
-  mkdirSync(wheelsDir, { recursive: true })
-  const indexPath = join(cacheDir, 'index.json')
-  const cacheIndex: Record<string, string> = existsSync(indexPath)
-    ? JSON.parse(readFileSync(indexPath, 'utf8')) as Record<string, string>
-    : {}
-  const resolved: Record<string, string> = {}
-  let totalBytes = 0
-
-  await Promise.all(config.packages.map(async (name) => {
-    let filename = cacheIndex[name]
-    if (filename === undefined || !existsSync(join(cacheDir, filename))) {
-      const metaRes = await fetch(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`)
-      if (!metaRes.ok) throw new Error(`Failed to query PyPI for ${name}: HTTP ${String(metaRes.status)}`)
-      const meta = await metaRes.json() as { urls: Array<{ packagetype: string; filename: string; url: string }> }
-      const whl = meta.urls.find(u => u.packagetype === 'bdist_wheel' && u.filename.endsWith('none-any.whl'))
-      if (whl === undefined) throw new Error(`No pure-Python wheel found on PyPI for ${name}`)
-      const whlRes = await fetch(whl.url)
-      if (!whlRes.ok) throw new Error(`Failed to download ${whl.filename}: HTTP ${String(whlRes.status)}`)
-      const bytes = new Uint8Array(await whlRes.arrayBuffer())
-      filename = whl.filename
-      writeFileSync(join(cacheDir, filename), bytes)
-      cacheIndex[name] = filename
-    }
-    const bytes = readFileSync(join(cacheDir, filename))
-    writeFileSync(join(wheelsDir, filename), bytes)
-    resolved[name] = filename
-    totalBytes += bytes.byteLength
-  }))
-
-  writeFileSync(indexPath, `${JSON.stringify(cacheIndex, null, 2)}\n`)
-  const normalizePkg = (name: string): string => name.toLowerCase().replace(/[-_.]+/g, '-')
-  const imports: Record<string, { wheels: string[]; pyodide: readonly string[] }> = {}
-  const packages: Record<string, { wheels: string[]; pyodide: readonly string[] }> = {}
-  for (const [imp, spec] of Object.entries(config.imports)) {
-    const entry = { wheels: spec.packages.map(p => resolved[p]!), pyodide: spec.pyodide }
-    imports[imp] = entry
-    const primary = spec.packages.at(-1)
-    if (primary !== undefined) packages[normalizePkg(primary)] = entry
-  }
-  const manifest = { imports, packages }
-  writeFileSync(join(wheelsDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  console.log(`      lazy python wheels: ${String(config.packages.length)} wheels (${(totalBytes / 1048576).toFixed(2)} MB) → dist/wheels/`)
-}
-
-await packPythonWheels(pkg.config.pythonWheels)
-
-// 3b. Emit stripped UP unkernel.wasm and cached Alpine distro image (outside SW precache)
+// 3. Emit stripped UP unkernel.wasm and pre-baked Alpine distro image (outside SW precache)
 async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   const { withoutSmpPatch } = await import(join(PROJECT_ROOT, 'vendor/unkernel/js/core/kpatch.ts')) as {
     withoutSmpPatch: (bundle: Uint8Array) => Uint8Array

@@ -24,18 +24,24 @@ export interface DurableVfsMirror {
   clear(): Promise<void>
 }
 
-const PERSISTED_PREFIXES = ['home/', 'workspace/'] as const
+const PERSISTED_PREFIXES = ['home/'] as const
+const GUEST_OWNED_HOME_PREFIXES = ['home/attachments', 'home/workspaces', 'home/office-kit'] as const
 const PLATFORM_HOME_PATCH = 'home/cordis.patch.yml'
-const OPFS_ROOT_DIR = 'dsh-vfs-v1'
+const OPFS_ROOT_DIR = 'dsh-meta-v1'
 const OPFS_MODES_FILE = '.dsh-modes.json'
 const DEFAULT_WORKSPACE_ID = '00000000-0000-4000-8000-000000000001'
+const DEFAULT_WORKSPACE_PATH = '/workspaces/default'
 
-/** Rows `scripts/build.ts` writes into the image's home patch that the browser cannot run without. */
-const BROWSER_PATCH_MARKERS = ['compression: none', 'fetchProvider: deepseek-fetch-api'] as const
+/** Rows `scripts/pack-dist.ts` writes into the image's home patch that the browser cannot run without. */
+const BROWSER_PATCH_MARKERS = ['compression: none', 'fetchProvider: deepseek-fetch-api', '@dsh-browser/linux-runtime'] as const
 
 function keepsBrowserRows(bytes: Uint8Array): boolean {
   const text = new TextDecoder().decode(bytes)
   return BROWSER_PATCH_MARKERS.every(marker => text.includes(marker))
+}
+
+function isGuestOwnedRel(rel: string): boolean {
+  return GUEST_OWNED_HOME_PREFIXES.some(p => rel === p || rel.startsWith(`${p}/`))
 }
 
 /** Convert an absolute VFS path under `root` to a persisted relative path, or null if not persisted. */
@@ -43,37 +49,18 @@ function toRelativePersistedPath(absPath: string, root: string): string | null {
   const prefix = root.endsWith('/') ? root : `${root}/`
   if (!absPath.startsWith(prefix)) return null
   const rel = absPath.slice(prefix.length).replace(/^\/+|\/+$/g, '')
-  if (rel === '') return null
-  if (rel === 'home' || rel === 'workspace') return rel
+  if (rel === '' || isGuestOwnedRel(rel)) return null
+  if (rel === 'home') return rel
   if (PERSISTED_PREFIXES.some(p => rel.startsWith(p))) return rel
   return null
 }
 
-/** Ensure a default `~/workspaces/default` workspace is registered on first launch if none exists yet. */
+/** Ensure the default `/workspaces/default` workspace is registered on first launch if none exists yet. */
 function seedDefaultWorkspaceIfMissing(vfs: MemoryVfs, root: string, mirror: DurableVfsMirror): boolean {
   const workspaceJsonPath = `${root}/home/storages/workspace.json`
   if (vfs.existsSync(workspaceJsonPath)) return false
 
   const now = new Date().toISOString()
-  const workspacePath = `${root}/home/workspaces/default`
-  for (const dir of [`${root}/home/workspaces`, workspacePath]) {
-    vfs.seedDirectory(dir, { mode: 0o755 })
-    mirror.sink.record({ kind: 'mkdir', path: dir, mode: 0o755 })
-  }
-
-  const readmePath = `${workspacePath}/README.md`
-  if (!vfs.existsSync(readmePath)) {
-    const readmeBytes = new TextEncoder().encode(
-      '# DeepSeek Harness Browser Workspace\n\n'
-      + 'This workspace (`~/workspaces/default`) lives in your browser\'s private storage (OPFS).\n\n'
-      + '- Add an API key in **Settings → Models** to start chatting with DeepSeek.\n'
-      + '- Right-click a folder in the Files panel to upload files or download it as a ZIP.\n'
-      + '- Files you create or edit here survive reloads and Home Screen restarts.\n',
-    )
-    vfs.seed(readmePath, readmeBytes, { mode: 0o644 })
-    mirror.sink.record({ kind: 'write', path: readmePath, bytes: readmeBytes, mode: 0o644, entryChanged: true })
-  }
-
   const workspaceDoc = {
     unit: { name: 'workspace', version: 2 },
     global: {
@@ -86,7 +73,7 @@ function seedDefaultWorkspaceIfMissing(vfs: MemoryVfs, root: string, mirror: Dur
     tables: {
       workspaces: {
         [DEFAULT_WORKSPACE_ID]: {
-          path: workspacePath,
+          path: DEFAULT_WORKSPACE_PATH,
           title: 'default',
           sessionIds: [],
           createdAt: now,
@@ -324,7 +311,7 @@ class OpfsMirror implements DurableVfsMirror {
       }
     }
 
-    for (const top of ['home', 'workspace'] as const) {
+    for (const top of ['home'] as const) {
       try {
         const sub = await this.rootDir.getDirectoryHandle(top)
         await walk(sub, top)

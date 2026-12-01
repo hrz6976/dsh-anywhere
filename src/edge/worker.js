@@ -2,14 +2,11 @@
  * Cloudflare Worker entrypoint for dsh-browser (https://dsh.1919114.xyz/).
  *
  * Serves the static PWA from `[assets]` (`dist/`) and handles same-origin relay routes under
- * `/_relay/*` so DeepSeek account sign-in and git smart-HTTP work with zero CORS overhead:
+ * `/_relay/*` so DeepSeek account sign-in works with zero CORS overhead:
  *
  *   GET  /_relay/                                      health / usage text
  *   *    /_relay/platform/<path>?<query>            -> https://platform.deepseek.com/<path>?<query>
  *   *    /_relay/harness/<path>?<query>             -> https://harness.deepseek.com/<path>?<query>
- *   GET  /_relay/git/<host>/<repo>/info/refs?...    -> https://<host>/<repo>/info/refs?...
- *   POST /_relay/git/<host>/<repo>/git-upload-pack
- *   POST /_relay/git/<host>/<repo>/git-receive-pack -> https://<host>/<repo>/...
  *
  * Also exported as `handleRelay` so local `scripts/serve.mjs` runs the exact same relay logic.
  * The relay sees credentials in transit (`authorization`, `x-dsh-auth-token`) and never logs or
@@ -22,8 +19,6 @@ const DEEPSEEK_TARGETS = {
   platform: 'https://platform.deepseek.com',
   harness: 'https://harness.deepseek.com',
 }
-
-const GIT_HOSTS = pkg.config.gitHosts
 
 const ALLOWED_ORIGINS = pkg.config.allowedOrigins
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
@@ -51,9 +46,6 @@ const DROP_REQUEST_HEADERS = new Set([
 ])
 const DROP_REQUEST_PREFIXES = ['cf-', 'x-forwarded-', 'sec-fetch-']
 
-const GIT_REQUEST_HEADERS = ['authorization', 'content-type', 'accept', 'git-protocol', 'user-agent', 'accept-encoding']
-const DEFAULT_GIT_UA = 'git/isomorphic-git'
-
 const DROP_RESPONSE_HEADERS = new Set([
   'set-cookie',
   'set-cookie2',
@@ -76,10 +68,7 @@ Same-origin relay for DeepSeek Harness Browser PWA${ALLOWED_ORIGINS[0] ? ` (${AL
 
   /_relay/platform/<path>  -> https://platform.deepseek.com/<path>
   /_relay/harness/<path>   -> https://harness.deepseek.com/<path>
-  /_relay/fetch?url=<url>  -> <url>  (CORS-free HTTP proxy for shell curl)
-  /_relay/git/<host>/<repo>/(info/refs|git-upload-pack|git-receive-pack)
-                           -> https://<host>/<repo>/...  (git smart HTTP only)
-     git hosts: ${GIT_HOSTS.join(', ')}
+  /_relay/fetch?url=<url>  -> <url>  (CORS-free HTTP proxy)
 `
 
 export const CALLBACK_PAGE = `<!doctype html><meta charset="utf-8"><title>DeepSeek sign-in</title>
@@ -186,48 +175,6 @@ async function relayDeepSeek(request, url, target, rest, corsOrigin) {
   return relayResponse(upstream, corsOrigin)
 }
 
-function isGitSmartHttp(request, rest, url) {
-  if (request.method === 'GET' && rest.endsWith('/info/refs')) {
-    const service = url.searchParams.get('service')
-    return service === 'git-upload-pack' || service === 'git-receive-pack'
-  }
-  if (request.method === 'POST') {
-    return rest.endsWith('/git-upload-pack') || rest.endsWith('/git-receive-pack')
-  }
-  return false
-}
-
-async function relayGit(request, url, subpath, corsOrigin) {
-  const match = /^\/git\/([^/]+)(\/.+)$/.exec(subpath)
-  if (match === null) return text('not found', 404, corsHeaders(corsOrigin))
-  const host = match[1].toLowerCase()
-  const rest = match[2]
-  if (!GIT_HOSTS.includes(host)) return text(`git host not allowed: ${host}`, 403, corsHeaders(corsOrigin))
-  if (rest.includes('/../') || rest.includes('/./')) return text('bad path', 400, corsHeaders(corsOrigin))
-  if (!isGitSmartHttp(request, rest, url)) {
-    return text('only git smart-HTTP requests are relayed', 403, corsHeaders(corsOrigin))
-  }
-
-  const headers = new Headers()
-  for (const name of GIT_REQUEST_HEADERS) {
-    const value = request.headers.get(name)
-    if (value !== null) headers.set(name, value)
-  }
-  if (!headers.has('user-agent') || !/^git\//i.test(headers.get('user-agent'))) {
-    headers.set('user-agent', DEFAULT_GIT_UA)
-  }
-
-  const init = {
-    method: request.method,
-    headers,
-    body: request.method === 'POST' ? request.body : undefined,
-    redirect: request.method === 'GET' ? 'follow' : 'manual',
-  }
-  if (init.body !== undefined) init.duplex = 'half'
-  const upstream = await fetch(`https://${host}${rest}${url.search}`, init)
-  return relayResponse(upstream, corsOrigin)
-}
-
 async function relayFetch(request, url, corsOrigin) {
   const raw = url.searchParams.get('url')
   if (!raw) return text('missing url parameter', 400, corsHeaders(corsOrigin))
@@ -276,7 +223,6 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
 
   try {
     if (subpath === '/fetch') return await relayFetch(request, url, corsOrigin)
-    if (subpath.startsWith('/git/')) return await relayGit(request, url, subpath, corsOrigin)
 
     const match = /^\/(platform|harness)(\/.*)$/.exec(subpath)
     if (match !== null) return await relayDeepSeek(request, url, DEEPSEEK_TARGETS[match[1]], match[2], corsOrigin)
