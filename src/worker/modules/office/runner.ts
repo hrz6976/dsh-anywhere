@@ -120,6 +120,11 @@ export type OfficeJobResponse =
     readonly missingFonts: string[]
   }
 
+interface PrebuildFontFace {
+  readonly file: string
+  readonly family: string
+}
+
 interface PrebuildManifest {
   readonly version?: string
   readonly status?: string
@@ -130,6 +135,7 @@ interface PrebuildManifest {
     readonly wasm?: string
     readonly data?: string
     readonly fonts?: readonly string[]
+    readonly fontFaces?: readonly PrebuildFontFace[]
   }
 }
 
@@ -153,6 +159,12 @@ interface LokWasmModule {
 
 type LokFactory = (overrides: Record<string, unknown>) => Promise<LokWasmModule>
 
+interface LoadedFontAsset {
+  readonly name: string
+  readonly family: string
+  readonly bytes: Uint8Array
+}
+
 interface LoadedWasmAssets {
   readonly version: string
   readonly programDirectory: string
@@ -161,7 +173,7 @@ interface LoadedWasmAssets {
   readonly factory: LokFactory
   readonly wasmModule: WebAssembly.Module
   readonly dataBuffer: ArrayBuffer
-  readonly fonts: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>
+  readonly fonts: ReadonlyArray<LoadedFontAsset>
 }
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
@@ -293,13 +305,17 @@ async function loadWasmAssets(wasmBaseUrl: string): Promise<LoadedWasmAssets | n
     const loaderUrl = resolveAssetUrl(wasmBaseUrl, eng.loader ?? 'assets/soffice.cjs')
     const wasmUrl = resolveAssetUrl(wasmBaseUrl, eng.wasm ?? 'assets/soffice.wasm')
     const dataUrl = resolveAssetUrl(wasmBaseUrl, eng.data ?? 'assets/soffice.data')
-    const fontRelList = eng.fonts ?? ['fonts/DejaVuSans.ttf']
+    const faceSpecs: ReadonlyArray<PrebuildFontFace> = eng.fontFaces
+      ?? (eng.fonts ?? ['fonts/DejaVuSans.ttf']).map(file => ({
+        file,
+        family: inferFontFamilyFromFileName(file),
+      }))
 
     const [loaderBytes, wasmBytes, dataBytes, ...fontBytesList] = await Promise.all([
       readUrlBytes(loaderUrl),
       readUrlBytes(wasmUrl),
       readUrlBytes(dataUrl),
-      ...fontRelList.map(rel => readUrlBytes(resolveAssetUrl(wasmBaseUrl, rel))),
+      ...faceSpecs.map(spec => readUrlBytes(resolveAssetUrl(wasmBaseUrl, spec.file))),
     ])
     if (loaderBytes === null || wasmBytes === null || dataBytes === null) return null
 
@@ -308,12 +324,12 @@ async function loadWasmAssets(wasmBaseUrl: string): Promise<LoadedWasmAssets | n
       WebAssembly.compile(wasmBytes as Uint8Array<ArrayBuffer>),
     ])
 
-    const fonts: Array<{ name: string; bytes: Uint8Array }> = []
-    fontRelList.forEach((rel, idx) => {
+    const fonts: LoadedFontAsset[] = []
+    faceSpecs.forEach((spec, idx) => {
       const b = fontBytesList[idx]
       if (b && b.byteLength > 0) {
-        const name = rel.slice(rel.lastIndexOf('/') + 1)
-        fonts.push({ name, bytes: b })
+        const name = spec.file.slice(spec.file.lastIndexOf('/') + 1)
+        fonts.push({ name, family: spec.family, bytes: b })
       }
     })
 
@@ -342,12 +358,132 @@ async function loadWasmAssets(wasmBaseUrl: string): Promise<LoadedWasmAssets | n
   return await cachedAssetsPromise
 }
 
+interface LokFontMatchRequest {
+  readonly family?: string
+  readonly style?: string
+  readonly weight?: number
+  readonly italic?: number
+  readonly width?: number
+  readonly pitch?: number
+  readonly language?: string
+  readonly codePoints?: readonly number[]
+}
+
+function normalizeFontKey(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[\s_\-'"()]/g, '')
+}
+
+function inferFontFamilyFromFileName(file: string): string {
+  const base = file.slice(file.lastIndexOf('/') + 1).toLowerCase()
+  if (base.startsWith('carlito')) return 'Carlito'
+  if (base.startsWith('caladea')) return 'Caladea'
+  if (base.startsWith('liberationsansnarrow')) return 'Liberation Sans Narrow'
+  if (base.startsWith('liberationsans')) return 'Liberation Sans'
+  if (base.startsWith('liberationserif')) return 'Liberation Serif'
+  if (base.startsWith('liberationmono')) return 'Liberation Mono'
+  if (base.startsWith('opens___')) return 'OpenSymbol'
+  if (base.startsWith('notosanssc')) return 'Noto Sans SC'
+  if (base.startsWith('notoserifsc')) return 'Noto Serif SC'
+  if (base.startsWith('lxgwwenkai')) return 'LXGW WenKai'
+  if (base.startsWith('dejavusansmono')) return 'DejaVu Sans Mono'
+  if (base.startsWith('dejavuserif')) return 'DejaVu Serif'
+  return 'DejaVu Sans'
+}
+
+const FONT_SUBSTITUTION_PAIRS: ReadonlyArray<readonly [readonly string[], string]> = [
+  [['Calibri', 'Calibri Light', 'Aptos', 'Aptos Narrow', 'Aptos Display', 'Carlito'], 'Carlito'],
+  [['Cambria', 'Cambria Math', 'Caladea'], 'Caladea'],
+  [['Arial Narrow', 'Liberation Sans Narrow'], 'Liberation Sans Narrow'],
+  [['Arial', 'Helvetica', 'Helvetica Neue', 'Segoe UI', 'Tahoma', 'Verdana', 'Liberation Sans'], 'Liberation Sans'],
+  [['Times New Roman', 'Times', 'Georgia', 'Liberation Serif'], 'Liberation Serif'],
+  [['Courier New', 'Courier', 'Consolas', 'Menlo', 'Monaco', 'Liberation Mono'], 'Liberation Mono'],
+  [['Symbol', 'Wingdings', 'Wingdings 2', 'Wingdings 3', 'Webdings', 'OpenSymbol'], 'OpenSymbol'],
+  [
+    [
+      '微软雅黑', 'Microsoft YaHei', 'Microsoft YaHei UI', 'Microsoft JhengHei', 'Microsoft JhengHei UI',
+      '等线', 'DengXian', '等线 Light', 'DengXian Light',
+      '黑体', 'SimHei', 'PingFang SC', '苹方-简', 'Heiti SC', 'STHeiti', '华文细黑', '华文黑体',
+      'Source Han Sans SC', 'Noto Sans CJK SC', '思源黑体', 'Noto Sans SC',
+    ],
+    'Noto Sans SC',
+  ],
+  [
+    [
+      '宋体', 'SimSun', 'NSimSun', '新宋体', 'Songti SC', 'STSong', '华文宋体',
+      '仿宋', 'FangSong', '仿宋_GB2312', 'FangSong_GB2312', 'STFangsong', '华文仿宋',
+      'Source Han Serif SC', 'Noto Serif CJK SC', '思源宋体', 'Noto Serif SC',
+    ],
+    'Noto Serif SC',
+  ],
+  [
+    ['楷体', 'KaiTi', '楷体_GB2312', 'KaiTi_GB2312', 'Kaiti SC', 'STKaiti', '华文楷体', '霞鹜文楷', 'LXGW WenKai'],
+    'LXGW WenKai',
+  ],
+]
+
+const NORMALIZED_SUBSTITUTIONS: ReadonlyMap<string, string> = new Map(
+  FONT_SUBSTITUTION_PAIRS.flatMap(([aliases, target]) => aliases.map(a => [normalizeFontKey(a), target] as const)),
+)
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
 function profileXml(): string {
-  return '<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Calc/Input"><prop oor:name="WarnActiveSheet" oor:op="fuse"><value>false</value></prop></item><item oor:path="/org.openoffice.VCL/FontSubstitutions/en"></item></oor:items>\n'
+  const nodes: string[] = []
+  const seen = new Set<string>()
+  for (const [aliases, target] of FONT_SUBSTITUTION_PAIRS) {
+    for (const alias of aliases) {
+      const key = alias.toLowerCase()
+      if (key === target.toLowerCase() || seen.has(key)) continue
+      seen.add(key)
+      nodes.push(
+        `<node oor:name="${escapeXml(key)}" oor:op="replace">`
+        + `<prop oor:name="ReplaceFont" oor:op="fuse"><value>${escapeXml(target)}</value></prop>`
+        + `<prop oor:name="Always" oor:op="fuse"><value>true</value></prop>`
+        + `<prop oor:name="OnScreenOnly" oor:op="fuse"><value>false</value></prop>`
+        + `</node>`,
+      )
+    }
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Calc/Input"><prop oor:name="WarnActiveSheet" oor:op="fuse"><value>false</value></prop></item><item oor:path="/org.openoffice.VCL/FontSubstitutions/en">${nodes.join('')}</item></oor:items>\n`
 }
 
 function fontsConfXml(): string {
-  return '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>/dsh-fonts</dir><cachedir>/dsh/font-cache</cachedir></fontconfig>'
+  const rules: string[] = []
+  for (const [aliases, target] of FONT_SUBSTITUTION_PAIRS) {
+    for (const alias of aliases) {
+      if (alias.toLowerCase() === target.toLowerCase()) continue
+      rules.push(`<alias><family>${escapeXml(alias)}</family><accept><family>${escapeXml(target)}</family></accept></alias>`)
+    }
+  }
+  rules.push(
+    '<alias><family>sans-serif</family><accept><family>Liberation Sans</family><family>Carlito</family><family>DejaVu Sans</family><family>Noto Sans SC</family><family>OpenSymbol</family></accept></alias>',
+    '<alias><family>serif</family><accept><family>Liberation Serif</family><family>Caladea</family><family>DejaVu Serif</family><family>Noto Serif SC</family><family>OpenSymbol</family></accept></alias>',
+    '<alias><family>monospace</family><accept><family>Liberation Mono</family><family>DejaVu Sans Mono</family><family>Noto Sans SC</family><family>OpenSymbol</family></accept></alias>',
+  )
+  return `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>/dsh-fonts</dir><cachedir>/dsh/font-cache</cachedir>${rules.join('')}</fontconfig>`
+}
+
+function isCjkCodePoint(cp: number): boolean {
+  return (cp >= 0x2e80 && cp <= 0x9fff)
+    || (cp >= 0x3400 && cp <= 0x4dbf)
+    || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xff00 && cp <= 0xffef)
+    || (cp >= 0x20000 && cp <= 0x2fa1f)
+    || (cp >= 0x3000 && cp <= 0x303f)
+}
+
+function looksLikeCjkFamilyName(name: string): boolean {
+  for (const ch of name) {
+    if (isCjkCodePoint(ch.codePointAt(0) ?? 0)) return true
+  }
+  return /(?:cjk|han|hei|song|ming|kai|fangsong|yahei|dengxian|pingfang|wenkai|gothic|mincho)/i.test(name)
 }
 
 function engineError(module: LokWasmModule, office: number): OfficeWorkerError {
@@ -402,7 +538,95 @@ async function withLokSession<T>(
   let module: LokWasmModule | undefined
   let office = 0
   let document = 0
-  const installedFontPaths: string[] = []
+  const fontsByFamily = new Map<string, LoadedFontAsset[]>()
+  for (const f of assets.fonts) {
+    const bucket = fontsByFamily.get(f.family) ?? []
+    bucket.push(f)
+    fontsByFamily.set(f.family, bucket)
+  }
+  const mountedFontPaths = new Map<string, string>()
+  const resolveCache = new Map<string, Array<{ path: string; family: string }>>()
+  let memFs: EmscriptenFs | undefined
+
+  function mountFamily(family: string): Array<{ path: string; family: string }> {
+    const list = fontsByFamily.get(family)
+    if (!list || !memFs) return []
+    const records: Array<{ path: string; family: string }> = []
+    for (const f of list) {
+      let p = mountedFontPaths.get(f.name)
+      if (p === undefined) {
+        p = `/dsh-fonts/${f.name}`
+        memFs.writeFile(p, f.bytes)
+        mountedFontPaths.set(f.name, p)
+      }
+      records.push({ path: p, family: f.family })
+    }
+    return records
+  }
+
+  function resolveFontFaces(req?: LokFontMatchRequest): Array<{ path: string; family: string }> {
+    const cacheKey = JSON.stringify(req ?? {})
+    const hit = resolveCache.get(cacheKey)
+    if (hit !== undefined) return hit
+
+    const orderedFamilies: string[] = []
+    const addFamily = (fam: string) => {
+      if (fontsByFamily.has(fam) && !orderedFamilies.includes(fam)) orderedFamilies.push(fam)
+    }
+
+    const rawFamilies = (req?.family ?? '').split(';').map(s => s.trim()).filter(Boolean)
+    const lang = (req?.language ?? '').toLowerCase()
+    const codePoints = req?.codePoints ?? []
+    const needsCjk = codePoints.some(isCjkCodePoint) || /^(?:zh|ja|ko)\b/.test(lang)
+
+    for (const raw of rawFamilies) {
+      const exactKey = normalizeFontKey(raw)
+      for (const installedFam of fontsByFamily.keys()) {
+        if (normalizeFontKey(installedFam) === exactKey) addFamily(installedFam)
+      }
+      const mapped = NORMALIZED_SUBSTITUTIONS.get(exactKey)
+      if (mapped !== undefined) {
+        addFamily(mapped)
+      } else if (looksLikeCjkFamilyName(raw)) {
+        addFamily(/(?:song|ming|serif|fang)/i.test(raw) ? 'Noto Serif SC' : /(?:kai)/i.test(raw) ? 'LXGW WenKai' : 'Noto Sans SC')
+      }
+    }
+
+    if (needsCjk) {
+      addFamily('Noto Sans SC')
+      addFamily('Noto Serif SC')
+    }
+
+    if (req?.pitch === 1 || rawFamilies.some(f => /mono|courier|consolas|code/i.test(f))) {
+      addFamily('Liberation Mono')
+      addFamily('DejaVu Sans Mono')
+    } else if (rawFamilies.some(f => /serif|times|cambria|georgia|song|ming/i.test(f))) {
+      addFamily('Liberation Serif')
+      addFamily('Caladea')
+      addFamily('DejaVu Serif')
+    } else {
+      addFamily('Carlito')
+      addFamily('Liberation Sans')
+      addFamily('DejaVu Sans')
+    }
+
+    if (codePoints.length > 0) {
+      addFamily('OpenSymbol')
+      addFamily('DejaVu Sans')
+      if (needsCjk) addFamily('LXGW WenKai')
+    }
+
+    if (orderedFamilies.length === 0) {
+      for (const fam of fontsByFamily.keys()) addFamily(fam)
+    }
+
+    const out: Array<{ path: string; family: string }> = []
+    for (const fam of orderedFamilies) {
+      for (const rec of mountFamily(fam)) out.push(rec)
+    }
+    resolveCache.set(cacheKey, out)
+    return out
+  }
 
   try {
     module = await assets.factory({
@@ -431,11 +655,15 @@ async function withLokSession<T>(
         }
         return new URL(clean, assets.assetsDirUrl).href
       },
-      dshResolveSystemFonts() {
-        return installedFontPaths
+      dshResolveSystemFontFaces(req: LokFontMatchRequest) {
+        return resolveFontFaces(req)
+      },
+      dshResolveSystemFonts(req: LokFontMatchRequest) {
+        return resolveFontFaces(req).map(r => r.path)
       },
       preRun: [
         (mod: LokWasmModule) => {
+          memFs = mod.FS
           for (const p of ['/dsh/profile/user', '/dsh/font-cache', '/dsh-fonts', '/usr/share/fonts/dsh-pdfium']) {
             mod.FS.mkdirTree(p)
           }
@@ -448,11 +676,18 @@ async function withLokSession<T>(
             FONTCONFIG_FILE: '/dsh/fonts.conf',
             LOK_HOST_ALLOWLIST: '^$',
           })
-          for (const font of assets.fonts) {
-            const p = `/dsh-fonts/${font.name}`
-            mod.FS.writeFile(p, font.bytes)
-            installedFontPaths.push(p)
-            if (pdf) mod.FS.writeFile(`/usr/share/fonts/dsh-pdfium/${font.name}`, font.bytes)
+          if (pdf) {
+            for (const font of assets.fonts) {
+              mod.FS.writeFile(`/usr/share/fonts/dsh-pdfium/${font.name}`, font.bytes)
+            }
+          } else {
+            // Seed default metric-compatible Western + Symbol faces; CJK & other families mount on demand via dshResolveSystemFontFaces.
+            mountFamily('Carlito')
+            mountFamily('Liberation Sans')
+            mountFamily('OpenSymbol')
+            if (mountedFontPaths.size === 0 && assets.fonts[0]) {
+              mountFamily(assets.fonts[0].family)
+            }
           }
         },
       ],
