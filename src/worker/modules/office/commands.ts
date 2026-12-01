@@ -56,6 +56,7 @@ function parseDsOfficeFlags(args: readonly string[]): { positionals: string[]; f
 async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
   const wasmBaseUrl = await opts.getWasmBaseUrl()
   const workerOpts: EphemeralRunOptions = {
+    transferInput: true,
     signal: ctx.signal,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   }
@@ -213,6 +214,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
 async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
   const wasmBaseUrl = await opts.getWasmBaseUrl()
   const workerOpts: EphemeralRunOptions = {
+    transferInput: true,
     signal: ctx.signal,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   }

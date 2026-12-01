@@ -40,7 +40,8 @@ interface EmscriptenFs {
   writeFile(path: string, data: Uint8Array): void
   readFile(path: string): Uint8Array
   readdir(path: string): string[]
-  lstat(path: string): { mode: number; size: number }
+  lstat(path: string): { mode: number; mtime: Date }
+  utime(path: string, atime: number, mtime: number): void
   isFile(mode: number): boolean
   isDir(mode: number): boolean
   isLink(mode: number): boolean
@@ -57,6 +58,9 @@ interface FfmpegCoreModule {
 
 type FfmpegCoreFactory = (overrides: Record<string, unknown>) => Promise<FfmpegCoreModule>
 
+const STAGED_SENTINEL_TS = 1
+const encoder = new TextEncoder()
+
 class ByteCollector {
   private buf = new Uint8Array(4096)
   private len = 0
@@ -71,17 +75,15 @@ class ByteCollector {
     this.buf[this.len++] = byte & 0xff
   }
 
+  pushBytes(bytes: Uint8Array): void {
+    for (let i = 0; i < bytes.byteLength; i += 1) {
+      this.push(bytes[i]!)
+    }
+  }
+
   toUint8Array(): Uint8Array {
     return this.buf.slice(0, this.len)
   }
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) return false
-  for (let i = 0; i < a.byteLength; i += 1) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
 }
 
 function parentDir(path: string): string {
@@ -89,7 +91,12 @@ function parentDir(path: string): string {
   return idx <= 0 ? '/' : path.slice(0, idx)
 }
 
-function walkUserFiles(fs: EmscriptenFs, dir: string, out: Map<string, Uint8Array>): void {
+function collectModifiedFiles(
+  fs: EmscriptenFs,
+  dir: string,
+  staged: ReadonlySet<string>,
+  outputs: StagedFile[],
+): void {
   let entries: string[]
   try {
     entries = fs.readdir(dir)
@@ -100,7 +107,7 @@ function walkUserFiles(fs: EmscriptenFs, dir: string, out: Map<string, Uint8Arra
     if (name === '.' || name === '..') continue
     if (dir === '/' && (name === 'dev' || name === 'proc')) continue
     const full = dir === '/' ? `/${name}` : `${dir}/${name}`
-    let st: { mode: number; size: number }
+    let st: ReturnType<EmscriptenFs['lstat']>
     try {
       st = fs.lstat(full)
     } catch {
@@ -108,9 +115,10 @@ function walkUserFiles(fs: EmscriptenFs, dir: string, out: Map<string, Uint8Arra
     }
     if (fs.isLink(st.mode)) continue
     if (fs.isDir(st.mode)) {
-      walkUserFiles(fs, full, out)
+      collectModifiedFiles(fs, full, staged, outputs)
     } else if (fs.isFile(st.mode)) {
-      out.set(full, fs.readFile(full).slice())
+      if (staged.has(full) && st.mtime.getTime() === STAGED_SENTINEL_TS) continue
+      outputs.push({ path: full, data: fs.readFile(full) })
     }
   }
 }
@@ -179,7 +187,7 @@ export async function runFfmpegInMemory(req: FfmpegRunRequest): Promise<FfmpegRu
   let stdinOffset = 0
   const stdout = new ByteCollector()
   const stderr = new ByteCollector()
-  const stagedMap = new Map<string, Uint8Array>()
+  const staged = new Set<string>()
 
   const core = await createCore({
     instantiateWasm(imports: WebAssembly.Imports, receiveInstance: (instance: WebAssembly.Instance) => void) {
@@ -207,7 +215,9 @@ export async function runFfmpegInMemory(req: FfmpegRunRequest): Promise<FfmpegRu
   for (const file of req.files) {
     core.FS.mkdirTree(parentDir(file.path))
     core.FS.writeFile(file.path, file.data)
-    stagedMap.set(file.path, file.data)
+    // MEMFS updates the timestamp on truncate or write, even for same-size overwrites.
+    core.FS.utime(file.path, STAGED_SENTINEL_TS, STAGED_SENTINEL_TS)
+    staged.add(file.path)
   }
   core.FS.chdir(req.cwd || '/')
 
@@ -216,31 +226,31 @@ export async function runFfmpegInMemory(req: FfmpegRunRequest): Promise<FfmpegRu
 
   core.reset()
   let retVal: number | undefined
+  let trappedCode: number | null = null
   try {
     const fn = req.tool === 'ffprobe' ? core._ffprobe : core._ffmpeg
     retVal = fn.call(core, fullArgs.length, core.stringsToPtr(fullArgs))
   } catch (err) {
     // `@ffmpeg/core`'s `exit_program(code)` records `Module.ret = code` and unwinds via `abort()`.
-    if (!(err instanceof Error) || !err.message.startsWith('Aborted')) {
+    if (err instanceof WebAssembly.RuntimeError && !err.message.startsWith('Aborted()')) {
+      stderr.pushBytes(encoder.encode(`\n[ffmpeg-wasm] WebAssembly trap: ${err.message}\n`))
+      trappedCode = 139
+    } else if (!(err instanceof Error) || !err.message.startsWith('Aborted')) {
       throw err
     }
   }
 
-  const exitCode = typeof retVal === 'number'
-    ? retVal
-    : core.ret >= 0
-      ? core.ret
-      : 1
-
-  const afterFiles = new Map<string, Uint8Array>()
-  walkUserFiles(core.FS, '/', afterFiles)
+  const exitCode = trappedCode !== null
+    ? trappedCode
+    : typeof retVal === 'number'
+      ? retVal
+      : core.ret >= 0
+        ? core.ret
+        : 1
 
   const outputs: StagedFile[] = []
-  for (const [path, data] of afterFiles) {
-    const before = stagedMap.get(path)
-    if (before === undefined || !bytesEqual(before, data)) {
-      outputs.push({ path, data })
-    }
+  if (trappedCode === null) {
+    collectModifiedFiles(core.FS, '/', staged, outputs)
   }
 
   return {

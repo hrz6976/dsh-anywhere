@@ -43,31 +43,48 @@ function candidatePathFromArg(tok: string): string | null {
 async function stageInputs(
   fs: GuestFsClient,
   cwd: string,
+  tool: 'ffmpeg' | 'ffprobe',
   args: readonly string[],
 ): Promise<{ dirs: string[]; files: StagedFile[] }> {
   const dirSet = new Set<string>([resolveGuestPath('/', cwd || '/')])
   const fileMap = new Map<string, Uint8Array>()
 
-  for (const tok of args) {
+  const placeholders = new Set<string>()
+  let format = ''
+  for (const [i, tok] of args.entries()) {
+    const prev = args[i - 1]
+    if (prev === '-f') format = tok
     const raw = candidatePathFromArg(tok)
     if (raw === null) continue
     const abs = resolveGuestPath(cwd, raw)
-    const st = await fs.stat(abs).catch(() => null)
-    if (st !== null) {
-      if (st.type === 'file' && !fileMap.has(abs)) {
-        const { bytes } = await fs.read(abs)
-        fileMap.set(abs, bytes)
-        dirSet.add(parentGuestDir(abs))
-      } else if (st.type === 'directory') {
-        dirSet.add(abs)
+    const isInput = prev === '-i' || /^-(?:filter_script(?::.*)?|filter_complex_script|attach)$/.test(prev ?? '')
+    const stat = await fs.stat(abs).catch(() => null)
+    if (stat?.type === 'file') {
+      if (isInput || (tool === 'ffprobe' && prev !== '-o')) {
+        if (!fileMap.has(abs)) fileMap.set(abs, (await fs.read(abs)).bytes)
+        if (prev === '-i' && format === 'concat') {
+          const manifest = new TextDecoder().decode(fileMap.get(abs))
+          for (const line of manifest.split(/\r?\n/)) {
+            const match = /^\s*file\s+((?:'[^']*'|\\.|[^\s'\\])+)/.exec(line)
+            if (!match) continue
+            const name = match[1]!.replace(/'([^']*)'|\\(.)/g, (_, quoted, escaped) => quoted ?? escaped)
+            const path = resolveGuestPath(parentGuestDir(abs), name)
+            if (!fileMap.has(path)) fileMap.set(path, (await fs.read(path)).bytes)
+          }
+        }
+      } else {
+        // Preserve FFmpeg's overwrite checks without reading the previous output.
+        placeholders.add(abs)
       }
-    } else {
-      const parent = parentGuestDir(abs)
-      const pst = await fs.stat(parent).catch(() => null)
-      if (pst?.type === 'directory') {
-        dirSet.add(parent)
-      }
+    } else if (stat?.type === 'directory') {
+      dirSet.add(abs)
+    } else if ((await fs.stat(parentGuestDir(abs)).catch(() => null))?.type === 'directory') {
+      dirSet.add(parentGuestDir(abs))
     }
+    if (prev === '-i') format = ''
+  }
+  for (const path of placeholders) {
+    if (!fileMap.has(path)) fileMap.set(path, new Uint8Array(0))
   }
 
   return {
@@ -86,7 +103,7 @@ async function handleFfmpeg(
   const needsStdin = !ctx.isTTY.stdin && argsReadStdin(tool, ctx.args)
   const [stdin, staged] = await Promise.all([
     needsStdin ? readStdinBytes(ctx) : Promise.resolve(new Uint8Array(0)),
-    stageInputs(fs, cwd, ctx.args),
+    stageInputs(fs, cwd, tool, ctx.args),
   ])
 
   const effectiveArgs = tool === 'ffmpeg'
@@ -108,6 +125,7 @@ async function handleFfmpeg(
       wasmUrl: urls.wasmUrl,
     },
     {
+      transferInput: true,
       signal: ctx.signal,
       ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
     },

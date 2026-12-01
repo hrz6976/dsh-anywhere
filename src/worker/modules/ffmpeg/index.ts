@@ -2,7 +2,7 @@
  * Public facade for the on-demand FFmpeg WASM capability module (`ffmpeg` & `ffprobe`).
  */
 import type { CommandsOption } from 'unkernel/web'
-import { createEphemeralWorkerPool, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
+import { createEphemeralWorkerPool, transferableBytes, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import type { GuestFsClient } from '../../vm/fs-client.ts'
 import { buildFfmpegCommands } from './commands.ts'
 import type { FfmpegRunRequest, FfmpegRunResponse } from './runner.ts'
@@ -15,11 +15,11 @@ const pool = createEphemeralWorkerPool<FfmpegRunRequest, FfmpegRunResponse>({
   nodeEntryUrl: new URL('./worker.ts', import.meta.url),
   defaultIdleMs: 5_000,
   prepareRequest(req) {
-    const stdin = req.stdin.slice()
-    const files = req.files.map(f => ({ path: f.path, data: f.data.slice() }))
+    const stdin = transferableBytes(req.stdin)
+    const files = req.files.map(f => ({ path: f.path, data: transferableBytes(f.data) }))
     return {
       req: { ...req, stdin, files },
-      transfer: [stdin.buffer, ...files.map(f => f.data.buffer)],
+      transfer: [...new Set([stdin.buffer, ...files.map(f => f.data.buffer)])],
     }
   },
 })
