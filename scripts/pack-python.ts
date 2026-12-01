@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PackagePaths } from '../src/shared/protocol.ts'
 
-export const packageNames = ['python', 'python-packages', 'poppler-utils'] as const
+export const packageNames = ['python', 'python-packages', 'poppler-utils', 'fonts'] as const
 type PackageName = typeof packageNames[number]
 
 export function packPython(fsck: string, core: string, layer: string, dest: string): Record<string, PackagePaths> {
@@ -29,9 +29,11 @@ class _BundledPackages:
         if not os.path.isdir('/run/dsh-tools/python-packages'):
             import subprocess
             subprocess.run(['/run/kw/bin/dsh-prepare', 'python-packages'], check=True)
-        if name in ('matplotlib', 'seaborn') and not os.path.isdir('/run/dsh-tools/poppler-utils'):
+        if name in ('matplotlib', 'seaborn'):
             import subprocess
-            subprocess.run(['/run/kw/bin/dsh-prepare', 'poppler-utils'], check=True)
+            for package in ('poppler-utils', 'fonts'):
+                if not os.path.isdir('/run/dsh-tools/' + package):
+                    subprocess.run(['/run/kw/bin/dsh-prepare', package], check=True)
         if '/${site}' not in sys.path:
             import site
             site.addsitedir('/${site}')
@@ -42,10 +44,11 @@ sys.meta_path.insert(0, _BundledPackages())
     if (existsSync(hookPath)) throw new Error('Python delta already has a sitecustomize module')
     writeFileSync(hookPath, hook)
     utimesSync(hookPath, 0, 0)
-    const lists: Record<PackageName, string[]> = { python: [], 'python-packages': [], 'poppler-utils': [] }
+    const lists: Record<PackageName, string[]> = { python: [], 'python-packages': [], 'poppler-utils': [], fonts: [] }
     const links: [PackageName, string][] = []
     const paths: Record<string, PackagePaths> = Object.fromEntries(packageNames.map(name => [name, { commands: [], links: [] }]))
     function group(path: string): PackageName {
+      if (path.startsWith('usr/share/fonts/dsh/')) return 'fonts'
       if (path.startsWith(site + '/') || /\/lib(openblas|gfortran)/.test(path)) return 'python-packages'
       if (path.startsWith('etc/fonts') || path.startsWith('usr/share/') || /\/lib(poppler|fontconfig)/.test(path)
         || /^usr\/bin\/(pdf|fc-)/.test(path)) return 'poppler-utils'
@@ -77,7 +80,7 @@ sys.meta_path.insert(0, _BundledPackages())
       const list = join(tmp, owner + '.list')
       writeFileSync(list, lists[owner].join('\0') + '\0')
       const file = join(dest, owner + '.tar.gz')
-      execFileSync('tar', ['--format=gnutar', '-czf', file, '-C', tree, '--null', '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+      execFileSync('tar', [owner === 'fonts' ? '--format=ustar' : '--format=gnutar', '-czf', file, '-C', tree, '--null', '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
     }
     for (const [owner, path] of links) paths[owner].links.push(path)
     return paths

@@ -17,6 +17,7 @@ import { CALLBACK_PAGE, handleRelay } from '../src/edge/worker.js'
 import { handleWispUpgrade } from '../src/edge/wisp-server.mjs'
 
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
+const r2Keys = new Set((await readFile(join(DIST_DIR, '.assetsignore'), 'utf8')).trim().split('\n'))
 const PORT = Number(process.env.PORT ?? 4173)
 const HOST = process.env.HOST ?? '127.0.0.1'
 const BASE_PREFIX = (process.env.BASE_PREFIX ?? '').replace(/\/+$/, '')
@@ -120,7 +121,7 @@ const server = createServer(async (req, res) => {
     const etag = `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
     const baseHeaders = {
       'content-type': contentType,
-      'cache-control': 'no-cache',
+      'cache-control': r2Keys.has(rel) ? 'public, max-age=31536000, immutable' : 'no-cache',
       'accept-ranges': 'bytes',
       etag,
     }

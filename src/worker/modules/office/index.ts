@@ -15,26 +15,15 @@ import {
   type OfficeJobResponse,
 } from './runner.ts'
 
-let overrideWasmBaseUrl: string | undefined
-
-export function setOfficeWasmBaseUrl(url: string | undefined): void {
-  overrideWasmBaseUrl = url
-}
-
-export async function resolveOfficeWasmBaseUrl(): Promise<string> {
-  if (overrideWasmBaseUrl !== undefined) return overrideWasmBaseUrl
+export async function resolveOfficeManifestUrl(): Promise<string> {
   const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
   if (!isBrowserWorker) return ''
   try {
     const manifest = await getDistroManifest()
-    if (manifest.libreoffice?.base) {
-      const base = resolveDistrosUrl(manifest.libreoffice.base, self.location.href, manifest.distrosBase)
-      return base.endsWith('/') ? base : `${base}/`
-    }
+    return resolveDistrosUrl(manifest.libreoffice.manifest, self.location.href, manifest.distrosBase)
   } catch {
-    // Fall back to default relative path if distro-manifest.json is unavailable.
+    return ''
   }
-  return resolveDistrosUrl('wasm/libreoffice/', self.location.href)
 }
 
 const pool = createEphemeralWorkerPool<OfficeJobRequest, OfficeJobResponse>({
@@ -65,12 +54,12 @@ export const isOfficeWorkerAlive = (): boolean => pool.isAlive()
 
 export function createOfficeCommands(opts: {
   readonly getFsClient: () => Promise<GuestFsClient>
-  readonly getWasmBaseUrl?: () => Promise<string> | string
+  readonly getManifestUrl?: () => Promise<string> | string
   readonly workerEntryUrl?: string
 }): CommandsOption {
   return buildOfficeCommands({
     getFsClient: opts.getFsClient,
-    getWasmBaseUrl: opts.getWasmBaseUrl ?? resolveOfficeWasmBaseUrl,
+    getManifestUrl: opts.getManifestUrl ?? resolveOfficeManifestUrl,
     runWorker: runOfficeWorker,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   })

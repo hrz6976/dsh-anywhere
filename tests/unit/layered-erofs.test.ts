@@ -69,6 +69,13 @@ it('runs core tools without Python, installs native packages on first use inside
     expect(pyOffice.stdout).toContain('ON_DEMAND_PY_OK 10')
 
     expect(server.requests).toEqual([manifest.packages.python.url, manifest.packages['python-packages'].url])
+    const info = await vm.exec('bash', ['-ec', `
+      python3 -c 'from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(width=72, height=72); w.write("/tmp/page.pdf")'
+      pdfinfo /tmp/page.pdf | grep -Eq "^Pages: +1$"
+    `], { user: 'root' })
+    expect(info.exitCode, info.stderr).toBe(0)
+    expect(server.requests).toEqual(['python', 'python-packages', 'poppler-utils'].map(name => manifest.packages[name].url))
+
     const pyRest = await vm.exec(
       'bwrap',
       [
@@ -79,10 +86,9 @@ it('runs core tools without Python, installs native packages on first use inside
         '--setenv', 'MPLCONFIGDIR', '/tmp/mpl',
         '--',
         'bash', '-ec',
-        `python3 -c 'from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(width=72, height=72); w.write("/tmp/page.pdf")'
-         pdfinfo /tmp/page.pdf | grep -Eq "^Pages: +1$"
-         pdftoppm -r 12 -singlefile /tmp/page.pdf /tmp/page
+        `pdftoppm -r 12 -singlefile /tmp/page.pdf /tmp/page
          test "$(head -n 1 /tmp/page.ppm)" = P6
+         test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'
          pdftotext /tmp/page.pdf /tmp/page.txt
          python3 -c 'import matplotlib, pptx, pypdf; print("EXTRA_OK")'`,
       ],
@@ -95,4 +101,4 @@ it('runs core tools without Python, installs native packages on first use inside
     await vm.stop()
     await server.close()
   }
-})
+}, 240_000)

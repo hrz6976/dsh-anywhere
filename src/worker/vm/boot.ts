@@ -16,9 +16,9 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
-import { resolveDistrosUrl, type DistroManifest } from '../../shared/protocol.ts'
+import { resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
-import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
+import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
@@ -99,18 +99,22 @@ let active: RunningVm | null = null
 let booting: Promise<RunningVm> | null = null
 let fsClient: GuestFsClient | null = null
 let fsClientStarting: Promise<GuestFsClient> | null = null
-let cachedManifest: Promise<DistroManifest> | null = null
+type RuntimeManifest = DistroManifest & { packages: ToolPackages }
+let cachedManifest: Promise<RuntimeManifest> | null = null
 
 function assetUrl(relativePath: string): string {
   return new URL(relativePath, self.location.href).href
 }
 
-export async function getDistroManifest(): Promise<DistroManifest> {
+export async function getDistroManifest(): Promise<RuntimeManifest> {
   if (cachedManifest !== null) return await cachedManifest
   cachedManifest = (async () => {
     const res = await fetch(assetUrl('../vm/distro-manifest.json'))
     if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
-    return await res.json() as DistroManifest
+    const manifest = await res.json() as DistroManifest
+    const index = await fetch(assetUrl(manifest.index))
+    if (!index.ok) throw new Error(`Failed to load package index (HTTP ${index.status})`)
+    return { ...manifest, packages: await index.json() as ToolPackages }
   })()
   cachedManifest.catch(() => { cachedManifest = null })
   return await cachedManifest
@@ -188,10 +192,6 @@ async function bootOnce(): Promise<RunningVm> {
     throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
   }
   const manifest = await getDistroManifest()
-  if (manifest.libreoffice?.base) {
-    const loBase = resolveDistrosUrl(manifest.libreoffice.base, self.location.href, manifest.distrosBase)
-    setOfficeWasmBaseUrl(loBase.endsWith('/') ? loBase : `${loBase}/`)
-  }
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
   const assets = await prepareVmAssets()
@@ -214,8 +214,8 @@ async function bootOnce(): Promise<RunningVm> {
             ...createFfmpegCommands({
               getFsClient: getGuestFsClient,
               getWasmUrls: () => ({
-                coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href, manifest.distrosBase),
-                wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href, manifest.distrosBase),
+                coreJsUrl: resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
+                wasmUrl: resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
               }),
             }),
             ...createOfficeCommands({

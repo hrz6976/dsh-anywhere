@@ -27,6 +27,9 @@ export function packageLaunchers(packages: ToolPackages): string {
     '#!/bin/sh', 'set -e', 'cmd=${0##*/}', 'case "$cmd" in', ...cases, '*) exit 127 ;;', 'esac',
     '[ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python',
     '[ -d "/run/dsh-tools/$pkg" ] || /run/kw/bin/dsh-prepare "$pkg"',
+    'case "$cmd" in pdftoppm|pdftocairo|pdftops|pdftohtml|pdftotext|fc-*)',
+    '  [ -d /run/dsh-tools/fonts ] || /run/kw/bin/dsh-prepare fonts ;;',
+    'esac',
     'export PYTHONHOME=/usr',
     'exec "/run/dsh-tools/$pkg/usr/bin/$cmd" "$@"',
   ].join('\n')

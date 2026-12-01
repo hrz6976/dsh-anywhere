@@ -11,7 +11,6 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { WorkerKernel } from 'unkernel/web'
-import type { DistroManifest } from '../../src/shared/protocol.ts'
 import {
   createOfficeCommands,
   isOfficeWorkerAlive,
@@ -19,12 +18,11 @@ import {
   terminateOfficeWorker,
 } from '../../src/worker/modules/office/index.ts'
 import { packageCommands, packageLaunchers } from '../../src/worker/vm/package-install.ts'
-import { servePythonPackages } from './python-fixture.ts'
+import { manifest, servePythonPackages } from './python-fixture.ts'
 import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const manifest = JSON.parse(readFileSync(join(ROOT, 'dist/vm/distro-manifest.json'), 'utf8')) as DistroManifest
-const OFFICE_WASM_URL = pathToFileURL(join(ROOT, 'dist/distros', manifest.libreoffice.base) + '/').href
+const OFFICE_WASM_URL = pathToFileURL(join(ROOT, 'dist', manifest.libreoffice.manifest)).href
 
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
@@ -48,7 +46,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
           fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
           return fsClient
         },
-        getWasmBaseUrl: () => OFFICE_WASM_URL,
+        getManifestUrl: () => OFFICE_WASM_URL,
       }) },
       log: () => {},
       onOutput: () => {},
@@ -124,7 +122,7 @@ doc.save("/workspaces/default/report.docx")
 
     // 5. Rejects writes to `/dsh/home/attachments` (`EROFS`) and falls back to `reamkit` when WASM URL is empty
     const reamFallback = await runOfficeWorker(
-      { op: 'discover', wasmBaseUrl: '' },
+      { op: 'discover', manifestUrl: '' },
       { idleMs: 120 },
     )
     expect(reamFallback.backend).toBe('reamkit')
@@ -139,7 +137,7 @@ doc.save("/workspaces/default/report.docx")
     expect(denied.stderr).toContain('EROFS')
 
     // 6. Auto-terminates Office Worker after idleMs
-    await runOfficeWorker({ op: 'discover', wasmBaseUrl: OFFICE_WASM_URL }, { idleMs: 120 })
+    await runOfficeWorker({ op: 'discover', manifestUrl: OFFICE_WASM_URL }, { idleMs: 120 })
     expect(isOfficeWorkerAlive()).toBe(true)
     await new Promise(r => setTimeout(r, 220))
     expect(isOfficeWorkerAlive()).toBe(false)

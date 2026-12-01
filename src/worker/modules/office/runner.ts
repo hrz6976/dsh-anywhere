@@ -3,12 +3,13 @@
  *
  * Engine selection inside the disposable `office-worker.js` sub-Worker:
  * 1. Single-threaded `dsh-libreoffice-kit` WASM (`USE_PTHREADS=0`, zero `SharedArrayBuffer`,
- *    `128–153 MiB` linear heap on Calc/Impress) when `wasmBaseUrl` serves `prebuilds.json`:
+ *    `128–153 MiB` linear heap on Calc/Impress) when `manifestUrl` serves `prebuilds.json`:
  *    full LibreOffice Writer, Calc (`recalculate`), Impress, and PDFium `renderImages`.
  * 2. Pure-TS `reamkit` fallback when WASM assets are not deployed: zero-download conversion
  *    of `.doc`/`.docx`/`.ppt`/`.pptx`/`.xls`/`.xlsx` to `pdf`/`html`/`md`/`svg`/`docx`/`xlsx`.
  */
-import { zlibSync } from 'fflate'
+import { parseTar } from '../../../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts'
+import { gunzipSync, zlibSync } from 'fflate'
 import {
   DownloadProgressTracker,
   readResponseBytes,
@@ -71,11 +72,11 @@ export interface RenderedImageMeta {
 export type OfficeJobRequest =
   | {
     readonly op: 'discover'
-    readonly wasmBaseUrl: string
+    readonly manifestUrl: string
   }
   | {
     readonly op: 'convert'
-    readonly wasmBaseUrl: string
+    readonly manifestUrl: string
     readonly bytes: Uint8Array
     readonly extension: string
     readonly format: string
@@ -87,7 +88,7 @@ export type OfficeJobRequest =
   }
   | {
     readonly op: 'renderImages'
-    readonly wasmBaseUrl: string
+    readonly manifestUrl: string
     readonly bytes: Uint8Array
     readonly extension: string
     readonly pages?: 'all' | readonly number[]
@@ -136,11 +137,12 @@ interface PrebuildManifest {
   readonly engine?: {
     readonly kind?: string
     readonly programDirectory?: string
-    readonly loader?: string
-    readonly wasm?: string
-    readonly data?: string
-    readonly fonts?: readonly string[]
-    readonly fontFaces?: readonly PrebuildFontFace[]
+    readonly metadata: string
+    readonly loader: string
+    readonly wasm: string
+    readonly data: string
+    readonly fontArchive: { url: string; sha256: string }
+    readonly fontFaces: readonly PrebuildFontFace[]
   }
 }
 
@@ -173,6 +175,7 @@ interface LoadedFontAsset {
 interface LoadedWasmAssets {
   readonly version: string
   readonly programDirectory: string
+  readonly metadata: string
   readonly assetsDirUrl: string
   readonly assetsDirFsPath: string | null
   readonly factory: LokFactory
@@ -236,11 +239,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
 
-function resolveAssetUrl(baseUrl: string, rel: string): string {
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
-  return new URL(rel.replace(/^\/+/, ''), normalizedBase).href
-}
-
 async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Promise<Uint8Array | null> {
   if (url.startsWith('file://')) {
     const { readFile } = await import('node:fs/promises')
@@ -252,7 +250,7 @@ async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Pro
     }
   }
   try {
-    const res = await fetch(url)
+    const res = await fetch(url, { cache: 'force-cache' })
     if (!res.ok) {
       tracker?.addTotal(null)
       return null
@@ -287,12 +285,11 @@ async function evaluateCjsLoader(codeText: string, loaderUrl: string): Promise<L
   return mod.exports as LokFactory
 }
 
-let cachedBaseUrl: string | null = null
+let cachedManifestUrl: string | null = null
 let cachedAssetsPromise: Promise<LoadedWasmAssets | null> | null = null
 
-async function probeWasmManifest(wasmBaseUrl: string): Promise<{ url: string; manifest: PrebuildManifest } | null> {
-  if (!wasmBaseUrl) return null
-  const manifestUrl = resolveAssetUrl(wasmBaseUrl, 'prebuilds.json')
+async function probeWasmManifest(manifestUrl: string): Promise<{ url: string; manifest: PrebuildManifest } | null> {
+  if (!manifestUrl) return null
   const raw = await readUrlBytes(manifestUrl)
   if (raw === null) return null
   try {
@@ -304,33 +301,27 @@ async function probeWasmManifest(wasmBaseUrl: string): Promise<{ url: string; ma
   }
 }
 
-async function loadWasmAssets(wasmBaseUrl: string, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
-  if (cachedAssetsPromise !== null && cachedBaseUrl === wasmBaseUrl) return await cachedAssetsPromise
-  cachedBaseUrl = wasmBaseUrl
+async function loadWasmAssets(manifestUrl: string, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
+  if (cachedAssetsPromise !== null && cachedManifestUrl === manifestUrl) return await cachedAssetsPromise
+  cachedManifestUrl = manifestUrl
   cachedAssetsPromise = (async () => {
-    const probed = await probeWasmManifest(wasmBaseUrl)
+    const probed = await probeWasmManifest(manifestUrl)
     if (probed === null) return null
     const eng = probed.manifest.engine!
-    const loaderUrl = resolveAssetUrl(wasmBaseUrl, eng.loader ?? 'assets/soffice.cjs')
-    const wasmUrl = resolveAssetUrl(wasmBaseUrl, eng.wasm ?? 'assets/soffice.wasm')
-    const dataUrl = resolveAssetUrl(wasmBaseUrl, eng.data ?? 'assets/soffice.data')
-    const faceSpecs: ReadonlyArray<PrebuildFontFace> = eng.fontFaces
-      ?? (eng.fonts ?? ['fonts/DejaVuSans.ttf']).map(file => ({
-        file,
-        family: inferFontFamilyFromFileName(file),
-      }))
-
-    const tracker = wasmBaseUrl.startsWith('file://')
+    const loaderUrl = new URL(eng.loader, manifestUrl).href
+    const wasmUrl = new URL(eng.wasm, manifestUrl).href
+    const dataUrl = new URL(eng.data, manifestUrl).href
+    const tracker = manifestUrl.startsWith('file://')
       ? undefined
       : new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, {
-        expectedResponses: 3 + faceSpecs.length,
+        expectedResponses: 4,
       })
     tracker?.start()
-    const [loaderBytes, wasmBytes, dataBytes, ...fontBytesList] = await Promise.all([
+    const [loaderBytes, wasmBytes, dataBytes, fontArchive] = await Promise.all([
       readUrlBytes(loaderUrl, tracker),
       readUrlBytes(wasmUrl, tracker),
       readUrlBytes(dataUrl, tracker),
-      ...faceSpecs.map(spec => readUrlBytes(resolveAssetUrl(wasmBaseUrl, spec.file), tracker)),
+      readUrlBytes(new URL(eng.fontArchive.url, manifestUrl).href, tracker),
     ])
     if (loaderBytes === null || wasmBytes === null || dataBytes === null) return null
 
@@ -340,13 +331,15 @@ async function loadWasmAssets(wasmBaseUrl: string, onProgress?: ProgressCallback
       WebAssembly.compile(wasmBytes as Uint8Array<ArrayBuffer>),
     ])
 
-    const fonts: LoadedFontAsset[] = []
-    faceSpecs.forEach((spec, idx) => {
-      const b = fontBytesList[idx]
-      if (b && b.byteLength > 0) {
-        const name = spec.file.slice(spec.file.lastIndexOf('/') + 1)
-        fonts.push({ name, family: spec.family, bytes: b })
-      }
+    if (!fontArchive || await sha256Hex(fontArchive) !== eng.fontArchive.sha256) {
+      throw new OfficeWorkerError('unavailable', 'Shared font archive is missing or has an invalid checksum.')
+    }
+    const entries = new Map(parseTar(gunzipSync(fontArchive)).map(entry => [entry.name, entry.bytes]))
+    const fonts = eng.fontFaces.map(({ file, family }) => {
+      const name = file.slice(file.lastIndexOf('/') + 1)
+      const bytes = entries.get('usr/share/fonts/dsh/' + name)
+      if (!bytes?.length) throw new OfficeWorkerError('unavailable', 'Missing shared font: ' + name)
+      return { name, family, bytes }
     })
 
     const assetsDirUrl = new URL('.', loaderUrl).href
@@ -357,6 +350,7 @@ async function loadWasmAssets(wasmBaseUrl: string, onProgress?: ProgressCallback
     return {
       version: probed.manifest.version ?? '0.1.3-st',
       programDirectory: eng.programDirectory ?? '/instdir/program',
+      metadata: eng.metadata,
       assetsDirUrl,
       assetsDirFsPath,
       factory,
@@ -366,9 +360,9 @@ async function loadWasmAssets(wasmBaseUrl: string, onProgress?: ProgressCallback
     }
   })()
   cachedAssetsPromise.catch(() => {
-    if (cachedBaseUrl === wasmBaseUrl) {
+    if (cachedManifestUrl === manifestUrl) {
       cachedAssetsPromise = null
-      cachedBaseUrl = null
+      cachedManifestUrl = null
     }
   })
   return await cachedAssetsPromise
@@ -387,23 +381,6 @@ interface LokFontMatchRequest {
 
 function normalizeFontKey(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/[\s_\-'"()]/g, '')
-}
-
-function inferFontFamilyFromFileName(file: string): string {
-  const base = file.slice(file.lastIndexOf('/') + 1).toLowerCase()
-  if (base.startsWith('carlito')) return 'Carlito'
-  if (base.startsWith('caladea')) return 'Caladea'
-  if (base.startsWith('liberationsansnarrow')) return 'Liberation Sans Narrow'
-  if (base.startsWith('liberationsans')) return 'Liberation Sans'
-  if (base.startsWith('liberationserif')) return 'Liberation Serif'
-  if (base.startsWith('liberationmono')) return 'Liberation Mono'
-  if (base.startsWith('opens___')) return 'OpenSymbol'
-  if (base.startsWith('notosanssc')) return 'Noto Sans SC'
-  if (base.startsWith('notoserifsc')) return 'Noto Serif SC'
-  if (base.startsWith('lxgwwenkai')) return 'LXGW WenKai'
-  if (base.startsWith('dejavusansmono')) return 'DejaVu Sans Mono'
-  if (base.startsWith('dejavuserif')) return 'DejaVu Serif'
-  return 'DejaVu Sans'
 }
 
 const FONT_SUBSTITUTION_PAIRS: ReadonlyArray<readonly [readonly string[], string]> = [
@@ -665,7 +642,7 @@ async function withLokSession<T>(
       },
       getPreloadedPackage: () => assets.dataBuffer,
       locateFile(name: string) {
-        const clean = name.replace(/^\/+/, '')
+        const clean = name === 'soffice.data.js.metadata' ? assets.metadata : name.replace(/^\/+/, '')
         if (assets.assetsDirFsPath !== null) {
           return `${assets.assetsDirFsPath.replace(/\/+$/, '')}/${clean}`
         }
@@ -1237,7 +1214,7 @@ export async function runOfficeJob(
   onProgress?: ProgressCallback,
 ): Promise<OfficeJobResponse> {
   if (req.op === 'discover') {
-    const probed = await probeWasmManifest(req.wasmBaseUrl)
+    const probed = await probeWasmManifest(req.manifestUrl)
     if (probed !== null) {
       return {
         op: 'discover',
@@ -1256,7 +1233,7 @@ export async function runOfficeJob(
 
   const maxOutputBytes = req.maxOutputBytes ?? 128 * 1024 * 1024
   const timeoutMs = req.timeoutMs ?? 120_000
-  const assets = await loadWasmAssets(req.wasmBaseUrl, onProgress)
+  const assets = await loadWasmAssets(req.manifestUrl, onProgress)
 
   if (req.op === 'renderImages') {
     if (assets === null) {

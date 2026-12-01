@@ -70,13 +70,13 @@ export interface DistroManifest {
   readonly kernelBytes: number
   readonly coreBytes: number
   readonly core: string
-  readonly packages: ToolPackages
-  readonly ffmpeg?: {
+  readonly index: string
+  readonly ffmpeg: {
     readonly coreJs: string
     readonly wasm: string
   }
   readonly libreoffice: {
-    readonly base: string
+    readonly manifest: string
   }
 }
 
@@ -91,9 +91,9 @@ export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ :
 
 /**
  * Base URL for large on-demand R2 artifacts (Python packages and WASM bundles).
- * Set `DSH_DISTROS_BASE=https://cdn.dsh.1919114.xyz/distros` when an R2 Custom Domain is
+ * Set `DSH_DISTROS_BASE=https://cdn.dsh.1919114.xyz` when an R2 Custom Domain is
  * configured (0 Worker invocations + native Cloudflare Edge Range Slicing); empty defaults to
- * same-origin `../distros/` relative to `dsh-host`.
+ * same-origin `../` relative to `dsh-host`.
  */
 export function resolveDistrosUrl(relPath: string, workerLocationHref: string, distrosBase = ''): string {
   const cleanRel = relPath.replace(/^\/+/, '')
@@ -104,7 +104,7 @@ export function resolveDistrosUrl(relPath: string, workerLocationHref: string, d
       : `${trimmedBase}/`
     return new URL(cleanRel, absBase).href
   }
-  return new URL(`../distros/${cleanRel}`, workerLocationHref).href
+  return new URL(`../${cleanRel}`, workerLocationHref).href
 }
 
 /** Resolve `RELAY` against the current origin (supports same-origin `/_relay` or absolute URLs). */

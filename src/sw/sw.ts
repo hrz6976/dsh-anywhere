@@ -32,7 +32,9 @@ sw.addEventListener('install', (event) => {
       try {
         const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })
         if (!res.ok) throw new Error(`Precache failed for ${url.pathname}: HTTP ${res.status}`)
-        await cache.put(url, res)
+        // Workers Static Assets redirects index.html to the scope root. A navigation
+        // with manual redirect mode cannot use a response carrying that redirect.
+        await cache.put(url, res.redirected ? new Response(res.body, res) : res)
       } catch (error) {
         // Only activate a version with a complete boot path; optional artwork can fill on use.
         if (/\.(?:html|js|css|json|tar\.gz)$/.test(url.pathname)) throw error
@@ -80,13 +82,13 @@ sw.addEventListener('fetch', (event) => {
   if (url.origin !== sw.location.origin) return
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
-  // Never intercept large R2 distro layers under `/distros/`.
-  if (url.pathname.startsWith('/distros/')) return
+  // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
+  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice(?:-data)?|ffmpeg-core)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
-  // Serve byte-range probes on cached `/vm/*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
+  // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')
   if (rangeHeader !== null) {
-    if (url.pathname.startsWith('/vm/') && url.pathname.endsWith('.erofs')) {
+    if (url.pathname.endsWith('.erofs')) {
       event.respondWith((async () => {
         const cache = await caches.open(VM_ASSET_CACHE)
         const cached = await cache.match(url.href)
@@ -97,7 +99,7 @@ sw.addEventListener('fetch', (event) => {
     return
   }
 
-  if (/\/vm\/(unkernel\.[a-f0-9]+\.wasm|alpine-core\.[a-f0-9]+\.erofs)$/.test(url.pathname)) return
+  if (/\/(unkernel\.[a-f0-9]+\.wasm|alpine-core\.[a-f0-9]+\.erofs)$/.test(url.pathname)) return
 
   // Serve this controller's installed shell. Registration checks independently for a new build.
   if (req.mode === 'navigate') {
@@ -109,7 +111,7 @@ sw.addEventListener('fetch', (event) => {
       const installed = await cache.match(indexUrl)
       if (installed) return installed
       try {
-        const res = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
+        const res = await fetch(scope.href, { cache: 'no-cache', credentials: 'same-origin', redirect: 'error' })
         if (res.ok) event.waitUntil(cache.put(indexUrl, res.clone()).catch(() => {}))
         return res
       } catch {

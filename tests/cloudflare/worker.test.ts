@@ -2,7 +2,7 @@
  * Cloudflare Workers runtime (`workerd` via `@cloudflare/vitest-plugin`) integration tests for
  * `src/edge/worker.js`:
  *
- * - R2 `/distros/*` HTTP Range streaming (`206 Partial Content`, `Content-Range`, `HEAD`, `ETag`,
+ * - R2 HTTP Range streaming (`206 Partial Content`, `Content-Range`, `HEAD`, `ETag`,
  *   `immutable`, suffix ranges, `404`, `405`, path traversal `400`).
  * - `/_relay/` Wisp-only gateway: `GET /_relay/` health usage text, and `404` on removed legacy
  *   HTTP proxy endpoints (`/_relay/fetch`, `/_relay/platform/*`, `/_relay/harness/*`, `/_relay/pkg/*`, `/_relay/git/*`).
@@ -52,13 +52,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Cloudflare R2 /distros/* Range streaming', () => {
+describe('Cloudflare R2 root object Range streaming', () => {
   it('serves full 200, HEAD, byte ranges (206), suffix ranges, and rejects invalid requests', async () => {
     const fixture = makeErofsFixture()
-    await testEnv.DISTROS.put('distros/fixture.erofs', fixture)
+    await testEnv.DISTROS.put('alpine-core.1111111111111111.erofs', fixture)
 
     // 1. Full GET
-    const fullRes = await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs')
+    const fullRes = await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs')
     expect(fullRes.status).toBe(200)
     expect(fullRes.headers.get('accept-ranges')).toBe('bytes')
     expect(fullRes.headers.get('content-type')).toBe('application/octet-stream')
@@ -69,13 +69,13 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
     expect(fullBytes).toEqual(fixture)
 
     // 2. HEAD
-    const headRes = await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', { method: 'HEAD' })
+    const headRes = await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs', { method: 'HEAD' })
     expect(headRes.status).toBe(200)
     expect(headRes.headers.get('content-length')).toBe(String(fixture.byteLength))
     expect((await headRes.arrayBuffer()).byteLength).toBe(0)
 
     // 3. Range 0-127 (KWDISTRO header)
-    const hdrRes = await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', {
+    const hdrRes = await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs', {
       headers: { range: 'bytes=0-127' },
     })
     expect(hdrRes.status).toBe(206)
@@ -85,7 +85,7 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
     expect(new TextDecoder().decode(hdrBytes.subarray(0, 8))).toBe('KWDISTRO')
 
     // 4. Range 1024-1027 (EROFS superblock magic)
-    const sbRes = await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', {
+    const sbRes = await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs', {
       headers: { range: 'bytes=1024-1027' },
     })
     expect(sbRes.status).toBe(206)
@@ -94,7 +94,7 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
     expect(new DataView(sbBytes.buffer).getUint32(0, true)).toBe(0xe0f5e1e2)
 
     // 5. Suffix range (last 64 bytes)
-    const suffixRes = await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', {
+    const suffixRes = await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs', {
       headers: { range: 'bytes=-64' },
     })
     expect(suffixRes.status).toBe(206)
@@ -102,17 +102,17 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
     expect(suffixBytes).toEqual(fixture.subarray(fixture.byteLength - 64))
 
     // 6. Missing object -> 404, POST -> 405, traversal -> 400
-    expect((await SELF.fetch('https://dsh.1919114.xyz/distros/missing.erofs')).status).toBe(404)
-    expect((await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', { method: 'POST' })).status).toBe(405)
-    expect((await SELF.fetch('https://dsh.1919114.xyz/distros/a/..b/x')).status).toBe(400)
+    expect((await SELF.fetch('https://dsh.1919114.xyz/alpine-core.0000000000000000.erofs')).status).toBe(404)
+    expect((await SELF.fetch('https://dsh.1919114.xyz/alpine-core.1111111111111111.erofs', { method: 'POST' })).status).toBe(405)
+    expect((await SELF.fetch('https://dsh.1919114.xyz/lazy/..b/x')).status).toBe(400)
 
-    // 7. WASM & JS assets under /distros/wasm/* receive accurate Content-Type headers for streaming compilation & ESM import()
-    await testEnv.DISTROS.put('distros/wasm/ffmpeg/ffmpeg-core.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
-    await testEnv.DISTROS.put('distros/wasm/ffmpeg/ffmpeg-core.js', 'export default () => {}\n')
-    const wasmRes = await SELF.fetch('https://dsh.1919114.xyz/distros/wasm/ffmpeg/ffmpeg-core.wasm')
+    // 7. WASM & JS assets at the bucket root receive accurate Content-Type headers for streaming compilation & ESM import()
+    await testEnv.DISTROS.put('ffmpeg-core.1111111111111111.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
+    await testEnv.DISTROS.put('ffmpeg-core.1111111111111111.js', 'export default () => {}\n')
+    const wasmRes = await SELF.fetch('https://dsh.1919114.xyz/ffmpeg-core.1111111111111111.wasm')
     expect(wasmRes.status).toBe(200)
     expect(wasmRes.headers.get('content-type')).toBe('application/wasm')
-    const jsRes = await SELF.fetch('https://dsh.1919114.xyz/distros/wasm/ffmpeg/ffmpeg-core.js')
+    const jsRes = await SELF.fetch('https://dsh.1919114.xyz/ffmpeg-core.1111111111111111.js')
     expect(jsRes.status).toBe(200)
     expect(jsRes.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
   })
@@ -213,17 +213,8 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     expect(prodAssets.status).toBe(200)
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
 
-    // Verify /vm/distro-manifest.json and 206 Range slicing on Static Assets `/vm/alpine-core.<hash>.erofs`
-    const manifestRes = await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')
-    expect(manifestRes.status).toBe(200)
-    const manifest = await manifestRes.json() as { core: string }
-    const coreUrl = new URL(manifest.core, 'https://dsh.1919114.xyz/dsh-browser/').href
-    const coreProbe = await SELF.fetch(coreUrl, { headers: { range: 'bytes=0-127' } })
-    expect(coreProbe.status).toBe(206)
-    expect(coreProbe.headers.get('accept-ranges')).toBe('bytes')
-    expect(coreProbe.headers.get('cache-control')).toContain('immutable')
-    expect(coreProbe.headers.get('content-range')).toMatch(/^bytes 0-127\/\d+$/)
-    const probeBytes = new Uint8Array(await coreProbe.arrayBuffer())
-    expect(new TextDecoder().decode(probeBytes.subarray(0, 8))).toBe('KWDISTRO')
+    const manifest = await (await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')).json() as { core: string; index: string }
+    expect(manifest.core).toMatch(/^\.\.\/alpine-core\.[a-f0-9]{16}\.erofs$/)
+    expect(manifest.index).toMatch(/^\.\.\/index\.[a-f0-9]{16}\.json$/)
   })
 })

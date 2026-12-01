@@ -1,19 +1,18 @@
 /**
  * Post-bundle assembly for dsh-browser (`dist/`):
  * 1. Copies upstream `apps/web/dist` shell assets (minus preview pages and source maps).
- * 2. Packs `dist/vfs/vfs-image.<hash>.tar.gz` + `dist/vfs/lazy/*.tar.gz` via upstream `webworker-packer`,
+ * 2. Packs `dist/vfs-image.<hash>.tar.gz` + `dist/lazy/*.tar.gz` via upstream `webworker-packer`,
  *    including `@dsh-browser/browser-workspace` and optional/connector bundles.
  * 3. Splices the versioned bootstrap script into `dist/index.html`, updates `manifest.webmanifest`,
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { linkSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stageGuestPrebuilds } from './guest-prebuilds.ts'
+import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -139,26 +138,25 @@ if (packResult.missing.length > 0) {
   throw new Error(`VFS pack left ${String(packResult.missing.length)} unresolved dependencies:\n${packResult.missing.join('\n')}`)
 }
 
-const vfsDir = join(DIST_DIR, 'vfs')
-mkdirSync(vfsDir, { recursive: true })
+const r2Keys: string[] = []
 const imageName = `vfs-image.${createHash('sha256').update(packResult.image).digest('hex').slice(0, 16)}.tar.gz`
-const imageOut = join(vfsDir, imageName)
+const imageOut = join(DIST_DIR, imageName)
 writeFileSync(imageOut, packResult.image)
+r2Keys.push(imageName)
 for (const archive of packResult.lazyArchives) {
-  const archivePath = join(vfsDir, archive.name)
+  const archivePath = join(DIST_DIR, archive.name)
   mkdirSync(dirname(archivePath), { recursive: true })
   writeFileSync(archivePath, archive.image)
+  r2Keys.push(archive.name)
 }
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
-// 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and on-demand Python packages
-async function packLinuxVmAssets(): Promise<number> {
+// 3. Emit stripped UP unkernel.wasm, R2 objects, and the VM manifest
+async function packLinuxVmAssets() {
   const { buildUpKernelWasm } = await import('./build-alpine-erofs.ts')
 
   const vmDir = join(DIST_DIR, 'vm')
-  const distrosDir = join(DIST_DIR, 'distros')
   mkdirSync(vmDir, { recursive: true })
-  mkdirSync(distrosDir, { recursive: true })
 
   const { upKernel, rawByteLength } = await buildUpKernelWasm(PROJECT_ROOT)
   const kernelName = `unkernel.${createHash('sha256').update(upKernel).digest('hex').slice(0, 12)}.wasm`
@@ -169,31 +167,27 @@ async function packLinuxVmAssets(): Promise<number> {
   const epoxyWasmSrc = join(dirname(epoxyJsSrc), 'epoxy.wasm')
   copyFileSync(epoxyWasmSrc, join(vmDir, 'epoxy.wasm'))
 
-  const { coreFileName, packages } = await stageGuestPrebuilds(upKernel, vmDir, distrosDir)
-  const coreBytes = statSync(join(vmDir, coreFileName)).size
-
-  const ffmpegCoreJsSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core'))
-  const ffmpegWasmSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))
-  const ffmpegJsHash = createHash('sha256').update(readFileSync(ffmpegCoreJsSrc)).digest('hex').slice(0, 12)
-  const ffmpegWasmHash = createHash('sha256').update(readFileSync(ffmpegWasmSrc)).digest('hex').slice(0, 12)
-  const ffmpegRelJs = `wasm/ffmpeg/ffmpeg-core.${ffmpegJsHash}.js`
-  const ffmpegRelWasm = `wasm/ffmpeg/ffmpeg-core.${ffmpegWasmHash}.wasm`
-  mkdirSync(join(distrosDir, 'wasm/ffmpeg'), { recursive: true })
-  copyFileSync(ffmpegCoreJsSrc, join(distrosDir, ffmpegRelJs))
-  copyFileSync(ffmpegWasmSrc, join(distrosDir, ffmpegRelWasm))
-
-  const engineArchive = join(PROJECT_ROOT, 'prebuilds/libreoffice-wasm.tar.gz')
-  const { ensureOfficeFonts } = await import('./stage-office-fonts.ts')
-  const fontFaces = await ensureOfficeFonts()
-  const fontRoot = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
-  const loHash = createHash('sha256').update(readFileSync(engineArchive))
-  for (const { file } of fontFaces) loHash.update(file).update(readFileSync(join(fontRoot, file)))
-  const loRelDir = `wasm/libreoffice.${loHash.digest('hex').slice(0, 12)}`
-  const loDest = join(distrosDir, loRelDir)
-  mkdirSync(join(loDest, 'fonts'), { recursive: true })
-  execFileSync('tar', ['-xzf', engineArchive, '-C', loDest])
-  for (const { file } of fontFaces) copyFileSync(join(fontRoot, file), join(loDest, file))
-  const libreofficeEntry = { base: `${loRelDir}/` }
+  // Hard links give the local preview and CI artifact the same URLs as R2 without
+  // unpacking or copying the payloads. Wrangler excludes exactly these keys.
+  function publish(file: string, name: string, digest: string) {
+    const key = objectKey(name, digest)
+    linkSync(file, join(DIST_DIR, key))
+    r2Keys.push(key)
+    return key
+  }
+  const { digests } = await guestPrebuilds(upKernel, false)
+  const keys = Object.fromEntries(Object.entries(digests).map(([name, digest]) =>
+    [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
+  const coreFileName = keys['alpine-core.erofs']
+  const coreBytes = statSync(join(DIST_DIR, coreFileName)).size
+  function ffmpegAsset(specifier: string, name: string) {
+    const file = fileURLToPath(import.meta.resolve(specifier))
+    return publish(file, name, createHash('sha256').update(readFileSync(file)).digest('hex'))
+  }
+  const ffmpeg = {
+    coreJs: ffmpegAsset('@ffmpeg/core', 'ffmpeg-core.js'),
+    wasm: ffmpegAsset('@ffmpeg/core/wasm', 'ffmpeg-core.wasm'),
+  }
 
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
@@ -201,25 +195,22 @@ async function packLinuxVmAssets(): Promise<number> {
       kernel: `../vm/${kernelName}`,
       kernelBytes: upKernel.byteLength,
       coreBytes,
-      core: `../vm/${coreFileName}`,
-      packages,
-      ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
-      libreoffice: libreofficeEntry,
+      core: `../${coreFileName}`,
+      index: `../${keys['index.json']}`,
+      ffmpeg,
+      libreoffice: { manifest: keys['libreoffice.json'] },
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
 
   console.log(
     `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
-    + `      core layer:   ${coreFileName} (${(coreBytes / 1048576).toFixed(2)} MB) → dist/vm/ (Static Assets + SW Cache)\n`
-    + `      on-demand guest packages: ${Object.entries(packages).map(([name, pack]) => name + " " + (pack.bytes / 1e6).toFixed(1) + " MB").join(", ")} → dist/distros/packages/ (R2)\n`
-    + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
-    + `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)`,
+    + `      R2: ${r2Keys.length} immutable objects including ${coreFileName}`,
   )
-  return upKernel.byteLength + coreBytes
+  return { linuxBytes: upKernel.byteLength + coreBytes, indexKey: keys['index.json'] }
 }
 
-const linuxBytes = await packLinuxVmAssets()
+const { linuxBytes, indexKey } = await packLinuxVmAssets()
 
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
@@ -256,7 +247,7 @@ Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the c
 const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
 html = html.replace('<body>', '<body>' + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
-  .replace('IMAGE_URL', `./vfs/${imageName}`)
+  .replace('IMAGE_URL', `./${imageName}`)
   .replace('STARTUP_BYTES', String(packResult.image.byteLength + linuxBytes))
   .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
@@ -285,29 +276,15 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-/vfs/*.tar.gz
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/gzip
-
 /vm/unkernel.*.wasm
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/wasm
-
-/vm/*.erofs
-  Accept-Ranges: bytes
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/octet-stream
-
-/distros/*
-  Accept-Ranges: bytes
-  Cache-Control: public, max-age=31536000, immutable
 
 /open-in-app/apps
   Content-Type: application/json; charset=utf-8
 `)
 
-// Exclude large `.erofs` images (> 25 MiB Workers Assets limit) from `[assets]`; R2 serves `/distros/*` in prod.
-writeFileSync(join(DIST_DIR, '.assetsignore'), 'distros/\n')
+writeFileSync(join(DIST_DIR, '.assetsignore'), r2Keys.sort().join('\n') + '\n')
 
 const swPath = join(DIST_DIR, 'sw.js')
 const { count, size, warnings } = await injectManifest({
@@ -326,7 +303,8 @@ const { count, size, warnings } = await injectManifest({
     ...pageAssets,
     { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
     { url: versioned('./dsh-browser/worker.js'), revision: null },
-    { url: `./vfs/${imageName}`, revision: null },
+    { url: `./${imageName}`, revision: null },
+    { url: `./${indexKey}`, revision: null },
     { url: './vm/distro-manifest.json', revision: buildDigest },
   ],
   maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,

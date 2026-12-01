@@ -20,12 +20,13 @@
     "build:bundles": "tsdown",
     "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",
     "serve": "node scripts/serve.mjs",
-    "dev:edge": "wrangler dev",
+    "dev:edge": "node scripts/upload-r2.mjs --local && wrangler dev",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:unit": "vitest run --config vitest.config.ts",
     "test:cloudflare": "vitest run --config vitest.cloudflare.config.ts",
     "test": "playwright test",
-    "deploy": "wrangler deploy"
+    "upload:r2": "node scripts/upload-r2.mjs",
+    "deploy": "npm run upload:r2 && wrangler deploy"
   },
   "dependencies": {
     "@mercuryworkshop/wisp-js": "^0.5.4",

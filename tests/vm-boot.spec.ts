@@ -1,6 +1,6 @@
 /**
  * Layer 0.1 E2E verification for the `unkernel` Linux VM inside `dsh-host`:
- * - HTTP Range (206) serving of `/distros/alpine.erofs` with the PWA Service Worker active
+ * - HTTP Range (206) serving of `/alpine-core.<hash>.erofs` with the PWA Service Worker active
  * - Single-core UP `unkernel` boot in a nested Worker (`Linux aarch64`)
  * - Canonical bind mounts (`/workspaces`, `/dsh/home/attachments`, `/tmp/dsh-guest`)
  * - OPFS ext4 `/data` persistence across a full page reload and clean wipe on `resetStorage()`
@@ -156,6 +156,10 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     const url = new URL(req.url!, baseURL)
     const path = url.pathname
     counts.set(path, (counts.get(path) ?? 0) + 1)
+    if (path === '/index.html') {
+      res.writeHead(307, { location: '/' }).end()
+      return
+    }
     const upstream = get(url, { headers: req.headers }, async response => {
       res.writeHead(response.statusCode!, response.headers)
       const large = /\/(vfs-image\..+\.tar\.gz|unkernel\..+\.wasm|alpine-core\..+\.erofs)$/.test(path)
@@ -195,14 +199,18 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     expect((await exec()).stdout.trim()).toBe('Linux')
     for (const [path, count] of counts) {
       if (/\/(unkernel\.|alpine-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
-      expect(path).not.toContain('/distros/packages/')
+      expect(path).not.toMatch(/\/(?:fonts|python(?:-packages)?|poppler-utils)\.[a-f0-9]{16}\./)
     }
     await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
+    expect(counts.get('/index.html')).toBe(1)
+    const rootRequests = counts.get('/')
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor()
     await context.setOffline(true)
     await page.reload()
     await page.locator('[data-composer-input]').waitFor()
     expect((await exec()).stdout.trim()).toBe('Linux')
-    expect(counts.get('/')).toBe(1)
+    expect(counts.get('/')).toBe(rootRequests)
   } finally {
     resume()
     await context.setOffline(false)

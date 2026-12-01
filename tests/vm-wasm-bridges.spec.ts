@@ -3,7 +3,7 @@
  * 1. Single-core, zero-`SharedArrayBuffer` (`window.crossOriginIsolated === false`) execution.
  * 2. On-demand native Python packages: cold boot + core coding-agent tools (`git`, `rg`, `jq`, `bwrap`)
  *    make zero requests to Python packages and zero requests
- *    to `/distros/wasm/*` or ephemeral sub-Worker bundles.
+ *    to R2 assets or ephemeral sub-Worker bundles.
  * 3. Incremental on-demand Host WASM sub-Workers bridged into the Linux VM via `kwcmd`:
  *    - `ffmpeg` & `ffprobe` (`@ffmpeg/core` ST in `ffmpeg-worker.js`)
  *    - `dsoffice` & `soffice` (`office-worker.js`, including single-threaded LOK WASM `recalculate` when staged)
@@ -68,13 +68,13 @@ test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-dema
 
   page.context().on('response', (res) => {
     const pathname = new URL(res.url()).pathname
-    if (pathname.includes('/distros/packages/')) {
+    if (/\/(?:python(?:-packages)?|poppler-utils)\.[a-f0-9]{16}\.tar\.gz$/.test(pathname)) {
       pythonRequests += 1
       const len = Number(res.headers()['content-length'] ?? 0)
       if (Number.isFinite(len)) pythonBytes += len
-    } else if (pathname.includes('/distros/wasm/ffmpeg/') || pathname.endsWith('/ffmpeg-worker.js')) {
+    } else if (pathname.includes('/ffmpeg-core.') || pathname.endsWith('/ffmpeg-worker.js')) {
       ffmpegWasmRequests += 1
-    } else if (pathname.includes('/distros/wasm/libreoffice') || pathname.endsWith('/office-worker.js')) {
+    } else if (pathname.includes('/libreoffice.') || pathname.endsWith('/office-worker.js')) {
       officeWorkerRequests += 1
     }
   })
