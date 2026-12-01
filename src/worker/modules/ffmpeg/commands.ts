@@ -6,6 +6,7 @@ import type { EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import type { GuestFsClient } from '../../vm/fs-client.ts'
 import {
   assertWritableGuestPath,
+  createStderrProgressWriter,
   parentGuestDir,
   readStdinBytes,
   resolveGuestPath,
@@ -113,23 +114,30 @@ async function handleFfmpeg(
     ? ['-nostdin', ...ctx.args]
     : [...ctx.args]
 
-  const res = await opts.runWorker(
-    {
-      tool,
-      args: effectiveArgs,
-      cwd,
-      stdin,
-      dirs: staged.dirs,
-      files: staged.files,
-      coreJsUrl: urls.coreJsUrl,
-      wasmUrl: urls.wasmUrl,
-    },
-    {
-      transferInput: true,
-      signal: ctx.signal,
-      ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
-    },
-  )
+  const progress = createStderrProgressWriter(ctx.stderr)
+  let res: FfmpegRunResponse
+  try {
+    res = await opts.runWorker(
+      {
+        tool,
+        args: effectiveArgs,
+        cwd,
+        stdin,
+        dirs: staged.dirs,
+        files: staged.files,
+        coreJsUrl: urls.coreJsUrl,
+        wasmUrl: urls.wasmUrl,
+      },
+      {
+        transferInput: true,
+        signal: ctx.signal,
+        onProgress: progress.write,
+        ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
+      },
+    )
+  } finally {
+    await progress.flush()
+  }
 
   for (const out of res.outputs) {
     assertWritableGuestPath(out.path, ctx.env)

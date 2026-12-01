@@ -74,6 +74,28 @@ export async function writeStreamBytes(stream: WritableStream<Uint8Array | strin
   }
 }
 
+/**
+ * Serialized line writer for streaming progress messages to a guest command's `stderr` without
+ * colliding on `WritableStream.getWriter()` locks. Always `await flush()` before writing final
+ * `stderr` output or returning from the command handler.
+ */
+export function createStderrProgressWriter(stream: WritableStream<Uint8Array | string>): {
+  readonly write: (line: string) => void
+  readonly flush: () => Promise<void>
+} {
+  const encoder = new TextEncoder()
+  let chain: Promise<void> = Promise.resolve()
+  return {
+    write(line: string) {
+      const bytes = encoder.encode(line.endsWith('\n') ? line : `${line}\n`)
+      chain = chain.then(() => writeStreamBytes(stream, bytes)).catch(() => {})
+    },
+    flush() {
+      return chain
+    },
+  }
+}
+
 export async function readStdinBytes(ctx: HostCommandContext): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let total = 0

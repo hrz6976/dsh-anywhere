@@ -6,6 +6,7 @@ import type { EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import type { GuestFsClient } from '../../vm/fs-client.ts'
 import {
   assertWritableGuestPath,
+  createStderrProgressWriter,
   extOfPath,
   resolveGuestPath,
   stemOfPath,
@@ -55,9 +56,11 @@ function parseDsOfficeFlags(args: readonly string[]): { positionals: string[]; f
 
 async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
   const wasmBaseUrl = await opts.getWasmBaseUrl()
+  const progress = createStderrProgressWriter(ctx.stderr)
   const workerOpts: EphemeralRunOptions = {
     transferInput: true,
     signal: ctx.signal,
+    onProgress: progress.write,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   }
 
@@ -200,6 +203,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     )
     return 0
   } catch (err) {
+    await progress.flush()
     const code: OfficeErrorCode | 'invalid-arguments' = err instanceof OfficeWorkerError
       ? err.code
       : err instanceof TypeError
@@ -208,14 +212,18 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     const message = err instanceof Error ? err.message : String(err)
     await writeStreamBytes(ctx.stderr, encoder.encode(`${JSON.stringify({ code, error: message })}\n`))
     return 1
+  } finally {
+    await progress.flush()
   }
 }
 
 async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
   const wasmBaseUrl = await opts.getWasmBaseUrl()
+  const progress = createStderrProgressWriter(ctx.stderr)
   const workerOpts: EphemeralRunOptions = {
     transferInput: true,
     signal: ctx.signal,
+    onProgress: progress.write,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   }
 
@@ -301,8 +309,11 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
     }
     return 0
   } catch (err) {
+    await progress.flush()
     await writeStreamBytes(ctx.stderr, encoder.encode(`Error: ${err instanceof Error ? err.message : String(err)}\n`))
     return 1
+  } finally {
+    await progress.flush()
   }
 }
 
