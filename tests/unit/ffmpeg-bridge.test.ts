@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { WorkerKernel } from 'unkernel/web'
 import type { DistroManifest } from '../../src/shared/protocol.ts'
 import {
@@ -120,6 +120,24 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
     )
     expect(piped.exitCode, piped.stderr).toBe(0)
     expect(piped.stdout.trim()).toBe('pcm_s16le')
+  })
+
+  it('honors -n and -y without reading the existing output', async () => {
+    const opts = { user: 'root', cwd: '/tmp' }
+    await vm.exec('sh', ['-ec', 'echo original > /tmp/overwrite.wav'], opts)
+    const read = vi.spyOn(GuestFsClient.prototype, 'read')
+    const args = ['-f', 'lavfi', '-i', 'sine=duration=0.1', 'overwrite.wav']
+    try {
+      const refused = await vm.exec('/usr/bin/ffmpeg', ['-n', ...args], opts)
+      expect(refused.exitCode).not.toBe(0)
+      expect((await vm.exec('cat', ['overwrite.wav'], opts)).stdout.trim()).toBe('original')
+      const overwrite = await vm.exec('/bin/ffmpeg', ['-y', ...args], opts)
+      expect(overwrite.exitCode, overwrite.stderr).toBe(0)
+      expect(read.mock.calls.map(([path]) => path)).not.toContain('/tmp/overwrite.wav')
+      expect((await vm.exec('/usr/local/bin/ffprobe', ['-v', 'error', 'overwrite.wav'], opts)).exitCode).toBe(0)
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('enforces sandbox writable-root rules and rejects read-only / attachment writes', async () => {

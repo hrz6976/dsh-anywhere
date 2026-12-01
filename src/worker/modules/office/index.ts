@@ -5,7 +5,7 @@
 import type { CommandsOption } from 'unkernel/web'
 import { resolveDistrosUrl } from '../../../shared/protocol.ts'
 import { getDistroManifest } from '../../vm/boot.ts'
-import { createEphemeralWorkerPool, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
+import { createEphemeralWorkerPool, transferableBytes, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import type { GuestFsClient } from '../../vm/fs-client.ts'
 import { buildOfficeCommands } from './commands.ts'
 import {
@@ -44,7 +44,7 @@ const pool = createEphemeralWorkerPool<OfficeJobRequest, OfficeJobResponse>({
   defaultIdleMs: 5_000,
   prepareRequest(req) {
     if ('bytes' in req) {
-      const copy = req.bytes.slice()
+      const copy = transferableBytes(req.bytes)
       return { req: { ...req, bytes: copy }, transfer: [copy.buffer] }
     }
     return { req, transfer: [] }

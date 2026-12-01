@@ -41,8 +41,18 @@ export interface EphemeralWorkerPoolOptions<Req> {
 
 export interface EphemeralRunOptions {
   readonly signal?: AbortSignal
+  /** The caller gives up ownership of request byte buffers after submission. */
+  readonly transferInput?: boolean
   readonly idleMs?: number
   readonly workerEntryUrl?: string
+}
+
+/** Transfer a whole owned buffer, copying only shared memory and partial views. */
+export function transferableBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return new Uint8Array(bytes.buffer)
+  }
+  return new Uint8Array(bytes)
 }
 
 export interface EphemeralWorkerPool<Req, Res> {
@@ -205,7 +215,7 @@ export function createEphemeralWorkerPool<Req, Res>(
             finish(() => reject(err))
           }
 
-          const prepared = poolOpts.prepareRequest
+          const prepared = opts.transferInput && poolOpts.prepareRequest
             ? poolOpts.prepareRequest(req)
             : { req, transfer: [] }
           worker.handle.post({ id, req: prepared.req }, prepared.transfer)
