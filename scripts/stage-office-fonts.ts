@@ -162,12 +162,12 @@ function collectFontFiles(dir: string, out: Map<string, string>): void {
   }
 }
 
-async function main(): Promise<void> {
-  const prebuildsPath = join(LO_WASM_DIR, 'prebuilds.json')
-  if (!existsSync(prebuildsPath)) {
-    throw new Error(`Missing ${prebuildsPath}; stage single-threaded LibreOffice WASM engine first.`)
-  }
-
+export async function ensureOfficeFonts() {
+  const fontFaces = [
+    ...Object.entries(WANTED_ARCHIVE_FONTS).map(([name, family]) => ({ file: `fonts/${name}`, family })),
+    ...DIRECT_FILES.map(item => ({ file: `fonts/${item.outName}`, family: DIRECT_FAMILIES[item.outName]! })),
+  ]
+  if (fontFaces.every(f => existsSync(join(LO_WASM_DIR, f.file)))) return fontFaces
   mkdirSync(FONTS_OUT_DIR, { recursive: true })
   const unpackDir = join(CACHE_DL_DIR, '_unpacked')
   rmSync(unpackDir, { recursive: true, force: true })
@@ -187,23 +187,25 @@ async function main(): Promise<void> {
   const found = new Map<string, string>()
   collectFontFiles(unpackDir, found)
 
-  const stagedOrdered: Array<{ readonly file: string; readonly family: string }> = []
-
-  for (const [fontFile, family] of Object.entries(WANTED_ARCHIVE_FONTS)) {
+  for (const fontFile of Object.keys(WANTED_ARCHIVE_FONTS)) {
     const src = found.get(fontFile)
     if (!src) throw new Error(`Expected font ${fontFile} not found in unpacked archives`)
     copyFileSync(src, join(FONTS_OUT_DIR, fontFile))
-    stagedOrdered.push({ file: `fonts/${fontFile}`, family })
   }
 
   for (const item of DIRECT_FILES) {
     const cached = await fetchToCache(item.outName, item.url, item.sha256)
     copyFileSync(cached, join(FONTS_OUT_DIR, item.outName))
-    stagedOrdered.push({ file: `fonts/${item.outName}`, family: DIRECT_FAMILIES[item.outName]! })
   }
 
   rmSync(unpackDir, { recursive: true, force: true })
 
+  return fontFaces
+}
+
+async function main() {
+  const prebuildsPath = join(LO_WASM_DIR, 'prebuilds.json')
+  const stagedOrdered = await ensureOfficeFonts()
   const manifest = JSON.parse(readFileSync(prebuildsPath, 'utf8')) as {
     engine: Record<string, unknown>
     [k: string]: unknown
@@ -224,4 +226,4 @@ async function main(): Promise<void> {
   )
 }
 
-await main()
+if (fileURLToPath(import.meta.url) === process.argv[1]) await main()

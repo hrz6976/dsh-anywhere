@@ -74,6 +74,13 @@ const INIT_SCRIPT = [
   `mountpoint -q ${GUEST_ROOTS.attachments} || mount --bind /data/attachments ${GUEST_ROOTS.attachments}`,
   `mountpoint -q ${GUEST_ROOTS.tmp} || mount --bind /data/tmp ${GUEST_ROOTS.tmp}`,
   MOUNT_PYTHON_LAYER_SNIPPET,
+  'for cmd in /run/kw/bin/*; do',
+  '  [ -L "$cmd" ] || continue',
+  '  for dir in /usr/bin /usr/local/bin /bin; do',
+  '    dest="$dir/${cmd##*/}"',
+  '    [ -e "$dest" ] || [ -L "$dest" ] || ln -s /usr/bin/kwbox "$dest"',
+  '  done',
+  'done',
 ].join('\n')
 
 interface RunningVm {

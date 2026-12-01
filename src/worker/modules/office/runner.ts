@@ -454,7 +454,7 @@ function profileXml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Calc/Input"><prop oor:name="WarnActiveSheet" oor:op="fuse"><value>false</value></prop></item><item oor:path="/org.openoffice.VCL/FontSubstitutions/en">${nodes.join('')}</item></oor:items>\n`
 }
 
-function fontsConfXml(): string {
+export function fontsConfXml(fontDir = '/dsh-fonts', cacheDir = '/dsh/font-cache'): string {
   const rules: string[] = []
   for (const [aliases, target] of FONT_SUBSTITUTION_PAIRS) {
     for (const alias of aliases) {
@@ -467,7 +467,7 @@ function fontsConfXml(): string {
     '<alias><family>serif</family><accept><family>Liberation Serif</family><family>Caladea</family><family>DejaVu Serif</family><family>Noto Serif SC</family><family>OpenSymbol</family></accept></alias>',
     '<alias><family>monospace</family><accept><family>Liberation Mono</family><family>DejaVu Sans Mono</family><family>Noto Sans SC</family><family>OpenSymbol</family></accept></alias>',
   )
-  return `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>/dsh-fonts</dir><cachedir>/dsh/font-cache</cachedir>${rules.join('')}</fontconfig>`
+  return `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${fontDir}</dir><cachedir>${cacheDir}</cachedir>${rules.join('')}</fontconfig>`
 }
 
 function isCjkCodePoint(cp: number): boolean {
