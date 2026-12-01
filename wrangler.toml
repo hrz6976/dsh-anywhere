@@ -21,6 +21,7 @@ bucket_name = "dsh-browser-distros"
 [[containers]]
 class_name = "WispContainer"
 image = "./container/wisp/Dockerfile"
+image_build_context = "."
 max_instances = 1
 instance_type = "lite"
 

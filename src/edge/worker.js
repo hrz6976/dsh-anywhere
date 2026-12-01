@@ -335,14 +335,17 @@ export class WispContainer {
       container.start({ enableInternet: true })
     }
     const port = container.getTcpPort(8080)
+    const containerUrl = new URL(request.url)
+    containerUrl.protocol = 'http:'
+    containerUrl.hostname = 'container'
     // Wait briefly for the Node Wisp server to accept TCP on port 8080 on cold start.
     let lastError
-    for (let attempt = 0; attempt < 25; attempt += 1) {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
       try {
-        return await port.fetch(request)
+        return await port.fetch(new Request(containerUrl.href, request))
       } catch (err) {
         lastError = err
-        await new Promise(resolve => setTimeout(resolve, 200))
+        await new Promise(resolve => setTimeout(resolve, 250))
       }
     }
     return text(`Wisp container start failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`, 503)
