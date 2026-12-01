@@ -5,7 +5,7 @@
  * while supporting full `render`, `convert`, `recalculate`, and `renderImages` when single-threaded
  * `soffice` WASM is deployed (falling back automatically to `reamkit` inside the sub-Worker otherwise).
  */
-import { readRoutedFileBytes, writeRoutedFileBytes } from '../../vm/node-fs-router.ts'
+import { isGuestPath, readRoutedFileBytes, writeRoutedFileBytes } from '../../vm/node-fs-router.ts'
 import { resolveOfficeWasmBaseUrl, runOfficeWorker } from './index.ts'
 import {
   CONVERSION_FORMATS,
@@ -123,7 +123,7 @@ export async function createConverter(options: ConverterOptions = {}) {
         maxOutputBytes,
         timeoutMs,
       },
-      { signal },
+      { signal, transferInput: isGuestPath(req.inputPath) },
     )
     signal?.throwIfAborted()
     await writeRoutedFileBytes(req.outputPath, res.output)
@@ -174,7 +174,7 @@ export async function createConverter(options: ConverterOptions = {}) {
           maxOutputBytes,
           timeoutMs,
         },
-        { signal },
+        { signal, transferInput: isGuestPath(req.inputPath) },
       )
       signal?.throwIfAborted()
       const outBase = req.outputDir.replace(/\/+$/, '')
