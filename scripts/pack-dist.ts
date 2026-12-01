@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { injectManifest } from 'workbox-build'
@@ -223,8 +223,6 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
     if (!res.ok) throw new Error(`Failed to download ${url}: HTTP ${String(res.status)}`)
     writeFileSync(alpineCache, new Uint8Array(await res.arrayBuffer()))
   }
-  const alpineBytes = readFileSync(alpineCache)
-  writeFileSync(join(distrosDir, 'alpine.erofs'), alpineBytes)
 
   // Cross-compile static aarch64 musl `dsh-fsd` from src/guest/dsh-fsd.c (cached by source SHA-256).
   const fsdSrc = join(PROJECT_ROOT, 'src/guest/dsh-fsd.c')
@@ -240,10 +238,20 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
       { stdio: 'inherit' },
     )
   }
-  const fsdBytes = readFileSync(fsdCached)
-  writeFileSync(join(vmDir, 'dsh-fsd'), fsdBytes)
+
+  // Build or reuse pre-baked Alpine EROFS containing `/usr/local/bin/dsh-fsd`, agent CLI tools,
+  // `bubblewrap`, and Python office/data libraries.
+  const { ensureCustomAlpineErofs } = await import('./build-alpine-erofs.ts')
+  const customImage = await ensureCustomAlpineErofs({
+    projectRoot: PROJECT_ROOT,
+    kernelWasmPath: join(vmDir, 'unkernel.wasm'),
+    stockAlpinePath: alpineCache,
+    fsdBinaryPath: fsdCached,
+  })
+  copyFileSync(customImage.erofsPath, join(distrosDir, 'alpine.erofs'))
+  const fsdSize = readFileSync(fsdCached).byteLength
   console.log(
-    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) + dsh-fsd (${(fsdBytes.byteLength / 1024).toFixed(1)} KiB) → dist/vm/, alpine.erofs (${(alpineBytes.byteLength / 1048576).toFixed(2)} MB) → dist/distros/`,
+    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) → dist/vm/, ${customImage.imageId}.erofs (${(customImage.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB baked in, cached=${String(customImage.cached)}) → dist/distros/alpine.erofs`,
   )
 }
 

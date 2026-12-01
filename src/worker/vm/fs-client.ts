@@ -73,7 +73,7 @@ export class GuestFsClient {
     this.closedPromise = this.readLoop()
   }
 
-  static async spawn(kernel: WorkerKernel, binaryPath = '/data/.dsh-fsd'): Promise<GuestFsClient> {
+  static async spawn(kernel: WorkerKernel, binaryPath = '/usr/local/bin/dsh-fsd'): Promise<GuestFsClient> {
     const proc = await kernel.spawn(binaryPath, [], { pty: false, user: 'root' })
     const client = new GuestFsClient(proc)
     await client.ping()
