@@ -472,14 +472,39 @@ async function runVmRuntimeProbe() {
     const ptyOutcome = await term.done
     await collectPty
 
-    // 4. LinuxSandboxProvider: verify fail-closed SANDBOX_UNAVAILABLE when bwrap absent, or valid bwrap argv if present
-    let sandboxResult: { ok: boolean; code?: string; argv0?: string }
-    try {
-      const confined = await ctx.sandbox.confine(['sh', '-c', 'echo ok'], { mode: 'workspace-write', workspaceRoot: root })
-      sandboxResult = { ok: true, argv0: confined.argv[0] }
-    } catch (e) {
-      sandboxResult = { ok: false, code: (e as { code?: string }).code ?? String(e) }
-    }
+    // 4. LinuxSandboxProvider: verify full bwrap confinement (writable workspace, RO /etc & /dsh/home/attachments)
+    const confined = await ctx.sandbox.confine(
+      ['bash', '-c', `
+        printf "inside-ok" > "${root}/bwrap-ok.txt"
+        cat "${root}/bwrap-ok.txt"
+        printf "\\nETC:"
+        touch /etc/bwrap-nope 2>&1 || true
+        printf "\\nATT:"
+        touch /dsh/home/attachments/bwrap-nope 2>&1 || true
+      `],
+      { mode: 'workspace-write', workspaceRoot: root },
+    )
+    const bwrapProc = ctx.subprocess.spawn({
+      argv: confined.argv,
+      cwd: root,
+      stdio: { stdin: 'ignore', stdout: { maxBytes: 8192 }, stderr: { maxBytes: 8192 } },
+      graceMs: 200,
+    })
+    const bwrapOutcome = await bwrapProc.done
+    const bwrapOut = (bwrapProc.collected.stdout?.readFrom(0).text ?? '') + (bwrapProc.collected.stderr?.readFrom(0).text ?? '')
+
+    // 5. Pre-baked agent CLI & Python office/data tools inside the Alpine EROFS image
+    const toolsCheck = await execInVm('bash', ['-ec', `
+      set -euo pipefail
+      git --version >/dev/null
+      rg --version >/dev/null
+      jq --version >/dev/null
+      curl --version >/dev/null
+      zip -v >/dev/null
+      unzip -v >/dev/null
+      pdftotext -v >/dev/null 2>&1 || true
+      python3 -c "import numpy as np, openpyxl, docx, pptx, pypdf, pandas, matplotlib, seaborn; print('TOOLS_OK', int(np.arange(5).sum()))"
+    `])
 
     await execInVm('sh', ['-ec', `rm -rf ${root}`])
 
@@ -500,7 +525,16 @@ async function runVmRuntimeProbe() {
       sleepKilled: sleepOutcome.exitCode === null && sleepOutcome.signal !== null,
       ptyExitCode: ptyOutcome.exitCode,
       ptyHasMarker: ptyBuf.includes('PTY_OK_30 100') || ptyBuf.includes('PTY_OK_'),
-      sandboxResult,
+      sandboxResult: {
+        ok: true,
+        argv0: confined.argv[0],
+        enforcement: confined.enforcement,
+        exitCode: bwrapOutcome.exitCode,
+        workspaceWriteOk: bwrapOut.includes('inside-ok'),
+        etcReadOnly: /ETC:.*Read-only file system/i.test(bwrapOut),
+        attachmentsReadOnly: /ATT:.*Read-only file system/i.test(bwrapOut),
+      },
+      toolsOk: toolsCheck.exitCode === 0 && toolsCheck.stdout.includes('TOOLS_OK 10'),
     }
   } finally {
     await ctx.fiber.dispose()

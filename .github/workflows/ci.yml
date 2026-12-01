@@ -71,6 +71,14 @@ jobs:
             !vendor/deepseek-harness/.git
 
       - run: npm ci
+
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/dsh-vm
+          key: dsh-vm-${{ runner.os }}-${{ hashFiles('src/guest/dsh-fsd.c', 'scripts/build-alpine-erofs.ts', 'package-lock.json') }}
+          restore-keys: |
+            dsh-vm-${{ runner.os }}-
+
       - run: npm run typecheck
       - run: npm run build
 

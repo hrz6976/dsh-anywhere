@@ -29,7 +29,16 @@ interface RuntimeProbeResult {
   sleepKilled: boolean
   ptyExitCode: number | null
   ptyHasMarker: boolean
-  sandboxResult: { ok: boolean; code?: string; argv0?: string }
+  sandboxResult: {
+    ok: boolean
+    argv0?: string
+    enforcement?: string
+    exitCode?: number | null
+    workspaceWriteOk?: boolean
+    etcReadOnly?: boolean
+    attachmentsReadOnly?: boolean
+  }
+  toolsOk: boolean
 }
 
 interface RuntimeWindow {
@@ -97,8 +106,16 @@ test('Layer 0.3b: packed @dsh-browser/linux-runtime provides ctx.fs, ctx.subproc
 
   expect(res.ptyExitCode).toBe(0)
   expect(res.ptyHasMarker).toBe(true)
-  // On stock Alpine (no bwrap yet), LinuxSandboxProvider fails closed with SANDBOX_UNAVAILABLE.
-  expect(res.sandboxResult.ok ? res.sandboxResult.argv0 : res.sandboxResult.code).toMatch(/bwrap|SANDBOX_UNAVAILABLE/)
+  expect(res.sandboxResult).toMatchObject({
+    ok: true,
+    enforcement: 'full',
+    exitCode: 0,
+    workspaceWriteOk: true,
+    etcReadOnly: true,
+    attachmentsReadOnly: true,
+  })
+  expect(res.sandboxResult.argv0).toMatch(/bwrap$/)
+  expect(res.toolsOk).toBe(true)
 
   await page.evaluate(() => (globalThis as unknown as RuntimeWindow).__DSH_BROWSER__.vmStop())
 })
