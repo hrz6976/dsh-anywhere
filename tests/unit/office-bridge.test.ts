@@ -29,10 +29,10 @@ const LO_DIST_DIR = manifest.libreoffice?.base
 const LO_CACHE_DIR = join(ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
 const HAS_LO_WASM = (LO_DIST_DIR !== '' && existsSync(join(LO_DIST_DIR, 'prebuilds.json')))
   || existsSync(join(LO_CACHE_DIR, 'prebuilds.json'))
-const OFFICE_WASM_URL = LO_DIST_DIR !== '' && existsSync(join(LO_DIST_DIR, 'prebuilds.json'))
-  ? pathToFileURL(`${LO_DIST_DIR.replace(/\/+$/, '')}/`).href
-  : existsSync(join(LO_CACHE_DIR, 'prebuilds.json'))
-    ? pathToFileURL(`${LO_CACHE_DIR}/`).href
+const OFFICE_WASM_URL = existsSync(join(LO_CACHE_DIR, 'prebuilds.json'))
+  ? pathToFileURL(`${LO_CACHE_DIR}/`).href
+  : LO_DIST_DIR !== '' && existsSync(join(LO_DIST_DIR, 'prebuilds.json'))
+    ? pathToFileURL(`${LO_DIST_DIR.replace(/\/+$/, '')}/`).href
     : ''
 
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {
@@ -206,6 +206,83 @@ print("RECALC_VAL", wb["Budget"]["A3"].value)
     expect(renderManifest.images[0]!.width).toBeGreaterThan(100)
     const pngMagic = await fsClient!.read(renderManifest.images[0]!.path, { offset: 0, length: 8 })
     expect(Array.from(pngMagic.bytes)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  })
+
+  it.runIf(HAS_LO_WASM)('maps Calibri/Times/微软雅黑/宋体/楷体 to metric-compatible & CJK fonts in PDF and renders Chinese glyphs to PNG', async () => {
+    const mkCjk = await vm.exec(
+      'python3',
+      [
+        '-c',
+        `
+from docx import Document
+from docx.oxml.ns import qn
+
+doc = Document()
+for font_name, sample in [
+    ("Calibri", "Calibri Metric Check"),
+    ("Times New Roman", "Times Metric Check"),
+    ("微软雅黑", "深度求索微软雅黑测试"),
+    ("宋体", "宋体段落排版测试"),
+    ("楷体", "楷体标题样式测试"),
+]:
+    p = doc.add_paragraph()
+    r = p.add_run(sample)
+    r.font.name = font_name
+    r._element.rPr.rFonts.set(qn("w:eastAsia"), font_name)
+
+doc.save("/workspaces/default/cjk-fonts.docx")
+`,
+      ],
+      { user: 'root' },
+    )
+    expect(mkCjk.exitCode, mkCjk.stderr).toBe(0)
+
+    const conv = await vm.exec(
+      'dsoffice',
+      ['convert', '--input', '/workspaces/default/cjk-fonts.docx', '--output', '/workspaces/default/cjk-fonts.pdf'],
+      { user: 'root' },
+    )
+    expect(conv.exitCode, conv.stderr).toBe(0)
+
+    const inspectPdf = await vm.exec(
+      'sh',
+      ['-ec', 'pdffonts /workspaces/default/cjk-fonts.pdf && echo "---TEXT---" && pdftotext /workspaces/default/cjk-fonts.pdf -'],
+      { user: 'root' },
+    )
+    expect(inspectPdf.exitCode, inspectPdf.stderr).toBe(0)
+    console.info('[office-fonts]\n' + inspectPdf.stdout)
+    expect(inspectPdf.stdout).toContain('Carlito')
+    expect(inspectPdf.stdout).toContain('LiberationSerif')
+    expect(inspectPdf.stdout).toContain('NotoSansSC')
+    expect(inspectPdf.stdout).toContain('NotoSerifSC')
+    expect(inspectPdf.stdout).toContain('LXGWWenKai')
+    expect(inspectPdf.stdout).toContain('深度求索微软雅黑测试')
+    expect(inspectPdf.stdout).toContain('宋体段落排版测试')
+    expect(inspectPdf.stdout).toContain('楷体标题样式测试')
+
+    const renderCjk = await vm.exec(
+      'dsoffice',
+      ['render', '--input', '/workspaces/default/cjk-fonts.docx', '--output-dir', '/workspaces/default/cjk-png', '--dpi', '96'],
+      { user: 'root' },
+    )
+    expect(renderCjk.exitCode, renderCjk.stderr).toBe(0)
+
+    const inkCheck = await vm.exec(
+      'python3',
+      [
+        '-c',
+        `
+from PIL import Image
+im = Image.open("/workspaces/default/cjk-png/page-0001.png").convert("L")
+dark = sum(1 for px in im.getdata() if px < 180)
+print("DARK_PIXELS", dark)
+`,
+      ],
+      { user: 'root' },
+    )
+    expect(inkCheck.exitCode, inkCheck.stderr).toBe(0)
+    const darkMatch = /DARK_PIXELS (\d+)/.exec(inkCheck.stdout)
+    expect(Number(darkMatch?.[1] ?? 0)).toBeGreaterThan(500)
   })
 })
 
