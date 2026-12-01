@@ -81,6 +81,36 @@ export default defineConfig([
     define,
     outputOptions: { codeSplitting: false },
   },
+  // 1b. Ephemeral FFmpeg WASM sub-Worker (spawned lazily on first `ffmpeg` / `ffprobe` call)
+  {
+    entry: { 'ffmpeg-worker': 'src/worker/modules/ffmpeg/worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { codeSplitting: false },
+  },
+  // 1c. Ephemeral Office WASM / reamkit sub-Worker (spawned lazily on first `dsoffice` / `soffice` / `ctx.officeKit` call)
+  {
+    entry: { 'office-worker': 'src/worker/modules/office/worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { codeSplitting: false },
+  },
   // 2. Pre-Cordis page bootstrap
   {
     entry: { bootstrap: 'src/page/bootstrap.ts' },

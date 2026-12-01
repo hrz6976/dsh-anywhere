@@ -16,7 +16,7 @@
  * All are patched here instead of in the upstream checkout so the fixes travel with this repo.
  */
 import { Buffer } from 'buffer'
-import * as workerOfficeKit from './libreoffice-kit.ts'
+import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
 import { GUEST_ROOTS } from './vm/boot.ts'
 import { getRoutedNodeFsModules } from './vm/node-fs-router.ts'

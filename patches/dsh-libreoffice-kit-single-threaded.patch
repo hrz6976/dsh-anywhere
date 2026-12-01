@@ -1,0 +1,488 @@
+diff --git a/engine/wasm-source/autogen.input b/engine/wasm-source/autogen.input
+index 2142176..4c9e5f3 100644
+--- a/engine/wasm-source/autogen.input
++++ b/engine/wasm-source/autogen.input
+@@ -28,6 +28,6 @@
+ --without-webdav
+ --disable-libcmis
+ --disable-breakpad
+---enable-lto
++--disable-lto
+ --with-galleries=no
+ --with-templates=no
+diff --git a/engine/wasm-source/patches/0003-node-runtime.patch b/engine/wasm-source/patches/0003-node-runtime.patch
+index 7562778..48e79c4 100644
+--- a/engine/wasm-source/patches/0003-node-runtime.patch
++++ b/engine/wasm-source/patches/0003-node-runtime.patch
+@@ -11,7 +11,7 @@
+ +    -sSTACK_SIZE=1048576 \
+ +    -sSTACK_OVERFLOW_CHECK=2 \
+ +    -sALLOW_MEMORY_GROWTH=1 \
+-+    -sINITIAL_MEMORY=402653184 \
+++    -sINITIAL_MEMORY=134217728 \
+ +    -sMAXIMUM_MEMORY=4294967296 \
+ +))
+ +
+@@ -93,7 +93,7 @@
+  # See emscripten.py, finalize_wasm, modify_wasm = True
+  # So we need WASM_BIGINT=1 and ASSERTIONS=1 (2 implies STACK_OVERFLOW_CHECK)
+ -gb_EMSCRIPTEN_LDFLAGS += --bind -s FORCE_FILESYSTEM=1 -s WASM_BIGINT=1 -s ERROR_ON_UNDEFINED_SYMBOLS=1 -s FETCH=1 -s ASSERTIONS=1 -s EXIT_RUNTIME=0 -s EXPORTED_RUNTIME_METHODS=["UTF16ToString","stringToUTF16","UTF8ToString","ccall","cwrap","addOnPreMain","addOnPostRun","registerType","throwBindingError","ClassHandle","HEAPU16","HEAPU32"$(if $(ENABLE_QT6),$(COMMA)"FS"$(COMMA)"callMain"$(COMMA)"specialHTMLTargets")]
+-+gb_EMSCRIPTEN_LDFLAGS += --bind -s FORCE_FILESYSTEM=1 -s WASM_BIGINT=1 -s ERROR_ON_UNDEFINED_SYMBOLS=1 -s FETCH=1 -s ASSERTIONS=1 -s EXIT_RUNTIME=0 -s EXPORTED_RUNTIME_METHODS=["UTF16ToString","stringToUTF16","UTF8ToString","ccall","cwrap","addOnPreMain","addOnPostRun","registerType","throwBindingError","ClassHandle","HEAPU16","HEAPU32","FS","ENV","PThread"$(if $(ENABLE_QT6),$(COMMA)"FS"$(COMMA)"callMain"$(COMMA)"specialHTMLTargets")]
+++gb_EMSCRIPTEN_LDFLAGS += --bind -s FORCE_FILESYSTEM=1 -s WASM_BIGINT=1 -s ERROR_ON_UNDEFINED_SYMBOLS=1 -s FETCH=1 -s ASSERTIONS=1 -s EXIT_RUNTIME=0 -s EXPORTED_RUNTIME_METHODS=["UTF16ToString","stringToUTF16","UTF8ToString","ccall","cwrap","addOnPreMain","addOnPostRun","registerType","throwBindingError","ClassHandle","HEAPU16","HEAPU32","FS","ENV"$(if $(ENABLE_QT6),$(COMMA)"FS"$(COMMA)"callMain"$(COMMA)"specialHTMLTargets")]
+  gb_EMSCRIPTEN_QTDEFS := -DQT_NO_LINKED_LIST -DQT_NO_JAVA_STYLE_ITERATORS -DQT_NO_EXCEPTIONS -DQT_NO_DEBUG -DQT_WIDGETS_LIB -DQT_GUI_LIB -DQT_CORE_LIB
+  
+  ifeq ($(ENABLE_EMSCRIPTEN_JSPI),TRUE)
+diff --git a/engine/wasm-source/patches/0006-wasm-external-platforms.patch b/engine/wasm-source/patches/0006-wasm-external-platforms.patch
+index 896aacf..669e86b 100644
+--- a/engine/wasm-source/patches/0006-wasm-external-platforms.patch
++++ b/engine/wasm-source/patches/0006-wasm-external-platforms.patch
+@@ -5,7 +5,7 @@
+              $(if $(filter AARCH64,$(CPUNAME)),darwin64-arm64-cc)\
+  	  ,\
+ -	    $(if $(filter EMSCRIPTEN,$(OS)),no-engine no-dso no-dgram no-srtp no-err no-ocsp no-psk no-ts no-asm) \
+-+	    $(if $(filter EMSCRIPTEN,$(OS)),gcc -pthread no-engine no-dso no-dgram no-srtp no-err no-ocsp no-psk no-ts no-asm) \
+++	    $(if $(filter EMSCRIPTEN,$(OS)),gcc no-threads no-engine no-dso no-dgram no-srtp no-err no-ocsp no-psk no-ts no-asm) \
+            )\
+          )\
+        )\
+diff --git a/engine/wasm-source/patches/0032-single-threaded-wasm.patch b/engine/wasm-source/patches/0032-single-threaded-wasm.patch
+new file mode 100644
+index 0000000..2ef4684
+--- /dev/null
++++ b/engine/wasm-source/patches/0032-single-threaded-wasm.patch
+@@ -0,0 +1,413 @@
++diff --git a/comphelper/source/misc/threadpool.cxx b/comphelper/source/misc/threadpool.cxx
++index 32b2e00e7..37a346e39 100644
++--- a/comphelper/source/misc/threadpool.cxx
+++++ b/comphelper/source/misc/threadpool.cxx
++@@ -95,9 +95,16 @@ public:
++ 
++ ThreadPool::ThreadPool(std::size_t nWorkers)
++     : mbTerminate(true)
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    , mnMaxWorkers(0)
+++#else
++     , mnMaxWorkers(nWorkers)
+++#endif
++     , mnBusyWorkers(0)
++ {
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    (void)nWorkers;
+++#endif
++ }
++ 
++ ThreadPool::~ThreadPool()
++@@ -133,6 +140,9 @@ ThreadPool& ThreadPool::getSharedOptimalPool()
++ 
++ std::size_t ThreadPool::getPreferredConcurrency()
++ {
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    return 1;
+++#else
++     static std::size_t ThreadCount = []()
++     {
++         const std::size_t nHardThreads = o3tl::clamp_to_unsigned<std::size_t>(
++@@ -150,6 +160,7 @@ std::size_t ThreadPool::getPreferredConcurrency()
++     }();
++ 
++     return ThreadCount;
+++#endif
++ }
++ 
++ // Used to order shutdown, and to ensure there are no lingering
++@@ -171,7 +182,10 @@ void ThreadPool::shutdownLocked(std::unique_lock<std::mutex>& aGuard)
++         while ( ( pTask = popWorkLocked(aGuard, false) ) )
++         {
++             std::shared_ptr<ThreadTaskTag> pTag(pTask->mpTag);
+++            aGuard.unlock();
++             pTask->exec();
+++            pTask.reset();
+++            aGuard.lock();
++             pTag->onTaskWorkerDone();
++         }
++     }
++@@ -212,6 +226,13 @@ void ThreadPool::shutdownLocked(std::unique_lock<std::mutex>& aGuard)
++ 
++ void ThreadPool::pushTask( std::unique_ptr<ThreadTask> pTask )
++ {
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    std::shared_ptr<ThreadTaskTag> pTag(pTask->mpTag);
+++    pTag->onTaskPushed();
+++    pTask->exec();
+++    pTask.reset();
+++    pTag->onTaskWorkerDone();
+++#else
++     std::scoped_lock< std::mutex > aGuard( maMutex );
++ 
++     mbTerminate = false;
++@@ -225,6 +246,7 @@ void ThreadPool::pushTask( std::unique_ptr<ThreadTask> pTask )
++     maTasks.insert( maTasks.begin(), std::move(pTask) );
++ 
++     maTasksChanged.notify_one();
+++#endif
++ }
++ 
++ std::unique_ptr<ThreadTask> ThreadPool::popWorkLocked( std::unique_lock< std::mutex > & rGuard, bool bWait )
++@@ -276,7 +298,10 @@ void ThreadPool::waitUntilDone(const std::shared_ptr<ThreadTaskTag>& rTag, bool
++                 if (!pTask)
++                     break;
++                 std::shared_ptr<ThreadTaskTag> pTag(pTask->mpTag);
+++                aGuard.unlock();
++                 pTask->exec();
+++                pTask.reset();
+++                aGuard.lock();
++                 pTag->onTaskWorkerDone();
++             }
++         }
++diff --git a/configmgr/source/components.cxx b/configmgr/source/components.cxx
++index 85e66a1f2..3b16f2009 100644
++--- a/configmgr/source/components.cxx
+++++ b/configmgr/source/components.cxx
++@@ -305,6 +305,9 @@ void Components::writeModifications() {
++     case ModificationTarget::None:
++         break;
++     case ModificationTarget::File:
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++        return;
+++#else
++         if (!writeThread_.is()) {
++             writeThread_ = new WriteThread(
++                 &writeThread_, *this, modificationFileUrl_, data_);
++@@ -312,6 +315,7 @@ void Components::writeModifications() {
++         }
++         writeThread_->trigger();
++         break;
+++#endif
++     case ModificationTarget::Dconf:
++ #if ENABLE_DCONF
++         dconf::writeModifications(*this, data_);
++diff --git a/drawinglayer/source/primitive2d/BufferedDecompositionFlusher.cxx b/drawinglayer/source/primitive2d/BufferedDecompositionFlusher.cxx
++index da3fdc6ae..5aa666a66 100644
++--- a/drawinglayer/source/primitive2d/BufferedDecompositionFlusher.cxx
+++++ b/drawinglayer/source/primitive2d/BufferedDecompositionFlusher.cxx
++@@ -86,10 +86,18 @@ void BufferedDecompositionFlusher::remove(const BufferedDecompositionGroupPrimit
++     getInstance()->removeImpl(p);
++ }
++ 
++-BufferedDecompositionFlusher::BufferedDecompositionFlusher() { create(); }
+++BufferedDecompositionFlusher::BufferedDecompositionFlusher()
+++{
+++#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+++    create();
+++#endif
+++}
++ 
++ void BufferedDecompositionFlusher::updateImpl(const BufferedDecompositionPrimitive2D* p)
++ {
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    (void)p;
+++#else
++     std::unique_lock l(maMutex);
++     if (!mbShutdown)
++     {
++@@ -97,10 +105,14 @@ void BufferedDecompositionFlusher::updateImpl(const BufferedDecompositionPrimiti
++             const_cast<BufferedDecompositionPrimitive2D*>(p));
++         maRegistered1.insert({ p, std::move(xRef) });
++     }
+++#endif
++ }
++ 
++ void BufferedDecompositionFlusher::updateImpl(const BufferedDecompositionGroupPrimitive2D* p)
++ {
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    (void)p;
+++#else
++     std::unique_lock l(maMutex);
++     if (!mbShutdown)
++     {
++@@ -108,6 +120,7 @@ void BufferedDecompositionFlusher::updateImpl(const BufferedDecompositionGroupPr
++             const_cast<BufferedDecompositionGroupPrimitive2D*>(p));
++         maRegistered2.insert({ p, std::move(xRef) });
++     }
+++#endif
++ }
++ 
++ void BufferedDecompositionFlusher::removeImpl(const BufferedDecompositionPrimitive2D* p)
++diff --git a/external/cairo/ExternalProject_pixman.mk b/external/cairo/ExternalProject_pixman.mk
++index c92599478..f64482646 100644
++--- a/external/cairo/ExternalProject_pixman.mk
+++++ b/external/cairo/ExternalProject_pixman.mk
++@@ -47,7 +47,7 @@ $(call gb_ExternalProject_get_state_target,pixman,build) :
++ 	$(call gb_ExternalProject_run,build,\
++ 		export PIXMAP_CFLAGS="\
++ 			  $(if $(call gb_Module__symbols_enabled,pixman),$(gb_DEBUGINFO_FLAGS) ) \
++-			  $(if $(filter EMSCRIPTEN,$(OS)),-O3 -pthread -msimd128 ) \
+++			  $(if $(filter EMSCRIPTEN,$(OS)),-O3 -msimd128 ) \
++ 			  $(if $(filter -fsanitize=undefined,$(CC)),-fno-sanitize=function ) \
++ 			" && \
++ 		$(MESON) setup --wrap-mode nofallback builddir \
++diff --git a/external/fontconfig/ExternalProject_fontconfig.mk b/external/fontconfig/ExternalProject_fontconfig.mk
++index 6ac0b4691..efa9cf630 100644
++--- a/external/fontconfig/ExternalProject_fontconfig.mk
+++++ b/external/fontconfig/ExternalProject_fontconfig.mk
++@@ -27,8 +27,7 @@ $(call gb_ExternalProject_get_state_target,fontconfig,build) :
++ 		$(if $(filter -fsanitize=undefined,$(CC)),CC='$(CC) -fno-sanitize=function') \
++ 		CFLAGS="$(CFLAGS) \
++ 			$(call gb_ExternalProject_get_build_flags,fontconfig) \
++-			$(if $(filter-out MACOSX,$(OS)),$(gb_VISIBILITY_FLAGS)) \
++-			$(if $(filter EMSCRIPTEN,$(OS)),-pthread)" \
+++			$(if $(filter-out MACOSX,$(OS)),$(gb_VISIBILITY_FLAGS))" \
++ 			$(if $(filter ANDROID,$(OS)),LIBS="-lm") \
++ 		$(if $(filter EMSCRIPTEN,$(OS)),LIBXML2_CFLAGS="$(LIBXML_CFLAGS)" LIBXML2_LIBS="$(LIBXML_LIBS)") \
++ 		$(gb_RUN_CONFIGURE) ./configure \
++diff --git a/external/icu/ExternalProject_icu.mk b/external/icu/ExternalProject_icu.mk
++index d7b45f4c0..54bf5ba8d 100644
++--- a/external/icu/ExternalProject_icu.mk
+++++ b/external/icu/ExternalProject_icu.mk
++@@ -76,6 +76,7 @@ $(call gb_ExternalProject_get_state_target,icu,build) :
++ 		$(gb_RUN_CONFIGURE) ./configure \
++ 			--disable-layout --disable-samples \
++ 			$(if $(filter FUZZERS,$(BUILD_TYPE)),--disable-release) \
+++			$(if $(filter EMSCRIPTEN,$(OS)),--disable-threads) \
++ 			$(if $(filter EMSCRIPTEN ANDROID,$(OS)),--disable-strict ac_cv_c_bigendian=no) \
++ 			$(if $(filter SOLARIS,$(OS)),--disable-64bit-libs) \
++ 			$(if $(filter TRUE,$(DISABLE_DYNLOADING)),\
++diff --git a/external/lcms2/ExternalProject_lcms2.mk b/external/lcms2/ExternalProject_lcms2.mk
++index 47d9089dc..4fc636229 100644
++--- a/external/lcms2/ExternalProject_lcms2.mk
+++++ b/external/lcms2/ExternalProject_lcms2.mk
++@@ -28,6 +28,7 @@ $(call gb_ExternalProject_get_state_target,lcms2,build):
++ 	$(call gb_Trace_StartRange,lcms2,EXTERNAL)
++ 	$(call gb_ExternalProject_run,build,\
++ 		$(gb_RUN_CONFIGURE) ./configure --without-jpeg --without-tiff --with-pic \
+++			$(if $(filter EMSCRIPTEN,$(OS)),--without-threads) \
++ 			$(gb_CONFIGURE_PLATFORMS) \
++ 			$(if $(CROSS_COMPILING),$(if $(filter INTEL ARM,$(CPUNAME)),ac_cv_c_bigendian=no)) \
++ 			CPPFLAGS=" $(SOLARINC)" \
++diff --git a/external/liblangtag/ExternalProject_liblangtag.mk b/external/liblangtag/ExternalProject_liblangtag.mk
++index 27d0a8bca..0a3895a9e 100644
++--- a/external/liblangtag/ExternalProject_liblangtag.mk
+++++ b/external/liblangtag/ExternalProject_liblangtag.mk
++@@ -27,7 +27,7 @@ $(call gb_ExternalProject_get_state_target,liblangtag,build):
++ 		$(if $(verbose),--disable-silent-rules,--enable-silent-rules) \
++ 		$(if $(filter TRUE,$(HAVE_GCC_BUILTIN_ATOMIC)),"lt_cv_has_atomic=yes","lt_cv_has_atomic=no") \
++ 		$(if $(filter -fsanitize=undefined,$(CC)),CC='$(CC) -fno-sanitize=function') \
++-		CFLAGS='$(CFLAGS) -pthread \
+++		CFLAGS='$(CFLAGS) $(if $(filter-out EMSCRIPTEN,$(OS)),-pthread) \
++ 			$(call gb_ExternalProject_get_build_flags,liblangtag)' \
++ 		$(gb_CONFIGURE_PLATFORMS) \
++ 		$(if $(CROSS_COMPILING),$(if $(filter WNT,$(OS)),"lt_cv_c99_vsnprintf=yes" "ac_cv_va_copy=yes","ac_cv_va_copy=no")) \
++diff --git a/external/libwebp/ExternalProject_libwebp.mk b/external/libwebp/ExternalProject_libwebp.mk
++index 0146bd72a..a4d7a491e 100644
++--- a/external/libwebp/ExternalProject_libwebp.mk
+++++ b/external/libwebp/ExternalProject_libwebp.mk
++@@ -45,6 +45,7 @@ $(call gb_ExternalProject_get_state_target,libwebp,build) :
++ 			--disable-tiff \
++ 			--disable-gif \
++ 			--disable-wic \
+++			$(if $(filter EMSCRIPTEN,$(OS)),--disable-threading) \
++ 			$(if $(verbose),--disable-silent-rules,--enable-silent-rules) \
++ 			CFLAGS="$(CFLAGS) $(call gb_ExternalProject_get_build_flags,libwebp)" \
++ 			CPPFLAGS="$(CPPFLAGS) $(BOOST_CPPFLAGS)" \
++diff --git a/external/libxml2/ExternalProject_libxml2.mk b/external/libxml2/ExternalProject_libxml2.mk
++index da3511f30..bd8d6e4ca 100644
++--- a/external/libxml2/ExternalProject_libxml2.mk
+++++ b/external/libxml2/ExternalProject_libxml2.mk
++@@ -50,6 +50,7 @@ $(call gb_ExternalProject_get_state_target,libxml2,build):
++ 	$(call gb_ExternalProject_run,build,\
++ 		$(gb_RUN_CONFIGURE) ./configure --without-iconv --without-python --without-zlib --with-sax1 \
++ 			--without-lzma \
+++			$(if $(filter EMSCRIPTEN,$(OS)),--without-threads) \
++ 			$(if $(debug),--with-debug) \
++ 			$(if $(verbose),--disable-silent-rules,--enable-silent-rules) \
++ 			$(gb_CONFIGURE_PLATFORMS) \
++diff --git a/framework/source/helper/wakeupthread.cxx b/framework/source/helper/wakeupthread.cxx
++index b1a9b81cb..9fff9f021 100644
++--- a/framework/source/helper/wakeupthread.cxx
+++++ b/framework/source/helper/wakeupthread.cxx
++@@ -90,9 +90,11 @@ public:
++ 
++     static void startThread()
++     {
+++#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
++         std::unique_lock g(getMutex());
++         if (!updatables.empty() && !wakeupThread)
++             wakeupThread = new SharedWakeUpThread();
+++#endif
++     }
++ 
++     void stopWithLock(std::unique_lock<std::mutex>& g)
++@@ -119,8 +121,10 @@ public:
++     {
++         std::unique_lock g(getMutex());
++         updatables.push_back(up);
+++#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
++         if (!wakeupThread)
++             wakeupThread = new SharedWakeUpThread();
+++#endif
++     }
++ 
++     static void remove(css::uno::WeakReference<css::util::XUpdatable> up)
++diff --git a/linguistic/source/gciterator.cxx b/linguistic/source/gciterator.cxx
++index e68d15f98..f69a80411 100644
++--- a/linguistic/source/gciterator.cxx
+++++ b/linguistic/source/gciterator.cxx
++@@ -361,6 +361,14 @@ void GrammarCheckingIterator::AddEntry(
++ {
++     // we may not need/have a xFlatParaIterator (e.g. if checkGrammarAtPos was called)
++     // but we always need a xFlatPara...
+++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+++    (void)xFlatParaIterator;
+++    (void)xFlatPara;
+++    (void)rDocId;
+++    (void)nStartIndex;
+++    (void)bAutomatic;
+++    return;
+++#else
++     if (!xFlatPara.is())
++         return;
++ 
++@@ -379,6 +387,7 @@ void GrammarCheckingIterator::AddEntry(
++ 
++     // wake up the thread in order to do grammar checking
++     m_aWakeUpThread.set();
+++#endif
++ }
++ 
++ 
++diff --git a/solenv/gbuild/platform/EMSCRIPTEN_INTEL_GCC.mk b/solenv/gbuild/platform/EMSCRIPTEN_INTEL_GCC.mk
++--- a/solenv/gbuild/platform/EMSCRIPTEN_INTEL_GCC.mk
+++++ b/solenv/gbuild/platform/EMSCRIPTEN_INTEL_GCC.mk
++@@ -15,18 +15,13 @@ endif
++ 
++ gb_RUN_CONFIGURE := $(SRCDIR)/solenv/bin/run-configure
++ # avoid -s SAFE_HEAP=1 - c.f. gh#8584 this breaks source maps
++-gb_EMSCRIPTEN_CPPFLAGS := -pthread -s USE_PTHREADS=1 -D_LARGEFILE64_SOURCE -D_LARGEFILE_SOURCE -s SUPPORT_LONGJMP=wasm
+++gb_EMSCRIPTEN_CPPFLAGS := -D_LARGEFILE64_SOURCE -D_LARGEFILE_SOURCE -s SUPPORT_LONGJMP=wasm
++ gb_EMSCRIPTEN_LDFLAGS := $(gb_EMSCRIPTEN_CPPFLAGS)
++ 
++ # Initial memory size
++ gb_EMSCRIPTEN_LDFLAGS += -s TOTAL_MEMORY=1GB
++ 
++-ifeq ($(ENABLE_EMSCRIPTEN_PROXY_TO_PTHREAD),)
++-gb_EMSCRIPTEN_LDFLAGS += -sPTHREAD_POOL_SIZE=7
++-endif
++-
++-# Double the main thread stack size, but keep the default value for other threads:
++-gb_EMSCRIPTEN_LDFLAGS += -sSTACK_SIZE=131072 -sDEFAULT_PTHREAD_STACK_SIZE=65536
+++gb_EMSCRIPTEN_LDFLAGS += -sSTACK_SIZE=131072
++ 
++ # To keep the link time (and memory) down, prevent all rewriting options from wasm-emscripten-finalize
++ # See emscripten.py, finalize_wasm, modify_wasm = True
++@@ -47,6 +42,10 @@ endif
++ gb_Executable_EXT := .js
++ gb_EMSCRIPTEN_EXCEPT = -fwasm-exceptions -s SUPPORT_LONGJMP=wasm
++ 
+++gb_CXX_LINKFLAGS :=
+++gb_CXXFLAGS := $(filter-out -pthread,$(gb_CXXFLAGS))
+++gb_LinkTarget_CXXFLAGS := $(filter-out -pthread,$(gb_LinkTarget_CXXFLAGS))
+++
++ gb_CXXFLAGS += $(gb_EMSCRIPTEN_CPPFLAGS)
++ 
++ # Here we don't use += because gb_LinkTarget_EXCEPTIONFLAGS from com_GCC_defs.mk contains -fexceptions and
++diff --git a/static/CustomTarget_emscripten_fs_image.mk b/static/CustomTarget_emscripten_fs_image.mk
++index 7e4057ec9..6d2f3fea4 100644
++--- a/static/CustomTarget_emscripten_fs_image.mk
+++++ b/static/CustomTarget_emscripten_fs_image.mk
++@@ -1703,7 +1703,6 @@ gb_emscripten_fs_image_files += \
++     $(INSTROOT)/$(LIBO_SHARE_PRESETS_FOLDER)/config/autotbl.fmt \
++     $(INSTROOT)/$(LIBO_SHARE_PRESETS_FOLDER)/gallery/sg30.sdv \
++     $(INSTROOT)/$(LIBO_SHARE_PRESETS_FOLDER)/gallery/sg30.thm \
++-    $(INSTROOT)/$(LIBO_SHARE_RESOURCE_FOLDER)/common/fonts/opens___.ttf \
++     $(INSTROOT)/$(LIBO_URE_ETC_FOLDER)/$(call gb_Helper_get_rcfile,uno) \
++     $(INSTROOT)/$(LIBO_URE_MISC_FOLDER)/services.rdb \
++     $(SRCDIR)/android/default-document/example.odt \
++@@ -1800,9 +1799,9 @@ $(emscripten_fs_image_WORKDIR)/soffice.data.js.link: $(emscripten_fs_image_WORKD
++ 
++ .PHONY: $(emscripten_fs_image_WORKDIR)/soffice.data.concat_lists
++ $(emscripten_fs_image_WORKDIR)/soffice.data.concat_lists: $(gb_emscripten_fs_image_filelists) $(gb_emscripten_fs_image_autoinstall)
++-	$(shell cat $(gb_emscripten_fs_image_filelists) >> $@.tmp)
++-	$(foreach list,$(shell sed -ne 's/PACKAGE_FILELIST.*,//' -e 's/.filelist.$$//p' $(gb_emscripten_fs_image_autoinstall)), \
++-	    $(shell cat $(call gb_Package_get_target,$(list)) >> $@.tmp))
+++	$(shell rm -f $@.tmp && cat $(gb_emscripten_fs_image_filelists) >> $@.tmp)
+++	$(if $(strip $(gb_emscripten_fs_image_autoinstall)),$(foreach list,$(shell sed -ne 's/PACKAGE_FILELIST.*,//' -e 's/.filelist.$$//p' $(gb_emscripten_fs_image_autoinstall)), \
+++	    $(shell cat $(call gb_Package_get_target,$(list)) >> $@.tmp)))
++ 	$(shell mv $@.tmp $@)
++ 
++ gb_emscripten_fs_image_all_files = $(gb_emscripten_fs_image_files) $(shell cat $(emscripten_fs_image_WORKDIR)/soffice.data.concat_lists)
++diff --git a/desktop/source/app/initjsunoscripting.cxx b/desktop/source/app/initjsunoscripting.cxx
++index ec11e725e..1da6daee9 100644
++--- a/desktop/source/app/initjsunoscripting.cxx
+++++ b/desktop/source/app/initjsunoscripting.cxx
++@@ -19,7 +19,9 @@
++ #include <pthread.h>
++ 
++ #include <emscripten.h>
+++#if defined(__EMSCRIPTEN_PTHREADS__)
++ #include <emscripten/threading.h>
+++#endif
++ #include <emscripten/val.h>
++ 
++ #include <bindings_uno.hxx>
++@@ -103,10 +105,17 @@ extern "C" void resolveUnoMain(pthread_t id) {
++ void initJsUnoScripting() {
++     init_unoembind_uno();
++     std::vector<std::u16string> urls;
+++#if defined(__EMSCRIPTEN_PTHREADS__)
++     emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VI, getUnoScriptUrls, &urls);
++     runUnoScriptUrls(emscripten::val::array(urls).as_handle());
++     setupMainChannel();
++     emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_VI, resolveUnoMain, pthread_self());
+++#else
+++    getUnoScriptUrls(&urls);
+++    runUnoScriptUrls(emscripten::val::array(urls).as_handle());
+++    setupMainChannel();
+++    resolveUnoMain(pthread_self());
+++#endif
++ }
++ 
++ #endif
++diff --git a/shell/source/unix/exec/shellexec.cxx b/shell/source/unix/exec/shellexec.cxx
++index 07414371f..fc805bffc 100644
++--- a/shell/source/unix/exec/shellexec.cxx
+++++ b/shell/source/unix/exec/shellexec.cxx
++@@ -41,7 +41,9 @@
++ #endif
++ 
++ #ifdef __EMSCRIPTEN__
+++#if defined(__EMSCRIPTEN_PTHREADS__)
++ #include <emscripten/threading.h>
+++#endif
++ #include <rtl/uri.hxx>
++ extern void execute_browser(const char* sUrl);
++ #endif
++@@ -280,8 +282,12 @@ void SAL_CALL ShellExec::execute( const OUString& aCommand, const OUString& aPar
++ 
++     OUString sEscapedURI(rtl::Uri::encode(aCommand, rtl_UriCharClassUric,
++                                           rtl_UriEncodeIgnoreEscapes, RTL_TEXTENCODING_UTF8));
+++#if defined(__EMSCRIPTEN_PTHREADS__)
++     emscripten_sync_run_in_main_runtime_thread(
++         EM_FUNC_SIG_VI, execute_browser, sEscapedURI.toUtf8().getStr());
+++#else
+++    execute_browser(sEscapedURI.toUtf8().getStr());
+++#endif
++ #endif
++ }
++ 
+diff --git a/packages/entry/src/wasm.ts b/packages/entry/src/wasm.ts
+index 6e982f6..2482c97 100644
+--- a/packages/entry/src/wasm.ts
++++ b/packages/entry/src/wasm.ts
+@@ -68,7 +68,7 @@ export interface EmscriptenModule {
+    * @returns the NUL-terminated UTF-8 string at the pointer.
+    */
+   UTF8ToString(pointer: number): string
+-  readonly PThread: {
++  readonly PThread?: {
+     /** Stop every pthread the module started. */
+     terminateAllThreads(): void
+   }
+@@ -256,7 +256,7 @@ export async function withWasmSession<T>(request: Omit<WasmConversionRequest, 'o
+       if (document) try { if (!module.ccall(pdf ? 'dsh_pdf_destroy' : 'dsh_lok_document_destroy', 'number', ['number'], [document])) throw engineError(module, office) } catch (error) { errors.push(error); fatal ||= error instanceof WebAssembly.RuntimeError }
+       if (office && !fatal) try { if (!module.ccall('dsh_lok_destroy', 'number', ['number'], [office])) throw engineError(module, 0) } catch (error) { errors.push(error) }
+     }
+-    if (module) try { module.PThread.terminateAllThreads() } catch (error) { errors.push(error) }
++    if (module?.PThread) try { module.PThread.terminateAllThreads() } catch (error) { errors.push(error) }
+     if (errors.length) throw new AggregateError(failure ? [failure, ...errors] : errors, 'LibreOffice WASM cleanup failed.')
+   }
+ }
