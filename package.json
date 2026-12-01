@@ -15,6 +15,8 @@
   "scripts": {
     "patch:upstream": "bash scripts/apply-upstream-patch.sh",
     "patch:save": "bash scripts/apply-upstream-patch.sh --save",
+    "prebuilds:check": "tsx scripts/guest-prebuilds.ts check",
+    "prebuilds:update": "tsx scripts/guest-prebuilds.ts update",
     "build:bundles": "tsdown",
     "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",
     "serve": "node scripts/serve.mjs",

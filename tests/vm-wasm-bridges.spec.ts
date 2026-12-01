@@ -68,7 +68,7 @@ test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-dema
 
   page.context().on('response', (res) => {
     const pathname = new URL(res.url()).pathname
-    if (pathname.includes('/distros/python/')) {
+    if (pathname.includes('/distros/packages/')) {
       pythonRequests += 1
       const len = Number(res.headers()['content-length'] ?? 0)
       if (Number.isFinite(len)) pythonBytes += len

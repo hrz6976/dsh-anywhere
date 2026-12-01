@@ -19,7 +19,7 @@ import {
 import { resolveDistrosUrl, type DistroManifest } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
-import { pythonCommands, pythonLaunchers } from '../modules/python/install.ts'
+import { packageCommands, packageLaunchers } from './package-install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { GuestFsClient } from './fs-client.ts'
@@ -210,7 +210,7 @@ async function bootOnce(): Promise<RunningVm> {
             { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
           ],
           commands: {
-            ...pythonCommands(manifest.python, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
+            ...packageCommands(manifest.packages, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
             ...createFfmpegCommands({
               getFsClient: getGuestFsClient,
               getWasmUrls: () => ({
@@ -246,7 +246,7 @@ async function bootOnce(): Promise<RunningVm> {
     throw error
   }
   void kernel.exited.finally(() => URL.revokeObjectURL(alpineUrl)).catch(() => {})
-  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + pythonLaunchers(manifest.python)], { user: 'root' })
+  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + packageLaunchers(manifest.packages)], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()
     throw new Error(`dsh-browser: Linux VM guest mount init failed (code=${String(init.exitCode)}): ${init.stderr}`)

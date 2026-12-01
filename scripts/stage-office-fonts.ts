@@ -69,22 +69,27 @@ const DIRECT_FILES: readonly { readonly outName: string; readonly url: string; r
   {
     outName: 'NotoSansSC-Regular.otf',
     url: 'https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf',
+    sha256: 'faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9',
   },
   {
     outName: 'NotoSansSC-Bold.otf',
     url: 'https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf',
+    sha256: 'c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0',
   },
   {
     outName: 'NotoSerifSC-Regular.otf',
     url: 'https://github.com/notofonts/noto-cjk/raw/main/Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf',
+    sha256: 'e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3',
   },
   {
     outName: 'NotoSerifSC-Bold.otf',
     url: 'https://github.com/notofonts/noto-cjk/raw/main/Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf',
+    sha256: '24693d48bdb9152f0a06b02af625638a1097abd6de4010ebba027f6e82710527',
   },
   {
     outName: 'LXGWWenKai-Regular.ttf',
     url: 'https://github.com/lxgw/LxgwWenKai/releases/download/v1.501/LXGWWenKai-Regular.ttf',
+    sha256: 'fea0004a42506f6b1583c4dfe35a13ce1cff0bbda32bb70629b3f9aafd8a8a6a',
   },
 ]
 

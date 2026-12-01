@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createKernel } from 'unkernel/node'
 import { expect, it } from 'vitest'
-import { pythonCommands, pythonLaunchers } from '../../src/worker/modules/python/install.ts'
+import { packageCommands, packageLaunchers } from '../../src/worker/vm/package-install.ts'
 import { dist, manifest, servePythonPackages } from './python-fixture.ts'
 
 it('runs core tools without Python, installs native packages on first use inside bwrap, and reuses them', async () => {
@@ -12,11 +12,11 @@ it('runs core tools without Python, installs native packages on first use inside
   const vm = await createKernel({
     worker: true, cpus: 1, distro: core,
     kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'dsh-browser', manifest.kernel))),
-    commands: pythonCommands(manifest.python, server.url, (): Pick<import('unkernel/web').WorkerKernel, 'exec'> => vm),
+    commands: packageCommands(manifest.packages, server.url, (): Pick<import('unkernel/web').WorkerKernel, 'exec'> => vm),
     log: () => {},
   })
   try {
-    const init = await vm.exec('sh', ['-euc', pythonLaunchers(manifest.python)], { user: 'root' })
+    const init = await vm.exec('sh', ['-euc', packageLaunchers(manifest.packages)], { user: 'root' })
     expect(init.exitCode, init.stderr).toBe(0)
     const coreSession = await vm.exec(
       'bwrap',
@@ -51,8 +51,8 @@ it('runs core tools without Python, installs native packages on first use inside
     )
     expect(pyStdlib.exitCode, pyStdlib.stderr).toBe(0)
     expect(pyStdlib.stdout).toContain('STDLIB_OK')
-    expect(server.requests).toEqual([manifest.python.packs.python.url])
-    const pyClustered = await vm.exec(
+    expect(server.requests).toEqual([manifest.packages.python.url])
+    const pyOffice = await vm.exec(
       'bwrap',
       [
         '--ro-bind', '/', '/',
@@ -65,10 +65,10 @@ it('runs core tools without Python, installs native packages on first use inside
       ],
       { user: 'root', timeout: 60_000 },
     )
-    expect(pyClustered.exitCode, pyClustered.stderr).toBe(0)
-    expect(pyClustered.stdout).toContain('ON_DEMAND_PY_OK 10')
+    expect(pyOffice.exitCode, pyOffice.stderr).toBe(0)
+    expect(pyOffice.stdout).toContain('ON_DEMAND_PY_OK 10')
 
-    expect(server.requests).toEqual([manifest.python.packs.python.url, manifest.python.packs.packages.url])
+    expect(server.requests).toEqual([manifest.packages.python.url, manifest.packages['python-packages'].url])
     const pyRest = await vm.exec(
       'bwrap',
       [
@@ -79,13 +79,18 @@ it('runs core tools without Python, installs native packages on first use inside
         '--setenv', 'MPLCONFIGDIR', '/tmp/mpl',
         '--',
         'bash', '-ec',
-        'pdftotext -v >/dev/null 2>&1 && python3 -c "import matplotlib, pptx, pypdf; print(\\"EXTRA_OK\\")"',
+        `python3 -c 'from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(width=72, height=72); w.write("/tmp/page.pdf")'
+         pdfinfo /tmp/page.pdf | grep -Eq "^Pages: +1$"
+         pdftoppm -r 12 -singlefile /tmp/page.pdf /tmp/page
+         test "$(head -n 1 /tmp/page.ppm)" = P6
+         pdftotext /tmp/page.pdf /tmp/page.txt
+         python3 -c 'import matplotlib, pptx, pypdf; print("EXTRA_OK")'`,
       ],
       { user: 'root', timeout: 60_000 },
     )
     expect(pyRest.exitCode, pyRest.stderr).toBe(0)
     expect(pyRest.stdout).toContain('EXTRA_OK')
-    expect(server.requests).toEqual(Object.values(manifest.python.packs).map(pack => pack.url))
+    expect(server.requests).toEqual(Object.values(manifest.packages).map(pack => pack.url))
   } finally {
     await vm.stop()
     await server.close()

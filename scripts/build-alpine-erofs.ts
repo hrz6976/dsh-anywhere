@@ -283,6 +283,8 @@ export async function ensureHostErofsTools(projectRoot: string, zigBin: string):
   const zigVer = execFileSync(zigBin, ['version'], { encoding: 'utf8' }).trim()
 
   const stampHash = createHash('sha256')
+    .update(readFileSync(import.meta.filename))
+    .update(readFileSync(join(toolsDir, 'pins.sh')))
     .update(`${pins.erofsVersion}|${pins.lz4Version}|${pins.zstdVersion}|${zigVer}|${hostPlat}-${hostArch}|host-v1`)
   for (const p of patches) stampHash.update(readFileSync(p))
   const stamp = stampHash.digest('hex').slice(0, 16)
@@ -616,64 +618,6 @@ function classifyCoreBucket(relPath: string): number {
   return 2
 }
 
-function classifyPythonBucket(relPath: string): number {
-  if (relPath.startsWith('usr/share/fonts/dsh/')) return 6
-  if (relPath === '.layer-id') return 0
-  // Bucket 0: python3 interpreter + libpython + core runtime shared libs + Python standard library
-  if (
-    relPath.startsWith('usr/bin/python')
-    || relPath.startsWith('usr/lib/libpython')
-    || relPath.startsWith('usr/lib/libffi')
-    || relPath.startsWith('usr/lib/libstdc++')
-    || relPath.startsWith('usr/lib/libgcc')
-    || relPath.startsWith('usr/lib/libbz2')
-    || relPath.startsWith('usr/lib/liblzma')
-    || relPath.startsWith('usr/lib/libsqlite3')
-    || (/^usr\/lib\/python3\.[^/]+\//.test(relPath) && !relPath.includes('/site-packages/') && !relPath.includes('/ensurepip/'))
-  ) {
-    return 0
-  }
-  // Bucket 1: NumPy + linear algebra shared libs
-  if (
-    relPath.includes('/site-packages/numpy')
-    || relPath.startsWith('usr/lib/libopenblas')
-    || relPath.startsWith('usr/lib/libblas')
-    || relPath.startsWith('usr/lib/liblapack')
-    || relPath.startsWith('usr/lib/libgfortran')
-  ) {
-    return 1
-  }
-  // Bucket 2: Pandas + datetime/tz dependencies
-  if (/\/site-packages\/(?:pandas|dateutil|pytz|tzdata|six)\b/.test(relPath)) {
-    return 2
-  }
-  // Bucket 3: Office / PDF / XML / Pillow stack
-  if (
-    /\/site-packages\/(?:openpyxl|et_xmlfile|docx|pptx|xlsxwriter|lxml|pypdf|PIL)\b/.test(relPath)
-    || /^usr\/lib\/lib(?:xml2|xslt|exslt|jpeg|turbojpeg|png|webp|tiff|freetype|harfbuzz|lcms2)/.test(relPath)
-  ) {
-    return 3
-  }
-  // Bucket 4: Matplotlib / Seaborn / Fontconfig
-  if (
-    /\/site-packages\/(?:matplotlib|mpl_toolkits|seaborn|contourpy|kiwisolver|fontTools|pyparsing|cycler|packaging)\b/.test(relPath)
-    || relPath.startsWith('etc/fonts/')
-    || relPath.startsWith('usr/share/fonts/')
-    || relPath.startsWith('usr/lib/libfontconfig')
-  ) {
-    return 4
-  }
-  // Bucket 5: Poppler CLI + remaining pip utilities (`requests`, `tabulate`, `markdown`, etc.)
-  if (
-    relPath.startsWith('usr/bin/pdf')
-    || /^usr\/lib\/lib(?:poppler|cairo|pixman)/.test(relPath)
-    || (!relPath.includes('/pip/') && !relPath.includes('/setuptools/') && !relPath.includes('.dist-info/'))
-  ) {
-    return 5
-  }
-  return 6
-}
-
 async function packTarToErofs(
   tools: { mkfs: string; fsck: string },
   tarPath: string,
@@ -741,6 +685,7 @@ export interface BuildAlpineErofsOptions {
   kernelWasmPath: string
   stockAlpinePath: string
   fsdBinaryPath: string
+  imageDir?: string
   zigBin?: string
 }
 
@@ -799,7 +744,7 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
   const coreImageId = `alpine-3.24-core-${coreHash}`
   const pyImageId = `alpine-3.24-python-${pyHash}`
 
-  const cacheDir = join(opts.projectRoot, 'node_modules/.cache/dsh-vm/images')
+  const cacheDir = opts.imageDir ?? join(opts.projectRoot, 'node_modules/.cache/dsh-vm/images')
   mkdirSync(cacheDir, { recursive: true })
   const corePath = join(cacheDir, `${coreImageId}.erofs`)
   const pyPath = join(cacheDir, `${pyImageId}.erofs`)
@@ -970,16 +915,13 @@ FONTCONF
       await vm.stop()
     }
 
-    const pyOrderedTar = `${pyTar}.ordered`
     try {
-      const pyNofragCount = clusterTarFile(pyTar, pyOrderedTar, classifyPythonBucket, 5)
-      console.log(`      clustered python-extra tar (${String(pyNofragCount)} runtime/library files hoisted by package locality)...`)
-      pySizeBytes = await packTarToErofs(tools, pyOrderedTar, pyTmp, {
+      pySizeBytes = await packTarToErofs(tools, pyTar, pyTmp, {
         label: 'dshpython',
         distroName: 'dshpython',
         imageId: pyImageId,
         prefetchMode: 'none',
-        nofragFirstCount: pyNofragCount,
+        nofragFirstCount: 0,
       })
 
       // Boot-verify BOTH layers mounted together (+ bwrap confinement!) before publishing to cache
@@ -1043,7 +985,6 @@ test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'`], {
       renameSync(pyTmp, pyPath)
     } finally {
       rmSync(pyTar, { force: true })
-      rmSync(pyOrderedTar, { force: true })
       rmSync(pyTmp, { force: true })
     }
   }
@@ -1059,18 +1000,14 @@ export async function ensureStockAlpineErofs(projectRoot: string, unkernelVersio
   const cacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm', tag)
   mkdirSync(cacheDir, { recursive: true })
   const alpineCache = join(cacheDir, 'alpine.erofs')
-  if (!existsSync(alpineCache)) {
-    const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Failed to download ${url}: HTTP ${String(res.status)}`)
-    writeFileSync(alpineCache, new Uint8Array(await res.arrayBuffer()))
-  }
+  const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
+  await fetchVerified(url, alpineCache, 'b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af')
   return alpineCache
 }
 
 export function ensureGuestFsdBinary(projectRoot: string, zigBin = process.env.ZIG ?? 'zig'): string {
   const fsdSrc = join(projectRoot, 'src/guest/dsh-fsd.c')
-  const fsdHash = createHash('sha256').update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
+  const fsdHash = createHash('sha256').update(readFileSync(import.meta.filename)).update(execFileSync(zigBin, ['version'])).update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
   const fsdCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/fsd')
   mkdirSync(fsdCacheDir, { recursive: true })
   const fsdCached = join(fsdCacheDir, `dsh-fsd-${fsdHash}`)

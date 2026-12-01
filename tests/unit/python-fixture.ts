@@ -10,7 +10,7 @@ export const manifest: DistroManifest = JSON.parse(readFileSync(resolve(dist, 'v
 export async function servePythonPackages() {
   const requests: string[] = []
   const server = createServer((req, res) => {
-    const pack = Object.values(manifest.python.packs).find(p => '/' + p.url === req.url)
+    const pack = Object.values(manifest.packages).find(p => '/' + p.url === req.url)
     if (!pack) { res.writeHead(404).end(); return }
     requests.push(pack.url)
     res.writeHead(200, { 'content-length': pack.bytes })

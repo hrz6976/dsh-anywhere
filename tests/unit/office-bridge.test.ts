@@ -18,7 +18,7 @@ import {
   runOfficeWorker,
   terminateOfficeWorker,
 } from '../../src/worker/modules/office/index.ts'
-import { pythonCommands, pythonLaunchers } from '../../src/worker/modules/python/install.ts'
+import { packageCommands, packageLaunchers } from '../../src/worker/vm/package-install.ts'
 import { servePythonPackages } from './python-fixture.ts'
 import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
 
@@ -42,7 +42,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
       memoryMiB: 1024,
       distro: corePath,
 
-      commands: { ...pythonCommands(manifest.python, packages.url, (): Pick<WorkerKernel, 'exec'> => kernel), ...createOfficeCommands({
+      commands: { ...packageCommands(manifest.packages, packages.url, (): Pick<WorkerKernel, 'exec'> => kernel), ...createOfficeCommands({
         getFsClient: async () => {
           if (fsClient !== null) return fsClient
           fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
@@ -55,7 +55,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
     })
     const init = await kernel.exec(
       'sh',
-      ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${pythonLaunchers(manifest.python)}\nmkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest`],
+      ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${packageLaunchers(manifest.packages)}\nmkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest`],
       { user: 'root' },
     )
     expect(init.exitCode, init.stderr).toBe(0)

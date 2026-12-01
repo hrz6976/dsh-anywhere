@@ -10,10 +10,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { packPython } from './pack-python.ts'
+import { stageGuestPrebuilds } from './guest-prebuilds.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,7 +36,6 @@ const { bundlePatchPaths, composeEntries, loadOverlayPatches, resolveBundleDir }
 const { PROFILE_TEMPLATES, OPTIONAL_BUNDLES, CONNECTOR_BUNDLES } = await import(join(DSH_REPO, 'packages/util/official-bundles/lib/index.js'))
 
 const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
-  dependencies: { unkernel: string }
   config: { unpackableBundles: string[] }
 }
 const UNPACKABLE_BUNDLES = new Set(pkg.config.unpackableBundles)
@@ -153,13 +152,8 @@ for (const archive of packResult.lazyArchives) {
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
 // 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and on-demand Python packages
-async function packLinuxVmAssets(unkernelVersion: string): Promise<number> {
-  const {
-    buildUpKernelWasm,
-    ensureLayeredAlpineErofs,
-    ensureGuestFsdBinary, ensureHostErofsTools,
-    ensureStockAlpineErofs,
-  } = await import('./build-alpine-erofs.ts')
+async function packLinuxVmAssets(): Promise<number> {
+  const { buildUpKernelWasm } = await import('./build-alpine-erofs.ts')
 
   const vmDir = join(DIST_DIR, 'vm')
   const distrosDir = join(DIST_DIR, 'distros')
@@ -175,21 +169,8 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<number> {
   const epoxyWasmSrc = join(dirname(epoxyJsSrc), 'epoxy.wasm')
   copyFileSync(epoxyWasmSrc, join(vmDir, 'epoxy.wasm'))
 
-  const alpineCache = await ensureStockAlpineErofs(PROJECT_ROOT, unkernelVersion)
-  const fsdCached = ensureGuestFsdBinary(PROJECT_ROOT)
-
-  const layered = await ensureLayeredAlpineErofs({
-    projectRoot: PROJECT_ROOT,
-    kernelWasmPath,
-    stockAlpinePath: alpineCache,
-    fsdBinaryPath: fsdCached,
-  })
-
-  const coreDigest = createHash('sha256').update(readFileSync(layered.core.erofsPath)).digest('hex').slice(0, 12)
-  const coreFileName = `alpine-core.${coreDigest}.erofs`
-  copyFileSync(layered.core.erofsPath, join(vmDir, coreFileName))
-  const { fsck } = await ensureHostErofsTools(PROJECT_ROOT, process.env.ZIG ?? 'zig')
-  const python = packPython(fsck, layered.core.erofsPath, layered.pythonExtra.erofsPath, distrosDir)
+  const { coreFileName, packages } = await stageGuestPrebuilds(upKernel, vmDir, distrosDir)
+  const coreBytes = statSync(join(vmDir, coreFileName)).size
 
   const ffmpegCoreJsSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core'))
   const ffmpegWasmSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))
@@ -219,27 +200,26 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<number> {
     `${JSON.stringify({
       kernel: `../vm/${kernelName}`,
       kernelBytes: upKernel.byteLength,
-      coreBytes: layered.core.sizeBytes,
+      coreBytes,
       core: `../vm/${coreFileName}`,
-      python,
+      packages,
       ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
       libreoffice: libreofficeEntry,
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
 
-  const fsdSize = readFileSync(fsdCached).byteLength
   console.log(
     `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
-    + `      core layer:   ${coreFileName} (${(layered.core.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB, cached=${String(layered.core.cached)}) → dist/vm/ (Static Assets + SW Cache)\n`
-    + `      on-demand Python packages: ${Object.entries(python.packs).map(([name, pack]) => name + " " + (pack.bytes / 1e6).toFixed(1) + " MB").join(", ")} → dist/distros/python/ (R2)\n`
+    + `      core layer:   ${coreFileName} (${(coreBytes / 1048576).toFixed(2)} MB) → dist/vm/ (Static Assets + SW Cache)\n`
+    + `      on-demand guest packages: ${Object.entries(packages).map(([name, pack]) => name + " " + (pack.bytes / 1e6).toFixed(1) + " MB").join(", ")} → dist/distros/packages/ (R2)\n`
     + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
     + `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)`,
   )
-  return upKernel.byteLength + layered.core.sizeBytes
+  return upKernel.byteLength + coreBytes
 }
 
-const linuxBytes = await packLinuxVmAssets(pkg.dependencies.unkernel)
+const linuxBytes = await packLinuxVmAssets()
 
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')

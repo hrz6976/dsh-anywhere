@@ -57,12 +57,12 @@ export interface WorkspaceFile {
 
 export const VM_ASSET_CACHE = 'dsh-linux-assets-v1'
 
-export type PythonGroup = 'python' | 'packages' | 'documents'
-export interface PythonPackages {
-  links: [PythonGroup, string][]
-  commands: Record<string, PythonGroup>
-  packs: Record<PythonGroup, { url: string; bytes: number; sha256: string }>
+export interface PackagePaths {
+  commands: string[]
+  links: string[]
 }
+
+export type ToolPackages = Record<string, PackagePaths & { url: string; bytes: number; sha256: string }>
 
 export interface DistroManifest {
   readonly distrosBase?: string
@@ -70,7 +70,7 @@ export interface DistroManifest {
   readonly kernelBytes: number
   readonly coreBytes: number
   readonly core: string
-  readonly python: PythonPackages
+  readonly packages: ToolPackages
   readonly ffmpeg?: {
     readonly coreJs: string
     readonly wasm: string

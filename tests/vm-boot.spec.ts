@@ -195,7 +195,7 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     expect((await exec()).stdout.trim()).toBe('Linux')
     for (const [path, count] of counts) {
       if (/\/(unkernel\.|alpine-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
-      expect(path).not.toContain('/distros/python/')
+      expect(path).not.toContain('/distros/packages/')
     }
     await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
     await context.setOffline(true)

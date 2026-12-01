@@ -1,47 +1,46 @@
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
-import type { PythonGroup, PythonPackages } from '../../../shared/protocol.ts'
-import { DownloadProgressTracker, formatByteSize, readResponseBytes } from '../../vm/fetch-progress.ts'
-import { createStderrProgressWriter } from '../../vm/guest-paths.ts'
+import type { ToolPackages } from '../../shared/protocol.ts'
+import { DownloadProgressTracker, formatByteSize, readResponseBytes } from './fetch-progress.ts'
+import { createStderrProgressWriter } from './guest-paths.ts'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
 
 // Launchers run in the original process namespace. A tool first used inside bwrap
 // therefore keeps its original cwd, pipes and filesystem restrictions.
-export function pythonLaunchers(spec: PythonPackages): string {
+export function packageLaunchers(packages: ToolPackages): string {
+  const launcher = '/run/dsh-tools/launch'
   const lines = ['mkdir -p /data/dsh-tools /run/dsh-tools']
-  for (const [group, pack] of Object.entries(spec.packs)) {
-    lines.push('ln -sfn ' + quote('/data/dsh-tools/' + pack.sha256) + ' ' + quote('/run/dsh-tools/' + group))
-  }
-  const parents = new Set(spec.links.map(([, path]) => '/' + path.slice(0, path.lastIndexOf('/'))))
-  lines.push('mkdir -p ' + [...parents].map(quote).join(' '))
-  for (const [group, path] of spec.links) {
-    const dst = '/' + path
-    lines.push('ln -sfn ' + quote('/run/dsh-tools/' + group + '/' + path) + ' ' + quote(dst))
-  }
-  for (const group of Object.keys(spec.packs) as PythonGroup[]) {
-    const launcher = '/run/dsh-tools/start-' + group
-    const script = [
-      '#!/bin/sh',
-      '[ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python || exit $?',
-      ...(group === 'python' ? [] : [`[ -d /run/dsh-tools/${group} ] || /run/kw/bin/dsh-prepare ${group} || exit $?`]),
-      'export PYTHONHOME=/usr',
-      'exec /run/dsh-tools/' + group + '/usr/bin/"${0##*/}" "$@"',
-    ].join('\n')
-    lines.push("printf '%s\\n' " + quote(script) + ' > ' + launcher, 'chmod 755 ' + launcher)
-    for (const [name, owner] of Object.entries(spec.commands)) {
-      if (owner === group) lines.push('ln -sfn ' + launcher + ' ' + quote('/usr/bin/' + name))
+  const parents = new Set(Object.values(packages).flatMap(pkg => pkg.links.map(path => '/' + path.slice(0, path.lastIndexOf('/')))))
+  if (parents.size) lines.push('mkdir -p ' + [...parents].map(quote).join(' '))
+  const cases: string[] = []
+  for (const [name, pkg] of Object.entries(packages)) {
+    const root = '/run/dsh-tools/' + name
+    lines.push('ln -sfn ' + quote('/data/dsh-tools/' + pkg.sha256) + ' ' + quote(root))
+    for (const path of pkg.links) {
+      lines.push('ln -sfn ' + quote(root + '/' + path) + ' ' + quote('/' + path))
     }
+    if (pkg.commands.length) cases.push(pkg.commands.map(quote).join('|') + ') pkg=' + quote(name) + ' ;;')
+    for (const cmd of pkg.commands) lines.push('ln -sfn ' + launcher + ' ' + quote('/usr/bin/' + cmd))
   }
+  // The base archive also supplies shared libraries used by native tools.
+  const script = [
+    '#!/bin/sh', 'set -e', 'cmd=${0##*/}', 'case "$cmd" in', ...cases, '*) exit 127 ;;', 'esac',
+    '[ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python',
+    '[ -d "/run/dsh-tools/$pkg" ] || /run/kw/bin/dsh-prepare "$pkg"',
+    'export PYTHONHOME=/usr',
+    'exec "/run/dsh-tools/$pkg/usr/bin/$cmd" "$@"',
+  ].join('\n')
+  lines.push("printf '%s\n' " + quote(script) + ' > ' + launcher, 'chmod 755 ' + launcher)
   return lines.join('\n')
 }
 
-export function pythonCommands(spec: PythonPackages, urlFor: (path: string) => string, getKernel: () => Pick<WorkerKernel, 'exec'>): CommandsOption {
-  const pending = new Map<PythonGroup, Promise<void>>()
-  async function install(group: PythonGroup, log: (line: string) => void) {
-    const pack = spec.packs[group]
+export function packageCommands(packages: ToolPackages, urlFor: (path: string) => string, getKernel: () => Pick<WorkerKernel, 'exec'>): CommandsOption {
+  const pending = new Map<string, Promise<void>>()
+  async function install(group: string, log: (line: string) => void) {
+    const pack = packages[group]
     const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + group], { user: 'root' })
     if (installed.exitCode === 0) return
-    const label = group === 'python' ? 'Python runtime' : group === 'packages' ? 'Python packages' : 'PDF tools and fonts'
+    const label = group
     const tracker = new DownloadProgressTracker('[dsh]', label, log)
     tracker.start()
     const response = await fetch(urlFor(pack.url), { cache: 'force-cache' })
@@ -66,7 +65,7 @@ export function pythonCommands(spec: PythonPackages, urlFor: (path: string) => s
   }
   return { 'dsh-prepare': async ctx => {
     const group = ctx.args[0]
-    if (group !== 'python' && group !== 'packages' && group !== 'documents') return 2
+    if (!group || !Object.hasOwn(packages, group)) return 2
     const progress = createStderrProgressWriter(ctx.stderr)
     try {
       let task = pending.get(group)

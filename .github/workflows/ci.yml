@@ -30,10 +30,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
       # The prepared upstream tree (patched sources, node_modules, built lib/ and apps/web/dist) is what
       # `tsdown` and `pack-dist` read, and it only changes with the submodule pin or the patch.
       - name: Upstream cache key
@@ -74,11 +70,10 @@ jobs:
 
       - uses: actions/cache@v4
         with:
-          path: node_modules/.cache/dsh-vm
-          key: dsh-vm-${{ runner.os }}-${{ hashFiles('src/guest/dsh-fsd.c', 'scripts/build-alpine-erofs.ts', 'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts', 'package-lock.json') }}
-          restore-keys: |
-            dsh-vm-${{ runner.os }}-
+          path: node_modules/.cache/dsh-vm/libreoffice-wasm/fonts
+          key: office-fonts-${{ hashFiles('scripts/stage-office-fonts.ts') }}
 
+      - run: npm run prebuilds:check
       - run: npm run typecheck
       - run: npm run build
         env:
