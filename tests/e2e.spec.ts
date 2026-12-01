@@ -593,7 +593,9 @@ test.describe('chrome-only', () => {
   })
 
   test('python', { tag: '@network' }, async ({ page }) => {
-    test.setTimeout(150_000)
+    // Keep the cold install and network checks in the foreground until the test deadline.
+    const timeoutMs = 240_000
+    test.setTimeout(timeoutMs)
     const script = [
       'printf "import json, tempfile, numpy as np\\nopen(\'py.json\',\'w\').write(json.dumps({\'s\': int(np.arange(5).sum())}))\\nwith tempfile.NamedTemporaryFile(\'w\', delete=False) as f: f.write(\'tmp-ok\')\\nopen(\'/tmp/py_out.txt\',\'w\').write(open(\'/tmp/py_in.txt\').read())\\n" > /tmp/t.py',
       'printf "你好世界" > /tmp/py_in.txt',
@@ -609,7 +611,7 @@ test.describe('chrome-only', () => {
       'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
     ].join('\n')
     const results = await mockModel(page, [
-      [{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script } }],
+      [{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script, timeoutMs } }],
       [
         { type: 'tool_use', id: 'par-1', name: 'bash', input: { description: 'p1', command: 'echo \'{"k":"v1"}\' | python3 -m json.tool && python3 -c "import sys; sys.stdout.close()"' } },
         { type: 'tool_use', id: 'par-2', name: 'bash', input: { description: 'p2', command: 'python3 -c "import sys; sys.path.insert(0, \'/nonexistent\'); print(\'par2-ok\')"' } },
@@ -619,7 +621,7 @@ test.describe('chrome-only', () => {
     ])
     await onboard(page)
     await send(page, 'python')
-    await expect.poll(() => results.length, { timeout: 120_000 }).toBeGreaterThanOrEqual(4)
+    await expect.poll(() => results.length, { timeout: timeoutMs }).toBeGreaterThanOrEqual(4)
     expect(results[0]!.error).toBe(false)
     expect(results[0]!.text).toContain('{"s": 10}')
     expect(results[0]!.text).toContain('你好世界')
