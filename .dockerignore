@@ -1,0 +1,15 @@
+# Keep WispContainer Docker build context minimal (~350 KB instead of 4+ GB)
+*
+!package.json
+!package-lock.json
+!src/
+src/*
+!src/edge/
+src/edge/*
+!src/edge/wisp-server.mjs
+!container/
+container/*
+!container/wisp/
+container/wisp/*
+!container/wisp/server.mjs
+!container/wisp/Dockerfile
