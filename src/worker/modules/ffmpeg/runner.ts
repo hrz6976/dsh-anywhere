@@ -37,7 +37,7 @@ interface EmscriptenFs {
   ): void
   mkdirTree(path: string): void
   chdir(path: string): void
-  writeFile(path: string, data: Uint8Array): void
+  writeFile(path: string, data: Uint8Array, opts: { canOwn: boolean }): void
   readFile(path: string): Uint8Array
   readdir(path: string): string[]
   lstat(path: string): { mode: number; mtime: Date }
@@ -214,7 +214,7 @@ export async function runFfmpegInMemory(req: FfmpegRunRequest): Promise<FfmpegRu
   }
   for (const file of req.files) {
     core.FS.mkdirTree(parentDir(file.path))
-    core.FS.writeFile(file.path, file.data)
+    core.FS.writeFile(file.path, file.data, { canOwn: true })
     // MEMFS updates the timestamp on truncate or write, even for same-size overwrites.
     core.FS.utime(file.path, STAGED_SENTINEL_TS, STAGED_SENTINEL_TS)
     staged.add(file.path)
