@@ -337,7 +337,6 @@ const { count, size, warnings } = await injectManifest({
   globIgnores: ['assets/langs/**'],
   additionalManifestEntries: [
     ...pageAssets,
-    { url: './', revision: buildDigest },
     { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
     { url: versioned('./dsh-browser/worker.js'), revision: null },
     { url: versioned(`./vfs/${IMAGE_FILE_NAME}`), revision: null },

@@ -2,7 +2,7 @@
  * PWA Service Worker for dsh-browser.
  *
  * Precache entries (with revision hashes) are injected at build time by `workbox-build`'s
- * `injectManifest` (`self.__WB_MANIFEST`). Never intercepts `/_relay/*` or `/oauth/callback`.
+ * `injectManifest` (the Workbox manifest placeholder). Never intercepts `/_relay/*` or `/oauth/callback`.
  */
 type SwManifestEntry = string | { url: string; revision: string | null }
 
@@ -29,9 +29,11 @@ sw.addEventListener('install', (event) => {
       const url = new URL(typeof entry === 'string' ? entry : entry.url, sw.registration.scope)
       try {
         const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })
-        if (res.ok) await cache.put(url, res)
-      } catch {
-        // Non-fatal during install; runtime fetch handler fills cache on demand.
+        if (!res.ok) throw new Error(`Precache failed for ${url.pathname}: HTTP ${res.status}`)
+        await cache.put(url, res)
+      } catch (error) {
+        // Only activate a version with a complete boot path; optional artwork can fill on use.
+        if (/\.(?:html|js|css|json|tar\.gz)$/.test(url.pathname)) throw error
       }
     }))
     await sw.skipWaiting()
@@ -92,14 +94,18 @@ sw.addEventListener('fetch', (event) => {
     return
   }
 
-  // Navigation requests: network-first (revalidating HTML), falling back to cached index.html offline.
+  // Serve this controller's installed shell. Registration checks independently for a new build.
   if (req.mode === 'navigate') {
+    const scope = new URL(sw.registration.scope)
+    if (url.pathname !== scope.pathname && url.pathname !== scope.pathname + 'index.html') return
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME)
       const indexUrl = new URL('./index.html', sw.registration.scope).href
+      const installed = await cache.match(indexUrl)
+      if (installed) return installed
       try {
         const res = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
-        if (res.ok) void cache.put(indexUrl, res.clone())
+        if (res.ok) event.waitUntil(cache.put(indexUrl, res.clone()).catch(() => {}))
         return res
       } catch {
         return (await cache.match(indexUrl)) ?? new Response('Offline — app shell not cached yet.', { status: 503 })
@@ -115,7 +121,7 @@ sw.addEventListener('fetch', (event) => {
     if (cached) return cached
     try {
       const res = await fetch(req)
-      if (res.ok) void cache.put(req.url, res.clone())
+      if (res.ok) event.waitUntil(cache.put(req.url, res.clone()).catch(() => {}))
       return res
     } catch {
       return new Response('Offline', { status: 503, statusText: 'Offline' })

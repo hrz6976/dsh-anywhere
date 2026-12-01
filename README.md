@@ -73,7 +73,7 @@ cannot resolve DNS). The terminal's `node-pty` is a line-disciplined shim over t
 | Account sign-in: platform.deepseek.com has no CORS; OAuth needs a loopback redirect | relay + loopback callback rewrite + callback replay (`account-bridge.ts`, page and Worker) |
 | Installing plugins failed: bundles missing from the image | build packs every optional and connector bundle (except native-only Tencent Meeting) |
 | Settings edits lost on reload (`home/cordis.patch.yml` was not mirrored) | mirrored; restored only if it still carries the browser platform rows |
-| Returning visitors kept a stale build | build-digest query on bootstrap/Worker/image URLs; SW revalidates navigations |
+| Returning visitors kept a stale build | installed shell served from Cache Storage, with SW update checks |
 | Floating "OPFS" pill covered the send button / plugin toggles and sat above dialogs | replaced by the native `browser-workspace` UI plugin |
 
 ## Develop
