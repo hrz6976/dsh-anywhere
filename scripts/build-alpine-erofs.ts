@@ -743,7 +743,11 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
   const fontFaces = await ensureOfficeFonts()
   const fontRoot = join(opts.projectRoot, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
   const fontConfig = fontsConfXml('/usr/share/fonts/dsh', '/usr/lib/fontconfig/cache')
-  const fontHash = createHash('sha256').update(fontConfig)
+  const mplSettings = {
+    'font.sans-serif': 'Noto Sans SC, Carlito, Liberation Sans, DejaVu Sans',
+    'axes.unicode_minus': 'False',
+  }
+  const fontHash = createHash('sha256').update(fontConfig).update(JSON.stringify(mplSettings))
   for (const { file } of fontFaces) fontHash.update(file).update(readFileSync(join(fontRoot, file)))
   const pyHash = createHash('sha256')
     .update(JSON.stringify({
@@ -890,7 +894,8 @@ FONTCONF
         fc-cache -f
         test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'
         for rc in /usr/lib/python3.*/site-packages/matplotlib/mpl-data/matplotlibrc; do
-          printf '\nfont.sans-serif: Noto Sans SC, Carlito, Liberation Sans, DejaVu Sans\naxes.unicode_minus: False\n' >> "$rc"
+          ${Object.entries(mplSettings).map(([key, value]) =>
+            `sed -i 's/^#* *${key.replace('.', '[.]')}:.*$/${key}: ${value}/' "$rc"`).join('\n          ')}
         done
 
         # Trim heavy test suites & sample data from site-packages
