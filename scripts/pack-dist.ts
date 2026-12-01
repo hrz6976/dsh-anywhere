@@ -153,7 +153,7 @@ for (const archive of packResult.lazyArchives) {
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
 // 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and on-demand Python packages
-async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
+async function packLinuxVmAssets(unkernelVersion: string): Promise<number> {
   const {
     buildUpKernelWasm,
     ensureLayeredAlpineErofs,
@@ -236,9 +236,10 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
     + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
     + `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)`,
   )
+  return upKernel.byteLength + layered.core.sizeBytes
 }
 
-await packLinuxVmAssets(pkg.dependencies.unkernel)
+const linuxBytes = await packLinuxVmAssets(pkg.dependencies.unkernel)
 
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
@@ -276,7 +277,7 @@ const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWord
 html = html.replace('<body>', '<body>' + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
   .replace('IMAGE_URL', `./vfs/${imageName}`)
-  .replace('IMAGE_BYTES', String(packResult.image.byteLength))
+  .replace('STARTUP_BYTES', String(packResult.image.byteLength + linuxBytes))
   .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
 

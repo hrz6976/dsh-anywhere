@@ -182,7 +182,12 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     const addr = server.address()
     if (!addr || typeof addr === 'string') throw new Error('Missing test server port')
     await page.goto(`http://127.0.0.1:${addr.port}/`, { waitUntil: 'commit' })
-    await expect.poll(() => totals.size).toBe(3)
+    const bar = page.locator('#boot-progress progress')
+    await expect(bar).toHaveCount(1)
+    // Only one byte per transfer can reach the browser until all three are in flight.
+    await expect(bar).toHaveJSProperty('value', 3)
+    expect(totals.size).toBe(3)
+    await expect(bar).toHaveJSProperty('max', [...totals.values()].reduce((sum, size) => sum + size, 0))
     resume()
     await page.locator('[data-composer-input]').waitFor()
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null)

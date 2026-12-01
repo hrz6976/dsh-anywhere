@@ -5,12 +5,12 @@ import type { ControlClient } from './control.ts'
 // Before the UI's locale service exists the only signal is the browser language, as in the browser-workspace plugin.
 const T = /^zh\b/i.test(navigator.language)
   ? {
-      runtime: '正在启动', storage: '正在加载存储', download: '正在下载运行时', unpack: '正在解压运行时',
+      runtime: '正在启动', storage: '正在加载存储', download: '正在加载启动资源', unpack: '正在解压运行时',
       restore: '正在恢复工作区', host: '正在启动插件', client: '正在准备界面',
       failed: '启动失败', workerError: '无法加载运行时 Worker。',
     }
   : {
-      runtime: 'Starting up', storage: 'Opening local storage', download: 'Fetching the runtime', unpack: 'Unpacking the runtime',
+      runtime: 'Starting up', storage: 'Opening local storage', download: 'Loading startup files', unpack: 'Unpacking the runtime',
       restore: 'Restoring your workspace', host: 'Starting plugins', client: 'Preparing the interface',
       failed: 'Startup failed', workerError: 'Could not load the runtime worker.',
     }
@@ -31,19 +31,22 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   status.textContent = T.runtime
   performance.mark('dsh:runtime')
 
+  const loaded = { vfs: 0, kernel: 0, alpine: 0 }
+  function recordBytes(asset: keyof typeof loaded, bytes: number): void {
+    if (phase === 'error') return
+    loaded[asset] = Math.max(loaded[asset], bytes)
+    bar.value = loaded.vfs + loaded.kernel + loaded.alpine
+    detail.textContent = (bar.value / 1e6).toFixed(1) + ' / ' + (bar.max / 1e6).toFixed(1) + ' MB'
+  }
+
   function update(next: 'storage' | 'download' | 'unpack' | 'restore' | 'host' | 'client', bytes?: number): void {
     if (phase === 'error' || (phase === 'client' && next !== 'client')) return
     if (next !== phase) {
       phase = next
       performance.mark('dsh:' + next)
       status.textContent = T[next]
-      bar.removeAttribute('value')
-      detail.textContent = ''
     }
-    if (bytes !== undefined) {
-      bar.value = bytes
-      detail.textContent = (bytes / 1e6).toFixed(1) + ' / ' + (bar.max / 1e6).toFixed(1) + ' MB'
-    }
+    if (bytes !== undefined) recordBytes('vfs', bytes)
   }
   function fail(message: string): void {
     phase = 'error'
@@ -56,6 +59,7 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   worker.addEventListener('error', onError)
   const unsubscribe = ctrl.onEvent(event => {
     if (event.event === 'boot') update(event.phase, event.bytes)
+    if (event.event === 'vm-asset') recordBytes(event.asset, event.loaded)
     if (event.event === 'boot-error') fail(event.message)
   })
   const observer = new MutationObserver(() => {
