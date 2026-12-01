@@ -28,7 +28,7 @@ export async function resolveOfficeWasmBaseUrl(): Promise<string> {
   try {
     const manifest = await getDistroManifest()
     if (manifest.libreoffice?.base) {
-      const base = resolveDistrosUrl(manifest.libreoffice.base, self.location.href)
+      const base = resolveDistrosUrl(manifest.libreoffice.base, self.location.href, manifest.distrosBase)
       return base.endsWith('/') ? base : `${base}/`
     }
   } catch {

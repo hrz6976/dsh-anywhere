@@ -7,6 +7,7 @@
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -198,21 +199,18 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   copyFileSync(ffmpegCoreJsSrc, join(distrosDir, ffmpegRelJs))
   copyFileSync(ffmpegWasmSrc, join(distrosDir, ffmpegRelWasm))
 
-  const loCacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
-  let libreofficeEntry: { base: string } | undefined
-  if (existsSync(join(loCacheDir, 'prebuilds.json'))) {
-    const loHash = createHash('sha256')
-      .update(readFileSync(join(loCacheDir, 'prebuilds.json')))
-      .update(readFileSync(join(loCacheDir, 'assets/soffice.cjs')))
-      .update(readFileSync(join(loCacheDir, 'assets/soffice.data.js.metadata')))
-      .digest('hex')
-      .slice(0, 12)
-    const loRelDir = `wasm/libreoffice.${loHash}`
-    const loDestDir = join(distrosDir, loRelDir)
-    mkdirSync(loDestDir, { recursive: true })
-    cpSync(loCacheDir, loDestDir, { recursive: true })
-    libreofficeEntry = { base: `${loRelDir}/` }
-  }
+  const engineArchive = join(PROJECT_ROOT, 'prebuilds/libreoffice-wasm.tar.gz')
+  const { ensureOfficeFonts } = await import('./stage-office-fonts.ts')
+  const fontFaces = await ensureOfficeFonts()
+  const fontRoot = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
+  const loHash = createHash('sha256').update(readFileSync(engineArchive))
+  for (const { file } of fontFaces) loHash.update(file).update(readFileSync(join(fontRoot, file)))
+  const loRelDir = `wasm/libreoffice.${loHash.digest('hex').slice(0, 12)}`
+  const loDest = join(distrosDir, loRelDir)
+  mkdirSync(join(loDest, 'fonts'), { recursive: true })
+  execFileSync('tar', ['-xzf', engineArchive, '-C', loDest])
+  for (const { file } of fontFaces) copyFileSync(join(fontRoot, file), join(loDest, file))
+  const libreofficeEntry = { base: `${loRelDir}/` }
 
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
@@ -220,7 +218,8 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
       core: `../vm/${coreFileName}`,
       pythonExtra: pyFileName,
       ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
-      ...(libreofficeEntry !== undefined ? { libreoffice: libreofficeEntry } : {}),
+      libreoffice: libreofficeEntry,
+      ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
 
@@ -230,7 +229,7 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
     + `      core layer:   ${coreFileName} (${(layered.core.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB, cached=${String(layered.core.cached)}) → dist/vm/ (Static Assets + SW Cache)\n`
     + `      python layer: ${pyFileName} (${(layered.pythonExtra.sizeBytes / 1048576).toFixed(2)} MB, lazy prefetch=0, cached=${String(layered.pythonExtra.cached)}) → dist/distros/ (R2)\n`
     + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
-    + (libreofficeEntry !== undefined ? `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)` : ''),
+    + `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)`,
   )
 }
 
@@ -241,6 +240,7 @@ console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Work
 const outAssetDir = join(DIST_DIR, 'dsh-browser')
 const buildDigest = createHash('sha256')
   .update(readFileSync(imageOut))
+  .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))

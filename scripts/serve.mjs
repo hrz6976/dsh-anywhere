@@ -8,7 +8,7 @@
  * Env: PORT (4173), HOST (127.0.0.1), BASE_PREFIX ('' by default).
  */
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize, resolve } from 'node:path'
 import { Readable } from 'node:stream'
@@ -106,6 +106,14 @@ const server = createServer(async (req, res) => {
   }
   try {
     const filePath = join(DIST_DIR, rel)
+    if (rel === 'vm/distro-manifest.json') {
+      // The preview server serves the downloaded build's distro files itself.
+      const manifest = JSON.parse(await readFile(filePath, 'utf8'))
+      delete manifest.distrosBase
+      res.writeHead(200, { 'content-type': MIME['.json'], 'cache-control': 'no-cache' })
+      res.end(JSON.stringify(manifest))
+      return
+    }
     const info = await stat(filePath)
     if (!info.isFile()) throw new Error('not a file')
     const contentType = MIME[extname(rel)] ?? (rel === 'open-in-app/apps' ? MIME['.json'] : 'application/octet-stream')

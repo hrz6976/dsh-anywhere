@@ -54,19 +54,19 @@ export interface WorkspaceFile {
 }
 
 export interface DistroManifest {
+  readonly distrosBase?: string
   readonly core: string
   readonly pythonExtra: string
   readonly ffmpeg?: {
     readonly coreJs: string
     readonly wasm: string
   }
-  readonly libreoffice?: {
+  readonly libreoffice: {
     readonly base: string
   }
 }
 
 declare const __DSH_RELAY__: string | undefined
-declare const __DSH_DISTROS_BASE__: string | undefined
 
 /**
  * Relay base for the Wisp v1 TCP-over-WebSocket proxy (`/_relay/wisp/`), served same-origin at
@@ -81,11 +81,9 @@ export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ :
  * configured (0 Worker invocations + native Cloudflare Edge Range Slicing); empty defaults to
  * same-origin `../distros/` relative to `dsh-host`.
  */
-export const DISTROS_BASE: string = typeof __DSH_DISTROS_BASE__ === 'string' ? __DSH_DISTROS_BASE__ : ''
-
-export function resolveDistrosUrl(relPath: string, workerLocationHref: string): string {
+export function resolveDistrosUrl(relPath: string, workerLocationHref: string, distrosBase = ''): string {
   const cleanRel = relPath.replace(/^\/+/, '')
-  const trimmedBase = DISTROS_BASE.replace(/\/+$/, '')
+  const trimmedBase = distrosBase.replace(/\/+$/, '')
   if (trimmedBase !== '') {
     const absBase = trimmedBase.startsWith('/')
       ? `${new URL(workerLocationHref).origin}${trimmedBase}/`

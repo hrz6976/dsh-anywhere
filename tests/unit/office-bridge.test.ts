@@ -6,7 +6,7 @@
  * - Verifies sandbox write protection (`EROFS`) and idle Worker auto-termination (`0 B` idle RAM)
  * - Runs full single-threaded WASM `recalculate` & `renderImages` assertions when `soffice.wasm` is staged
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -23,17 +23,7 @@ import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(join(ROOT, 'dist/vm/distro-manifest.json'), 'utf8')) as DistroManifest
-const LO_DIST_DIR = manifest.libreoffice?.base
-  ? join(ROOT, 'dist/distros', manifest.libreoffice.base)
-  : ''
-const LO_CACHE_DIR = join(ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
-const HAS_LO_WASM = (LO_DIST_DIR !== '' && existsSync(join(LO_DIST_DIR, 'prebuilds.json')))
-  || existsSync(join(LO_CACHE_DIR, 'prebuilds.json'))
-const OFFICE_WASM_URL = existsSync(join(LO_CACHE_DIR, 'prebuilds.json'))
-  ? pathToFileURL(`${LO_CACHE_DIR}/`).href
-  : LO_DIST_DIR !== '' && existsSync(join(LO_DIST_DIR, 'prebuilds.json'))
-    ? pathToFileURL(`${LO_DIST_DIR.replace(/\/+$/, '')}/`).href
-    : ''
+const OFFICE_WASM_URL = pathToFileURL(join(ROOT, 'dist/distros', manifest.libreoffice.base) + '/').href
 
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
@@ -153,7 +143,7 @@ doc.save("/workspaces/default/report.docx")
     expect(isOfficeWorkerAlive()).toBe(false)
   })
 
-  it.runIf(HAS_LO_WASM)('runs single-threaded LibreOffice WASM formula recalculation and direct PNG rendering without SharedArrayBuffer', async () => {
+  it('runs single-threaded LibreOffice WASM formula recalculation and direct PNG rendering without SharedArrayBuffer', async () => {
     const mkXlsx = await vm.exec(
       'python3',
       [
@@ -208,7 +198,7 @@ print("RECALC_VAL", wb["Budget"]["A3"].value)
     expect(Array.from(pngMagic.bytes)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   })
 
-  it.runIf(HAS_LO_WASM)('maps Calibri/Times/微软雅黑/宋体/楷体 to metric-compatible & CJK fonts in PDF and renders Chinese glyphs to PNG', async () => {
+  it('maps Calibri/Times/微软雅黑/宋体/楷体 to metric-compatible & CJK fonts in PDF and renders Chinese glyphs to PNG', async () => {
     const mkCjk = await vm.exec(
       'python3',
       [

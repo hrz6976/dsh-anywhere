@@ -81,8 +81,8 @@ cannot resolve DNS). The terminal's `node-pty` is a line-disciplined shim over t
 ## Develop
 
 ```bash
-git submodule update --init vendor/deepseek-harness
-npm run patch:upstream  # apply patches/deepseek-harness.patch to vendor/deepseek-harness (idempotent)
+git submodule update --init
+npm run patch:upstream  # apply tracked patches to the pinned submodules
 npm run build           # dist/ (needs a built vendor/deepseek-harness, or DSH_REPO_ROOT)
 npm run serve           # http://127.0.0.1:4173/ — includes same-origin /_relay + /oauth/callback
 npm run dev:edge        # local Cloudflare Workers preview (wrangler dev)
@@ -97,11 +97,11 @@ Playwright's WebKit shares OPFS across profiles. Tests tagged `@network` reach l
 
 ## CI and deployment (`.github/workflows/ci.yml`)
 
-Every push and pull request: typecheck, build, then Playwright per project (chrome, webkit) in parallel
-jobs, plus the `@network` tests as a non-blocking job. A push to `main` that passes deploys to
-Cloudflare Workers (needs the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets).
-The prepared upstream tree is cached on the submodule commit + `patches/deepseek-harness.patch`, so
-upstream's `pnpm install` + `build:artifacts` only runs when either changes.
+Pushes to `main` and pull requests run typechecking, VM and Cloudflare tests, and Chrome and WebKit end-to-end tests. Browser tests serve the newly built distro files locally. Network-tagged tests run separately and are advisory.
+
+A passing push to `main` uploads the distro files to R2 and deploys the same site artifact to Cloudflare Workers. The production environment needs `CLOUDFLARE_API_TOKEN` with R2 and Workers deployment access and `CLOUDFLARE_ACCOUNT_ID`. Pushes deploy the site with the existing Wisp container. A manual run on `main` also applies the container configuration.
+
+The tracked `prebuilds/libreoffice-wasm.tar.gz` contains the single-threaded Office engine and its runtime manifest. It is the build output of the pinned `vendor/dsh-libreoffice-kit` source with `patches/dsh-libreoffice-kit.patch`. To replace it after rebuilding that engine, run `npx tsx scripts/stage-office-fonts.ts` on the staged runtime, then archive `assets/` and `prebuilds.json` from `node_modules/.cache/dsh-vm/libreoffice-wasm/`. The project stages fonts separately, takes FFmpeg and the kernel from npm, and builds both EROFS images from source.
 
 ## DeepSeek account sign-in and the same-origin edge relay
 

@@ -157,7 +157,7 @@ async function bootOnce(): Promise<RunningVm> {
   }
   const manifest = await getDistroManifest()
   if (manifest.libreoffice?.base) {
-    const loBase = resolveDistrosUrl(manifest.libreoffice.base, self.location.href)
+    const loBase = resolveDistrosUrl(manifest.libreoffice.base, self.location.href, manifest.distrosBase)
     setOfficeWasmBaseUrl(loBase.endsWith('/') ? loBase : `${loBase}/`)
   }
   const net = buildNetSpec()
@@ -172,14 +172,14 @@ async function bootOnce(): Promise<RunningVm> {
         distro: assetUrl(manifest.core),
         disks: [
           { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
-          createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href)),
+          createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href, manifest.distrosBase)),
         ],
         commands: {
           ...createFfmpegCommands({
             getFsClient: getGuestFsClient,
             getWasmUrls: () => ({
-              coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href),
-              wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href),
+              coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href, manifest.distrosBase),
+              wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href, manifest.distrosBase),
             }),
           }),
           ...createOfficeCommands({

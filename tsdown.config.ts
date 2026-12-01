@@ -67,10 +67,8 @@ const workerPlugins = [
 ]
 
 const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
-const DISTROS_BASE = (process.env.DSH_DISTROS_BASE ?? '').replace(/\/+$/, '')
 const define = {
   __DSH_RELAY__: JSON.stringify(RELAY),
-  __DSH_DISTROS_BASE__: JSON.stringify(DISTROS_BASE),
 }
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
 const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
