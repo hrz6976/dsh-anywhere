@@ -16,10 +16,11 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
-import { resolveDistrosUrl, resolveRelayBase, type DistroManifest } from '../../shared/protocol.ts'
+import { resolveDistrosUrl, type DistroManifest } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createPythonLayerDisk, MOUNT_PYTHON_LAYER_SNIPPET } from '../modules/python/index.ts'
+import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { GuestFsClient } from './fs-client.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
@@ -121,20 +122,16 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
 }
 
 function buildNetSpec(): NetSpec | undefined {
-  const relayBase = resolveRelayBase(self.location.origin)
-  if (relayBase === '') return undefined
-  const wispUrl = new URL(`${relayBase}/wisp/`)
-  wispUrl.protocol = wispUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  const wispUrl = getEffectiveWispUrl()
+  if (wispUrl === '') return undefined
   return {
     kind: 'net',
     backend: {
       kind: 'wisp',
-      servers: [wispUrl.href],
+      servers: [wispUrl],
       routes: {
-        'dl-cdn.alpinelinux.org': `${relayBase}/pkg/alpine`,
-        'registry.npmjs.org': `${relayBase}/pkg/npm`,
-        'pypi.org': `${relayBase}/pkg/pypi`,
-        'files.pythonhosted.org': `${relayBase}/pkg/pypi-files`,
+        'registry.npmjs.org': 'https://registry.npmjs.org',
+        'pypi.org': 'https://pypi.org',
       },
     },
   }

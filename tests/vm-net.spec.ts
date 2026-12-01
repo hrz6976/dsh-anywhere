@@ -1,10 +1,11 @@
 /**
  * Layer 2 E2E verification for Linux VM networking over `/_relay/wisp/` (`@mercuryworkshop/wisp-js/server`)
- * and `/_relay/pkg/*` allowlisted package mirror proxy:
+ * and direct CORS `fetchRoutes`:
  *
- * 1. `/_relay/pkg/*` streams allowlisted Alpine mirror (`GET`), rejects unknown repo (`403`), and rejects `POST` (`405`).
+ * 1. Legacy HTTP proxy endpoints (`/_relay/fetch`, `/_relay/pkg/*`) are gone (`404`), while `/_relay/wisp/` enforces `426` on plain HTTP.
  * 2. Inside the browser Linux VM (`unkernel`), `curl https://example.com` succeeds over Wisp TCP (end-to-end TLS).
- * 3. Built-in Wisp SSRF blocks prevent guest TCP connections to loopback (`127.0.0.1`) and link-local (`169.254.169.254`).
+ * 3. Plain-HTTP `fetchRoute` for CORS-enabled `http://pypi.org/pypi/tabulate/json` goes directly through browser `fetch` (no Worker relay).
+ * 4. Built-in Wisp SSRF blocks prevent guest TCP connections to link-local/metadata (`169.254.169.254`).
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,7 +50,7 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
   },
 })
 
-test('Layer 2: /_relay/pkg proxy, guest HTTPS over /_relay/wisp/, and Wisp SSRF blocking', { tag: '@network' }, async ({ page, browserName }) => {
+test('Layer 2: Wisp-only gateway, direct CORS fetchRoute, guest HTTPS over /_relay/wisp/, and Wisp SSRF blocking', { tag: '@network' }, async ({ page, browserName }) => {
   test.setTimeout(90_000)
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
@@ -57,16 +58,16 @@ test('Layer 2: /_relay/pkg proxy, guest HTTPS over /_relay/wisp/, and Wisp SSRF 
   const status = await page.evaluate(() => (globalThis as unknown as NetTestWindow).__DSH_BROWSER__.vmStatus())
   test.skip(!status.support.ok, `${browserName} lacks Wasm JSPI support`)
 
-  // 1. Verify /_relay/pkg/* allowlist & method enforcement from browser origin.
-  const pkgChecks = await page.evaluate(async () => {
-    const okRes = await fetch('/_relay/pkg/alpine/alpine/v3.24/main/aarch64/APKINDEX.tar.gz', { method: 'HEAD' })
-    const badRepo = await fetch('/_relay/pkg/evil/foo')
-    const badMethod = await fetch('/_relay/pkg/alpine/foo', { method: 'POST' })
-    return { okStatus: okRes.status, badRepoStatus: badRepo.status, badMethodStatus: badMethod.status }
+  // 1. Verify legacy HTTP relay routes are 404 while /_relay/wisp/ returns 426 on non-WebSocket HTTP.
+  const relayChecks = await page.evaluate(async () => {
+    const wispPlain = await fetch('/_relay/wisp/')
+    const legacyFetch = await fetch('/_relay/fetch?url=https%3A%2F%2Fexample.com')
+    const legacyPkg = await fetch('/_relay/pkg/alpine/foo')
+    return { wispStatus: wispPlain.status, fetchStatus: legacyFetch.status, pkgStatus: legacyPkg.status }
   })
-  expect(pkgChecks.okStatus).toBe(200)
-  expect(pkgChecks.badRepoStatus).toBe(403)
-  expect(pkgChecks.badMethodStatus).toBe(405)
+  expect(relayChecks.wispStatus).toBe(426)
+  expect(relayChecks.fetchStatus).toBe(404)
+  expect(relayChecks.pkgStatus).toBe(404)
 
   // 2. Verify guest curl HTTPS works end-to-end through /_relay/wisp/ (TLS terminated inside Linux guest).
   const httpsRes = await page.evaluate(() =>
@@ -77,14 +78,14 @@ test('Layer 2: /_relay/pkg proxy, guest HTTPS over /_relay/wisp/, and Wisp SSRF 
   expect(httpsRes.exitCode, httpsRes.stderr).toBe(0)
   expect(httpsRes.stdout).toContain('Example Domain')
 
-  // 3. Verify guest plain-HTTP fetchRoute for dl-cdn.alpinelinux.org works through /_relay/pkg/alpine.
-  const pkgGuestRes = await page.evaluate(() =>
+  // 3. Verify guest plain-HTTP fetchRoute for CORS-enabled pypi.org goes directly through browser fetch.
+  const pypiDirectRes = await page.evaluate(() =>
     (globalThis as unknown as NetTestWindow).__DSH_BROWSER__.vmExec('curl', [
-      '-sSI', '--max-time', '20', 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz',
+      '-sSI', '--max-time', '20', 'http://pypi.org/pypi/tabulate/json',
     ]),
   )
-  expect(pkgGuestRes.exitCode, pkgGuestRes.stderr).toBe(0)
-  expect(pkgGuestRes.stdout).toMatch(/HTTP\/1\.[01] 200/)
+  expect(pypiDirectRes.exitCode, pypiDirectRes.stderr).toBe(0)
+  expect(pypiDirectRes.stdout).toMatch(/HTTP\/1\.[01] 200/)
 
   // 4. Verify Wisp blocks guest TCP connections to private/link-local/metadata IPs.
   const ssrfRes = await page.evaluate(() =>

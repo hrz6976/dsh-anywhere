@@ -4,9 +4,8 @@
  *
  * - R2 `/distros/*` HTTP Range streaming (`206 Partial Content`, `Content-Range`, `HEAD`, `ETag`,
  *   `immutable`, suffix ranges, `404`, `405`, path traversal `400`).
- * - `/_relay/*` Origin/CORS enforcement, DeepSeek header scrubbing (`platform`/`harness`),
- *   `/_relay/pkg/*` allowlisted package mirror proxy (`alpine`, `npm`, `pypi`, `pypi-files`),
- *   `/_relay/fetch`, and removal of `/_relay/git/*`.
+ * - `/_relay/` Wisp-only gateway: `GET /_relay/` health usage text, and `404` on removed legacy
+ *   HTTP proxy endpoints (`/_relay/fetch`, `/_relay/platform/*`, `/_relay/harness/*`, `/_relay/pkg/*`, `/_relay/git/*`).
  * - `/_relay/wisp/` edge gates (`WISP_DISABLED=1` kill switch, Origin check, `426` non-upgrade,
  *   and routing into the single named `WispContainer` Durable Object `idFromName('wisp')`).
  * - Static `[assets]` serving and loopback-only `/oauth/callback`.
@@ -119,108 +118,30 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
   })
 })
 
-describe('Cloudflare Worker /_relay/* routing, Origin enforcement, and pkg proxy', () => {
-  it('serves health usage text on GET /_relay/', async () => {
+describe('Cloudflare Worker /_relay/* Wisp-only gateway', () => {
+  it('serves Wisp-only usage text on GET /_relay/ and returns 404 for removed HTTP proxy routes', async () => {
     const res = await SELF.fetch('https://dsh.1919114.xyz/_relay/')
     expect(res.status).toBe(200)
     const body = await res.text()
-    expect(body).toContain('/_relay/platform/')
-    expect(body).toContain('/_relay/pkg/<repo>/')
     expect(body).toContain('/_relay/wisp/')
+    expect(body).not.toContain('/_relay/fetch')
+    expect(body).not.toContain('/_relay/platform/')
+    expect(body).not.toContain('/_relay/harness/')
+    expect(body).not.toContain('/_relay/pkg/')
     expect(body).not.toContain('/_relay/git/')
-  })
 
-  it('enforces Origin / same-origin checks and CORS preflight', async () => {
-    const evil = await SELF.fetch('https://dsh.1919114.xyz/_relay/pkg/alpine/index', {
-      headers: { origin: 'https://evil.example' },
-    })
-    expect(evil.status).toBe(403)
-
-    const bare = await SELF.fetch('https://dsh.1919114.xyz/_relay/pkg/alpine/index')
-    expect(bare.status).toBe(403)
-
-    const preflight = await SELF.fetch('https://dsh.1919114.xyz/_relay/platform/api', {
-      method: 'OPTIONS',
-      headers: { origin: 'https://dsh.1919114.xyz', 'access-control-request-headers': 'authorization' },
-    })
-    expect(preflight.status).toBe(204)
-    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://dsh.1919114.xyz')
-  })
-
-  it('scrubs sensitive request/response headers on /_relay/platform/* and removes legacy /_relay/git/*', async () => {
-    let seenUrl = ''
-    let seenHeaders: Headers | null = null
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      seenUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      seenHeaders = new Headers(init?.headers)
-      return new Response(JSON.stringify({ pong: true }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'set-cookie': 'secret=leaked',
-          'x-ds-trace-id': 'trace-123',
-        },
+    for (const removed of [
+      '/_relay/fetch?url=https%3A%2F%2Fexample.com',
+      '/_relay/platform/v1/ping',
+      '/_relay/harness/api/ping',
+      '/_relay/pkg/alpine/index',
+      '/_relay/git/github.com/org/repo/info/refs',
+    ]) {
+      const r = await SELF.fetch(`https://dsh.1919114.xyz${removed}`, {
+        headers: { origin: 'https://dsh.1919114.xyz' },
       })
-    })
-
-    const res = await SELF.fetch('https://dsh.1919114.xyz/_relay/platform/v1/ping?ok=1', {
-      headers: {
-        origin: 'https://dsh.1919114.xyz',
-        cookie: 'client-cookie=drop',
-        authorization: 'Bearer tok',
-      },
-    })
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ pong: true })
-    expect(seenUrl).toBe('https://platform.deepseek.com/v1/ping?ok=1')
-    expect(seenHeaders!.get('cookie')).toBeNull()
-    expect(seenHeaders!.get('origin')).toBeNull()
-    expect(seenHeaders!.get('authorization')).toBe('Bearer tok')
-    expect(res.headers.get('set-cookie')).toBeNull()
-    expect(res.headers.get('x-ds-trace-id')).toBe('trace-123')
-
-    const legacyGit = await SELF.fetch('https://dsh.1919114.xyz/_relay/git/github.com/org/repo/info/refs?service=git-upload-pack', {
-      headers: { origin: 'https://dsh.1919114.xyz' },
-    })
-    expect(legacyGit.status).toBe(404)
-  })
-
-  it('relays allowlisted /_relay/pkg/* mirrors and blocks unknown repos, POST, and non-HTTP /_relay/fetch', async () => {
-    let seenUrl = ''
-    let seenRange: string | null = null
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      seenUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      seenRange = new Headers(init?.headers).get('range')
-      return new Response('apk-index-bytes', {
-        status: 200,
-        headers: { 'content-type': 'application/octet-stream', etag: '"v1"' },
-      })
-    })
-
-    const ok = await SELF.fetch('https://dsh.1919114.xyz/_relay/pkg/alpine/alpine/v3.24/main/aarch64/APKINDEX.tar.gz', {
-      headers: { 'sec-fetch-site': 'same-origin', range: 'bytes=0-15' },
-    })
-    expect(ok.status).toBe(200)
-    expect(await ok.text()).toBe('apk-index-bytes')
-    expect(seenUrl).toBe('https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz')
-    expect(seenRange).toBe('bytes=0-15')
-    expect(ok.headers.get('etag')).toBe('"v1"')
-
-    const badRepo = await SELF.fetch('https://dsh.1919114.xyz/_relay/pkg/evil/file', {
-      headers: { 'sec-fetch-site': 'same-origin' },
-    })
-    expect(badRepo.status).toBe(403)
-
-    const badMethod = await SELF.fetch('https://dsh.1919114.xyz/_relay/pkg/npm/pkg', {
-      method: 'POST',
-      headers: { origin: 'https://dsh.1919114.xyz' },
-    })
-    expect(badMethod.status).toBe(405)
-
-    const badFetch = await SELF.fetch('https://dsh.1919114.xyz/_relay/fetch?url=file:///etc/passwd', {
-      headers: { origin: 'https://dsh.1919114.xyz' },
-    })
-    expect(badFetch.status).toBe(400)
+      expect(r.status, removed).toBe(404)
+    }
   })
 })
 
