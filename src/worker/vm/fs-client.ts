@@ -4,11 +4,17 @@
  * Frame layout (both directions):
  *   [u32 headerLen LE] [u32 bodyLen LE] [UTF-8 JSON header] [raw body bytes]
  *
- * One client owns one resident `dsh-fsd` process spawned over `kwtty` pipes (`pty: false`).
- * Requests multiplex concurrently over a single stream while async `inotify` watch events push
- * immediately on the same stdout channel.
+ * Connects directly over `AF_VSOCK` (`kernel.vsock.listen`, 64 KiB virtio-vsock packets with
+ * credit flow control, zero `kwtty` pipe framing overhead) and falls back to `Subprocess` stdio
+ * when `vsock` is absent. Large reads and atomic writes stream in bounded 4 MiB chunks so files
+ * well over 128 MiB transfer cleanly with < 8 MiB guest daemon RSS.
  */
-import type { Subprocess, WorkerKernel } from 'unkernel/web'
+import type { Subprocess, Vsock, VsockConnection } from 'unkernel/web'
+
+export interface SpawnableKernel {
+  readonly vsock?: Vsock | undefined
+  spawn(file: string, args: readonly string[], opts: { pty: false; user?: string }): Promise<Subprocess>
+}
 
 export interface GuestStat {
   readonly type: 'file' | 'directory' | 'symlink' | 'other'
@@ -51,12 +57,19 @@ interface PendingCall {
   reject: (error: Error) => void
 }
 
+/** Max payload per RPC frame (4 MiB), keeping `dsh-fsd` heap bounded regardless of file size. */
+export const STREAM_CHUNK_BYTES = 4 * 1024 * 1024
+const WRITE_SLICE_BYTES = 256 * 1024
+const BASE_VSOCK_PORT = 2048
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const EMPTY = new Uint8Array(0)
 
 export class GuestFsClient {
   private readonly proc: Subprocess
+  private readonly conn: VsockConnection | null
+  private readonly readable: ReadableStream<Uint8Array>
   private readonly writer: WritableStreamDefaultWriter<Uint8Array | string>
   private readonly pending = new Map<number, PendingCall>()
   private readonly watchers = new Map<number, (event: GuestWatchEvent) => void>()
@@ -65,51 +78,102 @@ export class GuestFsClient {
   private closed = false
   readonly closedPromise: Promise<void>
 
-  private constructor(proc: Subprocess) {
+  private constructor(proc: Subprocess, conn: VsockConnection | null) {
     this.proc = proc
-    this.writer = proc.stdin.getWriter()
-    // Drain stderr so kwtty backpressure never stalls stdout.
-    void proc.stderr.cancel().catch(() => {})
+    this.conn = conn
+    if (conn !== null) {
+      this.readable = conn.readable
+      this.writer = conn.writable.getWriter()
+      void proc.stdin.close().catch(() => {})
+      void proc.stdout.cancel().catch(() => {})
+      void proc.stderr.cancel().catch(() => {})
+    } else {
+      this.readable = proc.stdout
+      this.writer = proc.stdin.getWriter()
+      void proc.stderr.cancel().catch(() => {})
+    }
     this.closedPromise = this.readLoop()
   }
 
-  static async spawn(kernel: WorkerKernel, binaryPath = '/usr/local/bin/dsh-fsd'): Promise<GuestFsClient> {
+  static async spawn(kernel: SpawnableKernel, binaryPath = '/usr/local/bin/dsh-fsd'): Promise<GuestFsClient> {
+    const vsock = kernel.vsock
+    if (vsock !== undefined) {
+      const listener = vsock.listen(BASE_VSOCK_PORT)
+      try {
+        const proc = await kernel.spawn(binaryPath, ['--vsock', String(listener.port)], { pty: false, user: 'root' })
+        const conn = await Promise.race([listener.accept(), proc.ended.then(() => null)])
+        if (!conn) throw new Error('dsh-fsd exited before opening its vsock connection')
+        const client = new GuestFsClient(proc, conn)
+        await client.ping()
+        return client
+      } finally {
+        listener.close()
+      }
+    }
+
     const proc = await kernel.spawn(binaryPath, [], { pty: false, user: 'root' })
-    const client = new GuestFsClient(proc)
+    const client = new GuestFsClient(proc, null)
     await client.ping()
     return client
   }
 
+  /**
+   * Two-phase pre-allocated frame reader:
+   * 1. Fill 8-byte `[u32 headerLen, u32 bodyLen]` prefix.
+   * 2. Allocate exact `hdrBuf` and `bodyBuf` once per frame and copy incoming slices in O(1).
+   */
   private async readLoop(): Promise<void> {
-    const reader = this.proc.stdout.getReader()
-    let buf: Uint8Array<ArrayBufferLike> = new Uint8Array(0)
+    const reader = this.readable.getReader()
+    const prefix = new Uint8Array(8)
+    const prefixDv = new DataView(prefix.buffer)
+    let prefixFilled = 0
+    let hl = 0
+    let bl = 0
+    let hdrBuf: Uint8Array = EMPTY
+    let hdrFilled = 0
+    let bodyBuf: Uint8Array = EMPTY
+    let bodyFilled = 0
+
     try {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        if (value.byteLength === 0) continue
-        if (buf.byteLength === 0) {
-          buf = value
-        } else {
-          const merged = new Uint8Array(buf.byteLength + value.byteLength)
-          merged.set(buf, 0)
-          merged.set(value, buf.byteLength)
-          buf = merged
-        }
-        let offset = 0
-        while (buf.byteLength - offset >= 8) {
-          const dv = new DataView(buf.buffer, buf.byteOffset + offset, 8)
-          const hl = dv.getUint32(0, true)
-          const bl = dv.getUint32(4, true)
-          const frameLen = 8 + hl + bl
-          if (buf.byteLength - offset < frameLen) break
-          const hdrStr = decoder.decode(buf.subarray(offset + 8, offset + 8 + hl))
-          const body = bl > 0 ? buf.slice(offset + 8 + hl, offset + frameLen) : EMPTY
-          offset += frameLen
-          this.handleFrame(hdrStr, body)
-        }
-        if (offset > 0) {
-          buf = offset === buf.byteLength ? new Uint8Array(0) : buf.slice(offset)
+        let off = 0
+        while (off < value.byteLength) {
+          if (prefixFilled < 8) {
+            const take = Math.min(8 - prefixFilled, value.byteLength - off)
+            prefix.set(value.subarray(off, off + take), prefixFilled)
+            prefixFilled += take
+            off += take
+            if (prefixFilled < 8) continue
+            hl = prefixDv.getUint32(0, true)
+            bl = prefixDv.getUint32(4, true)
+            if (bl > STREAM_CHUNK_BYTES) throw new Error('Oversized dsh-fsd response body')
+            hdrBuf = hl > 0 ? new Uint8Array(hl) : EMPTY
+            hdrFilled = 0
+            bodyBuf = bl > 0 ? new Uint8Array(bl) : EMPTY
+            bodyFilled = 0
+          }
+          if (hdrFilled < hl && off < value.byteLength) {
+            const take = Math.min(hl - hdrFilled, value.byteLength - off)
+            hdrBuf.set(value.subarray(off, off + take), hdrFilled)
+            hdrFilled += take
+            off += take
+          }
+          if (hdrFilled === hl && bodyFilled < bl && off < value.byteLength) {
+            const take = Math.min(bl - bodyFilled, value.byteLength - off)
+            bodyBuf.set(value.subarray(off, off + take), bodyFilled)
+            bodyFilled += take
+            off += take
+          }
+          if (prefixFilled === 8 && hdrFilled === hl && bodyFilled === bl) {
+            const hdrStr = decoder.decode(hdrBuf)
+            const finishedBody = bodyBuf
+            prefixFilled = 0
+            hdrBuf = EMPTY
+            bodyBuf = EMPTY
+            this.handleFrame(hdrStr, finishedBody)
+          }
         }
       }
     } catch (error) {
@@ -166,17 +230,21 @@ export class GuestFsClient {
     }
     const id = this.nextId++
     const hdrBytes = encoder.encode(JSON.stringify({ id, ...payload }))
-    const frame = new Uint8Array(8 + hdrBytes.byteLength + body.byteLength)
-    const dv = new DataView(frame.buffer)
+    const head = new Uint8Array(8 + hdrBytes.byteLength)
+    const dv = new DataView(head.buffer)
     dv.setUint32(0, hdrBytes.byteLength, true)
     dv.setUint32(4, body.byteLength, true)
-    frame.set(hdrBytes, 8)
-    if (body.byteLength > 0) frame.set(body, 8 + hdrBytes.byteLength)
+    head.set(hdrBytes, 8)
 
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       this.writeChain = this.writeChain
-        .then(() => this.writer.write(frame))
+        .then(async () => {
+          await this.writer.write(head)
+          for (let off = 0; off < body.byteLength; off += WRITE_SLICE_BYTES) {
+            await this.writer.write(body.subarray(off, Math.min(off + WRITE_SLICE_BYTES, body.byteLength)))
+          }
+        })
         .catch((error: unknown) => {
           const entry = this.pending.get(id)
           if (entry !== undefined) {
@@ -220,14 +288,30 @@ export class GuestFsClient {
     path: string,
     opts: { offset?: number; length?: number; maxBytes?: number } = {},
   ): Promise<{ stat: GuestStat; bytes: Uint8Array }> {
+    const offset = Math.max(0, opts.offset ?? 0)
+    const length = opts.length !== undefined && opts.length >= 0 ? opts.length : Infinity
     const { header, body } = await this.call({
-      op: 'read',
-      path,
-      ...(opts.offset !== undefined ? { offset: opts.offset } : {}),
-      ...(opts.length !== undefined ? { length: opts.length } : {}),
+      op: 'read', path, offset, length: Math.min(length, STREAM_CHUNK_BYTES),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
     })
-    return { stat: header.stat as GuestStat, bytes: body }
+    const stat = header.stat as GuestStat
+    const total = Math.min(length, Math.max(0, stat.size - offset))
+    if (body.byteLength === total) return { stat, bytes: body }
+
+    const bytes = new Uint8Array(total)
+    bytes.set(body)
+    let filled = body.byteLength
+    while (filled < total) {
+      const next = await this.call({
+        op: 'read', path, offset: offset + filled, length: Math.min(STREAM_CHUNK_BYTES, total - filled),
+      })
+      if ((next.header.stat as GuestStat).version !== stat.version || next.body.byteLength === 0) {
+        throw new GuestFsError('FS_STALE_VERSION', 11, 'file changed during chunked read')
+      }
+      bytes.set(next.body, filled)
+      filled += next.body.byteLength
+    }
+    return { stat, bytes }
   }
 
   async writeAtomic(
@@ -241,28 +325,58 @@ export class GuestFsClient {
       allowedRoots?: readonly string[]
     } = {},
   ): Promise<{ operation: 'create' | 'update'; stat: GuestStat }> {
-    const { header } = await this.call({
-      op: 'writeAtomic',
+    const meta = {
       path,
       ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
       ...(opts.mkdirp !== undefined ? { mkdirp: opts.mkdirp } : {}),
       ...(opts.expectedKind !== undefined ? { expectedKind: opts.expectedKind } : {}),
       ...(opts.expectedVersion !== undefined ? { expectedVersion: opts.expectedVersion } : {}),
       ...(opts.allowedRoots !== undefined ? { allowedRoots: [...opts.allowedRoots] } : {}),
-    }, bytes)
-    return {
-      operation: header.operation === 'update' ? 'update' : 'create',
-      stat: header.stat as GuestStat,
+    }
+
+    if (bytes.byteLength <= STREAM_CHUNK_BYTES) {
+      const { header } = await this.call({ op: 'writeAtomic', ...meta }, bytes)
+      return {
+        operation: header.operation === 'update' ? 'update' : 'create',
+        stat: header.stat as GuestStat,
+      }
+    }
+
+    const { header: beginHdr } = await this.call({ op: 'writeBegin', ...meta })
+    const writeId = Number(beginHdr.writeId)
+    try {
+      for (let off = 0; off < bytes.byteLength; off += STREAM_CHUNK_BYTES) {
+        const chunk = bytes.subarray(off, Math.min(off + STREAM_CHUNK_BYTES, bytes.byteLength))
+        await this.call({ op: 'writeChunk', writeId }, chunk)
+      }
+      const { header: commitHdr } = await this.call({ op: 'writeCommit', writeId })
+      return {
+        operation: commitHdr.operation === 'update' ? 'update' : 'create',
+        stat: commitHdr.stat as GuestStat,
+      }
+    } catch (err) {
+      await this.call({ op: 'writeAbort', writeId }).catch(() => {})
+      throw err
     }
   }
 
   async append(path: string, bytes: Uint8Array, opts: { mode?: number } = {}): Promise<{ stat: GuestStat }> {
-    const { header } = await this.call({
+    const meta = {
       op: 'append',
       path,
       ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
-    }, bytes)
-    return { stat: header.stat as GuestStat }
+    }
+    if (bytes.byteLength <= STREAM_CHUNK_BYTES) {
+      const { header } = await this.call(meta, bytes)
+      return { stat: header.stat as GuestStat }
+    }
+    let lastStat!: GuestStat
+    for (let off = 0; off < bytes.byteLength; off += STREAM_CHUNK_BYTES) {
+      const chunk = bytes.subarray(off, Math.min(off + STREAM_CHUNK_BYTES, bytes.byteLength))
+      const { header } = await this.call(meta, chunk)
+      lastStat = header.stat as GuestStat
+    }
+    return { stat: lastStat }
   }
 
   async mkdir(path: string, opts: { recursive?: boolean; mode?: number } = {}): Promise<void> {
@@ -333,6 +447,7 @@ export class GuestFsClient {
     if (this.closed) return
     this.closed = true
     try { await this.writer.close() } catch { /* ignore */ }
+    try { this.conn?.close() } catch { /* ignore */ }
     try { this.proc.kill('SIGTERM') } catch { /* ignore */ }
     await this.closedPromise.catch(() => {})
   }

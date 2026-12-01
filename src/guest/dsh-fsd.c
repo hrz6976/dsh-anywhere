@@ -17,16 +17,19 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <linux/vm_sockets.h>
 
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -166,6 +169,9 @@ static bool write_exact(int fd, const void *src, size_t n) {
     return true;
 }
 
+static int g_in_fd = STDIN_FILENO;
+static int g_out_fd = STDOUT_FILENO;
+
 static void send_frame(const char *hdr, size_t hdr_len, const void *body, size_t body_len) {
     uint8_t prefix[8];
     uint32_t hl = (uint32_t)hdr_len;
@@ -178,9 +184,9 @@ static void send_frame(const char *hdr, size_t hdr_len, const void *body, size_t
     prefix[5] = (uint8_t)((bl >> 8) & 0xff);
     prefix[6] = (uint8_t)((bl >> 16) & 0xff);
     prefix[7] = (uint8_t)((bl >> 24) & 0xff);
-    write_exact(STDOUT_FILENO, prefix, 8);
-    if (hdr_len) write_exact(STDOUT_FILENO, hdr, hdr_len);
-    if (body_len) write_exact(STDOUT_FILENO, body, body_len);
+    write_exact(g_out_fd, prefix, 8);
+    if (hdr_len) write_exact(g_out_fd, hdr, hdr_len);
+    if (body_len) write_exact(g_out_fd, body, body_len);
 }
 
 /* ── tiny JSON value extractor for flat request objects ───────────────────── */
@@ -1013,7 +1019,7 @@ static void handle_read(int64_t id, const char *hdr) {
         free(path);
         return;
     }
-    if (max_bytes >= 0 && st.st_size > max_bytes && length < 0) {
+    if (max_bytes >= 0 && st.st_size > max_bytes) {
         close(fd);
         send_err(id, "FS_TOO_LARGE", EFBIG, "file exceeds maxBytes");
         free(path);
@@ -1023,6 +1029,12 @@ static void handle_read(int64_t id, const char *hdr) {
     int64_t to_read = (length >= 0 && length < avail) ? length : avail;
     if (max_bytes >= 0 && to_read > max_bytes) to_read = max_bytes;
 
+    if (to_read > (4 << 20)) {
+        close(fd);
+        free(path);
+        send_err(id, "EFBIG", EFBIG, "read exceeds chunk size");
+        return;
+    }
     uint8_t *data = to_read > 0 ? malloc((size_t)to_read) : NULL;
     size_t got = 0;
     if (to_read > 0 && !data) {
@@ -1065,9 +1077,66 @@ static void handle_read(int64_t id, const char *hdr) {
     free(path);
 }
 
-static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body, size_t body_len) {
+#define MAX_WRITE_SESSIONS 32
+
+typedef struct {
+    int write_id;
+    char *expected_version;
+    int pfd;
+    int tfd;
+    bool existed;
+    bool create_only;
+    char *path;
+    char leaf[NAME_MAX + 1];
+    char tmpname[64];
+} WriteSession;
+
+static WriteSession g_writes[MAX_WRITE_SESSIONS];
+static int g_next_write_id = 1;
+
+static WriteSession *find_write_session(int wid) {
+    if (wid <= 0) return NULL;
+    for (size_t i = 0; i < MAX_WRITE_SESSIONS; i++) {
+        if (g_writes[i].write_id == wid) return &g_writes[i];
+    }
+    return NULL;
+}
+
+static void abort_write_session(WriteSession *ws) {
+    if (!ws || ws->write_id <= 0) return;
+    if (ws->tfd >= 0) close(ws->tfd);
+    if (ws->pfd >= 0) {
+        unlinkat(ws->pfd, ws->tmpname, 0);
+        close(ws->pfd);
+    }
+    free(ws->expected_version);
+    free(ws->path);
+    memset(ws, 0, sizeof(*ws));
+    ws->pfd = -1;
+    ws->tfd = -1;
+}
+
+static void abort_all_write_sessions(void) {
+    for (size_t i = 0; i < MAX_WRITE_SESSIONS; i++) {
+        if (g_writes[i].write_id > 0) abort_write_session(&g_writes[i]);
+    }
+}
+
+static bool prepare_atomic_write(
+    int64_t id,
+    const char *hdr,
+    int *pfd_out,
+    int *tfd_out,
+    bool *existed_out,
+    bool *create_only_out,
+    char **path_out,
+    char *leaf_out,
+    size_t leaf_cap,
+    char *tmpname_out,
+    size_t tmpname_cap
+) {
     char *path = json_get_str(hdr, "path");
-    if (!path) { send_err(id, "EINVAL", EINVAL, "writeAtomic requires path"); return; }
+    if (!path) { send_err(id, "EINVAL", EINVAL, "writeAtomic requires path"); return false; }
     int64_t mode_val = 0644;
     json_get_i64(hdr, "mode", &mode_val);
     bool mkdirp = true;
@@ -1075,9 +1144,9 @@ static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body
     char *exp_kind = json_get_str(hdr, "expectedKind");
     char *exp_ver = json_get_str(hdr, "expectedVersion");
     StrList allowed = json_get_str_array(hdr, "allowedRoots");
+    bool ok = false;
 
-    char leaf[NAME_MAX + 1];
-    int pfd = open_confined_parent(path, &allowed, mkdirp, leaf, sizeof(leaf));
+    int pfd = open_confined_parent(path, &allowed, mkdirp, leaf_out, leaf_cap);
     if (pfd < 0) {
         int e = errno;
         if (allowed.present && (e == EACCES || e == EXDEV)) {
@@ -1085,72 +1154,91 @@ static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body
         } else {
             send_errno(id, e, "writeAtomic", path);
         }
-        goto done;
+        goto cleanup;
     }
 
     struct stat existing;
-    bool existed = (fstatat(pfd, leaf, &existing, AT_SYMLINK_NOFOLLOW) == 0);
+    bool existed = (fstatat(pfd, leaf_out, &existing, AT_SYMLINK_NOFOLLOW) == 0);
     if (existed && S_ISDIR(existing.st_mode)) {
         close(pfd);
         send_errno(id, EISDIR, "writeAtomic", path);
-        goto done;
+        goto cleanup;
     }
     /* Reject writing through a symlink that points outside allowedRoots. */
     if (existed && S_ISLNK(existing.st_mode) && allowed.present) {
         close(pfd);
         send_err(id, "FS_SANDBOX_DENIED", EACCES, "cannot write through symlink under sandbox confinement");
-        goto done;
+        goto cleanup;
     }
 
-    if (exp_kind && strcmp(exp_kind, "createIfAbsent") == 0) {
+    bool create_only = (exp_kind && strcmp(exp_kind, "createIfAbsent") == 0);
+    if (create_only) {
         if (existed) {
             close(pfd);
             send_err(id, "FS_ALREADY_EXISTS", EEXIST, "file already exists");
-            goto done;
+            goto cleanup;
         }
     } else if (exp_kind && strcmp(exp_kind, "replaceIfVersion") == 0) {
         if (!existed) {
             close(pfd);
             send_err(id, "FS_STALE_VERSION", ENOENT, "expected file no longer exists");
-            goto done;
+            goto cleanup;
         }
         char cur_ver[128];
         format_version(&existing, cur_ver, sizeof(cur_ver));
         if (!exp_ver || strcmp(cur_ver, exp_ver) != 0) {
             close(pfd);
             send_err(id, "FS_STALE_VERSION", EAGAIN, "file version changed before write");
-            goto done;
+            goto cleanup;
         }
     }
 
-    char tmpname[64];
-    snprintf(tmpname, sizeof(tmpname), ".dsh-tmp-%d-%llu", (int)getpid(), (unsigned long long)(g_tmp_seq++));
-    int tfd = openat(pfd, tmpname, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)(mode_val & 07777));
+    snprintf(tmpname_out, tmpname_cap, ".dsh-tmp-%d-%llu", (int)getpid(), (unsigned long long)(g_tmp_seq++));
+    int tfd = openat(pfd, tmpname_out, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)(mode_val & 07777));
     if (tfd < 0) {
         int e = errno;
         close(pfd);
         send_errno(id, e, "openat(tmp)", path);
-        goto done;
+        goto cleanup;
     }
-    if (body_len > 0 && !write_exact(tfd, body, body_len)) {
-        int e = errno;
-        close(tfd);
-        unlinkat(pfd, tmpname, 0);
-        close(pfd);
-        send_errno(id, e, "write", path);
-        goto done;
-    }
+
+    *pfd_out = pfd;
+    *tfd_out = tfd;
+    *existed_out = existed;
+    *create_only_out = create_only;
+    *path_out = path;
+    path = NULL;
+    ok = true;
+
+cleanup:
+    free(path);
+    free(exp_kind);
+    free(exp_ver);
+    strlist_free(&allowed);
+    return ok;
+}
+
+static void finish_atomic_write(
+    int64_t id,
+    int pfd,
+    int tfd,
+    bool existed,
+    bool create_only,
+    const char *path,
+    const char *leaf,
+    const char *tmpname
+) {
     fsync(tfd);
     close(tfd);
 
-    if (exp_kind && strcmp(exp_kind, "createIfAbsent") == 0) {
+    if (create_only) {
         if (linkat(pfd, tmpname, pfd, leaf, 0) < 0) {
             int e = errno;
             unlinkat(pfd, tmpname, 0);
             close(pfd);
             if (e == EEXIST) send_err(id, "FS_ALREADY_EXISTS", EEXIST, "file already exists");
             else send_errno(id, e, "linkat", path);
-            goto done;
+            return;
         }
         unlinkat(pfd, tmpname, 0);
     } else {
@@ -1159,7 +1247,7 @@ static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body
             unlinkat(pfd, tmpname, 0);
             close(pfd);
             send_errno(id, e, "renameat", path);
-            goto done;
+            return;
         }
     }
     fsync(pfd);
@@ -1169,7 +1257,7 @@ static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body
         int e = errno;
         close(pfd);
         send_errno(id, e, "fstatat", path);
-        goto done;
+        return;
     }
     close(pfd);
 
@@ -1181,12 +1269,136 @@ static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body
     append_stat_json(&b, &final_st, false);
     send_ok(id, b.data, NULL, 0);
     buf_free(&b);
+}
 
-done:
+static void handle_write_atomic(int64_t id, const char *hdr, const uint8_t *body, size_t body_len) {
+    int pfd = -1, tfd = -1;
+    bool existed = false, create_only = false;
+    char *path = NULL;
+    char leaf[NAME_MAX + 1];
+    char tmpname[64];
+
+    if (!prepare_atomic_write(id, hdr, &pfd, &tfd, &existed, &create_only, &path, leaf, sizeof(leaf), tmpname, sizeof(tmpname))) {
+        return;
+    }
+    if (body_len > 0 && !write_exact(tfd, body, body_len)) {
+        int e = errno;
+        close(tfd);
+        unlinkat(pfd, tmpname, 0);
+        close(pfd);
+        send_errno(id, e, "write", path);
+        free(path);
+        return;
+    }
+    finish_atomic_write(id, pfd, tfd, existed, create_only, path, leaf, tmpname);
     free(path);
-    free(exp_kind);
-    free(exp_ver);
-    strlist_free(&allowed);
+}
+
+static void handle_write_begin(int64_t id, const char *hdr) {
+    WriteSession *slot = NULL;
+    for (size_t i = 0; i < MAX_WRITE_SESSIONS; i++) {
+        if (g_writes[i].write_id <= 0) {
+            slot = &g_writes[i];
+            break;
+        }
+    }
+    if (!slot) {
+        send_err(id, "ENOSPC", ENOSPC, "too many concurrent chunked writes");
+        return;
+    }
+
+    int pfd = -1, tfd = -1;
+    bool existed = false, create_only = false;
+    char *path = NULL;
+    char leaf[NAME_MAX + 1];
+    char tmpname[64];
+
+    if (!prepare_atomic_write(id, hdr, &pfd, &tfd, &existed, &create_only, &path, leaf, sizeof(leaf), tmpname, sizeof(tmpname))) {
+        return;
+    }
+
+    int wid = g_next_write_id++;
+    if (g_next_write_id <= 0) g_next_write_id = 1;
+    char *kind = json_get_str(hdr, "expectedKind");
+    if (kind && strcmp(kind, "replaceIfVersion") == 0)
+        slot->expected_version = json_get_str(hdr, "expectedVersion");
+    free(kind);
+    slot->write_id = wid;
+    slot->pfd = pfd;
+    slot->tfd = tfd;
+    slot->existed = existed;
+    slot->create_only = create_only;
+    slot->path = path;
+    snprintf(slot->leaf, sizeof(slot->leaf), "%s", leaf);
+    snprintf(slot->tmpname, sizeof(slot->tmpname), "%s", tmpname);
+
+    Buf b;
+    buf_init(&b);
+    buf_puts(&b, "\"writeId\":");
+    buf_put_i64(&b, wid);
+    send_ok(id, b.data, NULL, 0);
+    buf_free(&b);
+}
+
+static void handle_write_chunk(int64_t id, const char *hdr, const uint8_t *body, size_t body_len) {
+    int64_t wid = 0;
+    if (!json_get_i64(hdr, "writeId", &wid)) {
+        send_err(id, "EINVAL", EINVAL, "writeChunk requires writeId");
+        return;
+    }
+    WriteSession *ws = find_write_session((int)wid);
+    if (!ws) {
+        send_err(id, "EINVAL", EINVAL, "unknown writeId");
+        return;
+    }
+    if (body_len > 0 && !write_exact(ws->tfd, body, body_len)) {
+        int e = errno;
+        char *path_copy = strdup(ws->path ? ws->path : "");
+        abort_write_session(ws);
+        send_errno(id, e, "write", path_copy);
+        free(path_copy);
+        return;
+    }
+    send_ok(id, "", NULL, 0);
+}
+
+static void handle_write_commit(int64_t id, const char *hdr) {
+    int64_t wid = 0;
+    if (!json_get_i64(hdr, "writeId", &wid)) {
+        send_err(id, "EINVAL", EINVAL, "writeCommit requires writeId");
+        return;
+    }
+    WriteSession *ws = find_write_session((int)wid);
+    if (!ws) {
+        send_err(id, "EINVAL", EINVAL, "unknown writeId");
+        return;
+    }
+    if (ws->expected_version) {
+        struct stat current;
+        char version[128] = "";
+        if (fstatat(ws->pfd, ws->leaf, &current, AT_SYMLINK_NOFOLLOW) == 0)
+            format_version(&current, version, sizeof(version));
+        if (strcmp(version, ws->expected_version) != 0) {
+            abort_write_session(ws);
+            send_err(id, "FS_STALE_VERSION", EAGAIN, "file changed during chunked write");
+            return;
+        }
+    }
+    finish_atomic_write(id, ws->pfd, ws->tfd, ws->existed, ws->create_only, ws->path, ws->leaf, ws->tmpname);
+    free(ws->expected_version);
+    free(ws->path);
+    memset(ws, 0, sizeof(*ws));
+}
+
+static void handle_write_abort(int64_t id, const char *hdr) {
+    int64_t wid = 0;
+    if (!json_get_i64(hdr, "writeId", &wid)) {
+        send_err(id, "EINVAL", EINVAL, "writeAbort requires writeId");
+        return;
+    }
+    WriteSession *ws = find_write_session((int)wid);
+    if (ws) abort_write_session(ws);
+    send_ok(id, "", NULL, 0);
 }
 
 static void handle_append(int64_t id, const char *hdr, const uint8_t *body, size_t body_len) {
@@ -1438,6 +1650,10 @@ static void dispatch_request(const char *hdr, const uint8_t *body, size_t body_l
     else if (strcmp(op, "list") == 0) handle_list(id, hdr);
     else if (strcmp(op, "read") == 0) handle_read(id, hdr);
     else if (strcmp(op, "writeAtomic") == 0) handle_write_atomic(id, hdr, body, body_len);
+    else if (strcmp(op, "writeBegin") == 0) handle_write_begin(id, hdr);
+    else if (strcmp(op, "writeChunk") == 0) handle_write_chunk(id, hdr, body, body_len);
+    else if (strcmp(op, "writeCommit") == 0) handle_write_commit(id, hdr);
+    else if (strcmp(op, "writeAbort") == 0) handle_write_abort(id, hdr);
     else if (strcmp(op, "append") == 0) handle_append(id, hdr, body, body_len);
     else if (strcmp(op, "mkdir") == 0) handle_mkdir(id, hdr);
     else if (strcmp(op, "mkdtemp") == 0) handle_mkdtemp(id, hdr);
@@ -1454,11 +1670,38 @@ static void dispatch_request(const char *hdr, const uint8_t *body, size_t body_l
     free(op);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    if (argc >= 3 && strcmp(argv[1], "--vsock") == 0) {
+        unsigned long port = strtoul(argv[2], NULL, 10);
+        if (port == 0 || port > 0xffffffffUL) {
+            fprintf(stderr, "dsh-fsd: invalid vsock port '%s'\n", argv[2]);
+            return 2;
+        }
+        int s = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (s >= 0 && s < 3) {
+            int duped = fcntl(s, F_DUPFD_CLOEXEC, 3);
+            close(s);
+            s = duped;
+        }
+        struct sockaddr_vm addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.svm_family = AF_VSOCK;
+        addr.svm_cid = VMADDR_CID_HOST;
+        addr.svm_port = (unsigned int)port;
+        if (s < 0 || connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            fprintf(stderr, "dsh-fsd: connect vsock port %lu failed: %s\n", port, strerror(errno));
+            if (s >= 0) close(s);
+            return 1;
+        }
+        g_in_fd = s;
+        g_out_fd = s;
+    }
+
     for (;;) {
         struct pollfd fds[2];
         nfds_t nfds = 1;
-        fds[0].fd = STDIN_FILENO;
+        fds[0].fd = g_in_fd;
         fds[0].events = POLLIN;
         fds[0].revents = 0;
         if (g_inotify_fd >= 0) {
@@ -1477,16 +1720,17 @@ int main(void) {
         }
         if (fds[0].revents & (POLLIN | POLLHUP)) {
             uint8_t prefix[8];
-            if (!read_exact(STDIN_FILENO, prefix, 8)) break;
+            if (!read_exact(g_in_fd, prefix, 8)) break;
             uint32_t hl = (uint32_t)prefix[0]
                         | ((uint32_t)prefix[1] << 8)
                         | ((uint32_t)prefix[2] << 16)
                         | ((uint32_t)prefix[3] << 24);
             uint32_t bl = (uint32_t)prefix[4]
                         | ((uint32_t)prefix[5] << 8)
-                        | ((uint32_t)prefix[6] << 16)
-                        | ((uint32_t)prefix[7] << 24);
-            if (hl > (16u << 20) || bl > (128u << 20)) break;
+                        | ((uint32_t)prefix[6] << 8 * 2)
+                        | ((uint32_t)prefix[7] << 8 * 3);
+            /* Keep both allocations bounded independently of the total file size. */
+            if (hl > (4u << 20) || bl > (4u << 20)) break;
             char *hdr = malloc((size_t)hl + 1);
             uint8_t *body = bl ? malloc((size_t)bl) : NULL;
             if (!hdr || (bl && !body)) {
@@ -1494,7 +1738,7 @@ int main(void) {
                 free(body);
                 break;
             }
-            if ((hl && !read_exact(STDIN_FILENO, hdr, hl)) || (bl && !read_exact(STDIN_FILENO, body, bl))) {
+            if ((hl && !read_exact(g_in_fd, hdr, hl)) || (bl && !read_exact(g_in_fd, body, bl))) {
                 free(hdr);
                 free(body);
                 break;
@@ -1506,6 +1750,8 @@ int main(void) {
             drain_inotify();
         }
     }
+    abort_all_write_sessions();
     if (g_inotify_fd >= 0) close(g_inotify_fd);
+    if (g_in_fd != STDIN_FILENO) close(g_in_fd);
     return 0;
 }
