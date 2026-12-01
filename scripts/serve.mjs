@@ -14,6 +14,7 @@ import { extname, join, normalize, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { CALLBACK_PAGE, handleRelay } from '../src/edge/worker.js'
+import { handleWispUpgrade } from '../src/edge/wisp-server.mjs'
 
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
 const PORT = Number(process.env.PORT ?? 4173)
@@ -149,6 +150,11 @@ const server = createServer(async (req, res) => {
     res.writeHead(404)
     res.end(`Not Found: ${rel}`)
   }
+})
+
+server.on('upgrade', (req, socket, head) => {
+  if (handleWispUpgrade(req, socket, head)) return
+  socket.destroy()
 })
 
 server.listen(PORT, HOST, () => {

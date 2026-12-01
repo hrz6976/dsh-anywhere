@@ -20,6 +20,16 @@ const DEEPSEEK_TARGETS = {
   harness: 'https://harness.deepseek.com',
 }
 
+/** Allowlisted stateless HTTP package mirrors for `unkernel` `fetchRoutes` (`GET`/`HEAD` only). */
+const PKG_TARGETS = {
+  alpine: 'https://dl-cdn.alpinelinux.org',
+  npm: 'https://registry.npmjs.org',
+  pypi: 'https://pypi.org',
+  'pypi-files': 'https://files.pythonhosted.org',
+}
+
+const PKG_FORWARD_HEADERS = ['range', 'if-range', 'if-modified-since', 'if-none-match', 'accept']
+
 const ALLOWED_ORIGINS = pkg.config.allowedOrigins
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 
@@ -66,9 +76,11 @@ const USAGE = `dsh-browser relay
 
 Same-origin relay for DeepSeek Harness Browser PWA${ALLOWED_ORIGINS[0] ? ` (${ALLOWED_ORIGINS[0]}/)` : ''}.
 
-  /_relay/platform/<path>  -> https://platform.deepseek.com/<path>
-  /_relay/harness/<path>   -> https://harness.deepseek.com/<path>
-  /_relay/fetch?url=<url>  -> <url>  (CORS-free HTTP proxy)
+  /_relay/platform/<path>      -> https://platform.deepseek.com/<path>
+  /_relay/harness/<path>       -> https://harness.deepseek.com/<path>
+  /_relay/pkg/<repo>/<path>    -> allowlisted package mirror (alpine, npm, pypi, pypi-files)
+  /_relay/wisp/                -> Wisp v1 TCP-only WebSocket proxy (Cloudflare Container)
+  /_relay/fetch?url=<url>      -> <url> (CORS-free HTTP proxy)
 `
 
 export const CALLBACK_PAGE = `<!doctype html><meta charset="utf-8"><title>DeepSeek sign-in</title>
@@ -175,6 +187,30 @@ async function relayDeepSeek(request, url, target, rest, corsOrigin) {
   return relayResponse(upstream, corsOrigin)
 }
 
+async function relayPkg(request, url, subpath, corsOrigin) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return text('pkg relay only supports GET and HEAD', 405, { ...corsHeaders(corsOrigin), allow: 'GET, HEAD, OPTIONS' })
+  }
+  const match = /^\/pkg\/([a-z0-9-]+)(\/.*)$/.exec(subpath)
+  if (match === null) return text('not found', 404, corsHeaders(corsOrigin))
+  const target = PKG_TARGETS[match[1]]
+  if (target === undefined) return text(`unknown pkg repo: ${match[1]}`, 403, corsHeaders(corsOrigin))
+  const rest = match[2]
+  if (rest.includes('/../') || rest.includes('/./')) return text('bad path', 400, corsHeaders(corsOrigin))
+
+  const headers = new Headers()
+  for (const name of PKG_FORWARD_HEADERS) {
+    const value = request.headers.get(name)
+    if (value !== null) headers.set(name, value)
+  }
+  const upstream = await fetch(`${target}${rest}${url.search}`, {
+    method: request.method,
+    headers,
+    redirect: 'follow',
+  })
+  return relayResponse(upstream, corsOrigin)
+}
+
 async function relayFetch(request, url, corsOrigin) {
   const raw = url.searchParams.get('url')
   if (!raw) return text('missing url parameter', 400, corsHeaders(corsOrigin))
@@ -223,6 +259,7 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
 
   try {
     if (subpath === '/fetch') return await relayFetch(request, url, corsOrigin)
+    if (subpath.startsWith('/pkg/')) return await relayPkg(request, url, subpath, corsOrigin)
 
     const match = /^\/(platform|harness)(\/.*)$/.exec(subpath)
     if (match !== null) return await relayDeepSeek(request, url, DEEPSEEK_TARGETS[match[1]], match[2], corsOrigin)
@@ -233,12 +270,98 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
   return text('not found', 404, corsHeaders(corsOrigin))
 }
 
+async function serveR2Distro(request, url, bucket) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return text('method not allowed', 405, { allow: 'GET, HEAD' })
+  }
+  const key = url.pathname.replace(/^\/+/, '')
+  if (key.includes('..') || !key.startsWith('distros/')) {
+    return text('bad path', 400)
+  }
+  const hasRange = request.headers.has('range')
+  const obj = request.method === 'HEAD'
+    ? await bucket.head(key)
+    : await bucket.get(key, hasRange ? { range: request.headers } : undefined)
+  if (obj === null) return text('not found', 404)
+
+  const headers = new Headers()
+  headers.set('content-type', 'application/octet-stream')
+  headers.set('accept-ranges', 'bytes')
+  headers.set('cache-control', 'public, max-age=31536000, immutable')
+  if (obj.httpEtag) headers.set('etag', obj.httpEtag)
+
+  if (request.method === 'HEAD') {
+    headers.set('content-length', String(obj.size))
+    return new Response(null, { status: 200, headers })
+  }
+
+  if (hasRange && obj.range && typeof obj.range.offset === 'number' && typeof obj.range.length === 'number') {
+    const start = obj.range.offset
+    const end = start + obj.range.length - 1
+    headers.set('content-range', `bytes ${String(start)}-${String(end)}/${String(obj.size)}`)
+    headers.set('content-length', String(obj.range.length))
+    return new Response(obj.body, { status: 206, headers })
+  }
+
+  headers.set('content-length', String(obj.size))
+  return new Response(obj.body, { status: 200, headers })
+}
+
+/**
+ * Single named Cloudflare Container Durable Object hosting `@mercuryworkshop/wisp-js/server`
+ * (`container/wisp/Dockerfile`). Uses plain ES class DO interface so `src/edge/worker.js`
+ * stays importable in Node (`scripts/serve.mjs`) without `cloudflare:workers`.
+ */
+export class WispContainer {
+  constructor(ctx, env) {
+    this.ctx = ctx
+    this.env = env
+    this.sleepAfter = '10m'
+  }
+
+  async fetch(request) {
+    const container = this.ctx.container
+    if (!container) return text('Wisp container binding unavailable', 503)
+    if (!container.running) {
+      container.start({ enableInternet: true })
+    }
+    const port = container.getTcpPort(8080)
+    // Wait briefly for the Node Wisp server to accept TCP on port 8080 on cold start.
+    let lastError
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      try {
+        return await port.fetch(request)
+      } catch (err) {
+        lastError = err
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+    }
+    return text(`Wisp container start failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`, 503)
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
 
+    if (url.pathname === '/_relay/wisp' || url.pathname === '/_relay/wisp/') {
+      if (env?.WISP_DISABLED === '1') return text('Wisp proxy disabled', 503)
+      const { allowed } = resolveAccess(request, url)
+      if (!allowed) return text('origin not allowed', 403)
+      if ((request.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') {
+        return text('Upgrade Required: Wisp WebSocket endpoint', 426)
+      }
+      if (!env?.WISP) return text('Wisp container not configured', 503)
+      const stub = env.WISP.get(env.WISP.idFromName('wisp'))
+      return await stub.fetch(request)
+    }
+
     if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/')) {
       return await handleRelay(request, url, '/_relay')
+    }
+
+    if (url.pathname.startsWith('/distros/') && env?.DISTROS) {
+      return await serveR2Distro(request, url, env.DISTROS)
     }
 
     if (url.pathname === '/oauth/callback' && LOCAL_ORIGIN.test(url.origin)) {

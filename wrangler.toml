@@ -10,4 +10,27 @@ routes = [
 [assets]
 directory = "./dist"
 binding = "ASSETS"
-run_worker_first = ["/_relay/*", "/oauth/callback"]
+run_worker_first = ["/_relay/*", "/oauth/callback", "/distros/*"]
+
+# Large `.erofs` distro images (> 25 MiB Workers Assets limit) are served from R2 with HTTP Range.
+[[r2_buckets]]
+binding = "DISTROS"
+bucket_name = "dsh-browser-distros"
+
+# Single named Cloudflare Container running the same `@mercuryworkshop/wisp-js/server` package as local dev.
+[[containers]]
+class_name = "WispContainer"
+image = "./container/wisp/Dockerfile"
+max_instances = 1
+instance_type = "lite"
+
+[[durable_objects.bindings]]
+name = "WISP"
+class_name = "WispContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WispContainer"]
+
+[vars]
+WISP_DISABLED = "0"

@@ -8,13 +8,16 @@
 import {
   checkSupport,
   createKernel,
+  DiskInUseError,
   opfsAvailable,
   resetDataDisk,
   type DataDiskBackend,
   type ExecResult,
+  type NetSpec,
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
+import { resolveRelayBase } from '../../shared/protocol.ts'
 import { GuestFsClient } from './fs-client.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
@@ -95,21 +98,56 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
   }
 }
 
+function buildNetSpec(): NetSpec | undefined {
+  const relayBase = resolveRelayBase(self.location.origin)
+  if (relayBase === '') return undefined
+  const wispUrl = new URL(`${relayBase}/wisp/`)
+  wispUrl.protocol = wispUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  return {
+    kind: 'net',
+    backend: {
+      kind: 'wisp',
+      servers: [wispUrl.href],
+      routes: {
+        'dl-cdn.alpinelinux.org': `${relayBase}/pkg/alpine`,
+        'registry.npmjs.org': `${relayBase}/pkg/npm`,
+        'pypi.org': `${relayBase}/pkg/pypi`,
+        'files.pythonhosted.org': `${relayBase}/pkg/pypi-files`,
+      },
+    },
+  }
+}
+
 async function bootOnce(): Promise<RunningVm> {
   const started = performance.now()
   const support = await checkSupport()
   if (!support.ok) {
-    throw new Error(`dsh-browser: Linux VM unsupported in this browser (${support.problems.join('; ')})`)
+    throw new Error(
+      `dsh-browser: Linux VM requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+, Safari/iOS 27+): ${support.problems.join('; ')}`,
+    )
   }
   const backend: DataDiskBackend = (await opfsAvailable()) ? 'opfs' : 'idb'
-  const kernel = await createKernel({
-    worker: true,
-    cpus: 1,
-    kernel: assetUrl('../vm/unkernel.wasm'),
-    distro: assetUrl('../distros/alpine.erofs'),
-    disks: [{ kind: 'data', template: 'bundled', backend, name: DATA_DISK_NAME, version: DATA_DISK_VERSION }],
-    log: (line) => { console.info(`[unkernel] ${line}`) },
-  })
+  const net = buildNetSpec()
+  let kernel: WorkerKernel
+  try {
+    kernel = await createKernel({
+      worker: true,
+      cpus: 1,
+      kernel: assetUrl('../vm/unkernel.wasm'),
+      distro: assetUrl('../distros/alpine.erofs'),
+      disks: [{ kind: 'data', template: 'bundled', backend, name: DATA_DISK_NAME, version: DATA_DISK_VERSION }],
+      ...(net !== undefined ? { net } : {}),
+      log: (line) => { console.info(`[unkernel] ${line}`) },
+    })
+  } catch (err) {
+    if (err instanceof DiskInUseError || (err instanceof Error && err.name === 'DiskInUseError')) {
+      throw new Error(
+        'dsh-browser: workspace disk is locked by another tab; close the other DeepSeek Harness tab and retry.',
+        { cause: err },
+      )
+    }
+    throw err
+  }
   const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()
