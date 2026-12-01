@@ -221,6 +221,37 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     }
   })
 
+  it('recovers from a refused opening handshake and sends the POST once', async () => {
+    let upgrades = 0
+    let requests = 0
+    const countRequest = () => { requests++ }
+    upstreamServer.on('request', countRequest)
+    const relay = createServer()
+    relay.on('upgrade', (req, socket, head) => {
+      if (++upgrades === 1) socket.destroy()
+      else handleWispUpgrade(req, socket, head, { skipOriginCheck: true })
+    })
+    await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve))
+    const origin = `http://preset.example.test:${String(upstreamPort)}`
+    const ctrl = createSmartFetch({
+      selfOrigin: 'https://dsh.1919114.xyz',
+      wispUrl: `ws://127.0.0.1:${String((relay.address() as AddressInfo).port)}/_relay/wisp/`,
+      presetWispOrigins: [origin],
+      loadWasm: () => epoxyWasmBytes,
+      nativeFetch: () => { throw new Error('unexpected native fetch') },
+    })
+    try {
+      const res = await ctrl.fetch(`${origin}/login`, { method: 'POST', body: 'test' })
+      expect(await res.text()).toBe('echo:POST:/login')
+      expect(upgrades).toBe(2)
+      expect(requests).toBe(1)
+    } finally {
+      ctrl.dispose()
+      upstreamServer.off('request', countRequest)
+      await new Promise<void>(resolve => relay.close(() => resolve()))
+    }
+  })
+
   it('falls back to epoxy-tls over Wisp on CORS TypeError, caches origin, handles redirects/abort, and reconnects on socket drop', async () => {
     let nativeAttempts = 0
     const targetOrigin = `http://nocors.example.test:${String(upstreamPort)}`
