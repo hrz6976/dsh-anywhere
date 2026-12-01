@@ -201,7 +201,7 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
     }
   }
 
-  function openWispTransport(): Promise<{ read: ReadableStream<ArrayBuffer>; write: WritableStream<Uint8Array> }> {
+  function openWispTransport(retryHandshake = true): Promise<{ read: ReadableStream<ArrayBuffer>; write: WritableStream<Uint8Array> }> {
     const targetUrl = currentWispUrl
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(targetUrl)
@@ -209,12 +209,17 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
       activeSocket = ws
       let readCtrl: ReadableStreamDefaultController<ArrayBuffer> | null = null
       let settled = false
-      const timer = setTimeout(() => {
+      const failHandshake = (reason: string) => {
         if (settled) return
         settled = true
-        wsAlive = false
+        // Before open, no HTTP request has been sent. Retry once on the same configured relay.
+        if (retryHandshake && activeSocket === ws) resolve(openWispTransport(false))
+        else reject(new Error(reason))
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
         try { ws.close() } catch { /* ignore */ }
-        reject(new Error('Wisp WebSocket handshake timed out'))
+        failHandshake('Wisp WebSocket handshake timed out')
       }, WISP_HANDSHAKE_TIMEOUT_MS)
 
       const read = new ReadableStream<ArrayBuffer>({
@@ -255,10 +260,7 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
         clearTimeout(timer)
         if (activeSocket === ws) wsAlive = false
         try { readCtrl?.close() } catch { /* already closed */ }
-        if (!settled) {
-          settled = true
-          reject(new Error(reason))
-        }
+        failHandshake(reason)
       }
       ws.addEventListener('close', () => { handleDisconnect('Wisp WebSocket closed during handshake') })
       ws.addEventListener('error', () => { handleDisconnect('Wisp WebSocket handshake failed') })
