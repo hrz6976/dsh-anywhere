@@ -1,17 +1,13 @@
 /**
  * Makes upstream DeepSeek Account sign-in (`@deepseek-ai/dsh-deepseek-account`) usable from a
- * static, browser-only host. Two upstream assumptions don't hold in a browser:
+ * static, browser-only host.
  *
- * 1. **CORS.** `platform.deepseek.com/auth-api/**` and `harness.deepseek.com/api/**` send no
- *    `Access-Control-Allow-Origin` (their OPTIONS preflight answers 405). A page can only reach
- *    them through a relay. This module rewrites those requests to `<RELAY>/<platform|harness>/…`
- *    (the build-time relay, see `shared/protocol.ts`). Inference on `api.deepseek.com` already allows CORS and is
- *    never relayed.
- * 2. **Loopback callback.** DeepSeek accepts only a loopback HTTP `redirect_uri` origin, and the
- *    account service rejects any other `callbackOrigin`. When the page is not served from
- *    loopback HTTP, the `account/startSignIn` RPC is rewritten to a fixed loopback origin. The
- *    page then hands back the browser's final `…/oauth/callback?code=…` URL (pasted by the user,
- *    or broadcast by the local dev server) and {@link deliverOAuthCallback} replays it.
+ * DeepSeek accepts only a loopback HTTP `redirect_uri` origin, and the account service rejects any
+ * other `callbackOrigin`. When the page is not served from loopback HTTP, the `account/startSignIn`
+ * RPC is rewritten to a fixed loopback origin. The page then hands back the browser's final
+ * `…/oauth/callback?code=…` URL (pasted by the user, or broadcast by the local dev server) and
+ * {@link deliverOAuthCallback} replays it. (Non-CORS requests to `platform.deepseek.com` and
+ * `harness.deepseek.com` are tunneled end-to-end over Wisp by `wisp-fetch.ts`.)
  */
 import { runAtAsyncContextRoot } from '#dsh-runtime/node/builtin_modules/implemented/async_hooks.ts'
 import {
@@ -21,11 +17,7 @@ import {
   type BrowserHostConfig,
   type ControlEvent,
   isLoopbackHttpOrigin,
-  RELAYED_ACCOUNT_ORIGINS,
-  relayFetchUrl,
-  resolveRelayBase,
 } from '../shared/protocol.ts'
-import { shouldProxyOrigin } from './cors-proxy.ts'
 
 const START_SIGN_IN_PATH = /\/api\/account\/startSignIn$/
 
@@ -35,34 +27,6 @@ let notify: (event: ControlEvent) => void = () => {}
 export function configureAccountBridge(next: BrowserHostConfig, emit: (event: ControlEvent) => void): void {
   config = next
   notify = emit
-}
-
-/** Route non-CORS DeepSeek account origins (and opt-in proxied LLM provider origins) through the configured relay. */
-export function installAccountRelayFetch(): void {
-  const nativeFetch = globalThis.fetch.bind(globalThis)
-  const relay = resolveRelayBase(self.location.origin)
-  globalThis.fetch = function relayFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    if (relay === '') return nativeFetch(input, init)
-    const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    let url: URL
-    try { url = new URL(href) } catch { return nativeFetch(input, init) }
-    const key = RELAYED_ACCOUNT_ORIGINS[url.origin]
-    if (key !== undefined) {
-      const target = `${relay}/${key}${url.pathname}${url.search}`
-      if (input instanceof Request) return nativeFetch(new Request(target, input), init)
-      return nativeFetch(target, init)
-    }
-    if (shouldProxyOrigin(url.origin)) {
-      const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined)
-      const followRedirects = redirect !== 'manual' && redirect !== 'error'
-      const { target, relayed } = relayFetchUrl(url.href, followRedirects)
-      if (relayed) {
-        if (input instanceof Request) return nativeFetch(new Request(target, input), init)
-        return nativeFetch(target, init)
-      }
-    }
-    return nativeFetch(input, init)
-  }
 }
 
 interface TunnelRequestFrame {

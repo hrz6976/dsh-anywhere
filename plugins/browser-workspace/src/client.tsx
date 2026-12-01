@@ -16,10 +16,13 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, 
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
 interface VmStatus { support: { ok: boolean; problems: string[] }; running: boolean; backend: 'opfs' | null; bootMs: number | null }
+interface NetworkConfigStatus { customWispUrl: string | null; effectiveWispUrl: string; defaultWispUrl: string }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
+  getNetworkConfig(): Promise<NetworkConfigStatus>
+  setNetworkConfig(wispUrl: string | null): Promise<NetworkConfigStatus>
   resetStorage(): Promise<unknown>
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
@@ -47,6 +50,13 @@ const T = zh
       jspiTitle: '当前浏览器不支持内置 Linux 沙箱',
       jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
       gotIt: '知道了',
+      networkGroup: '网络',
+      wispTitle: 'Wisp 代理服务器',
+      wispDesc: '浏览器无法直连（如缺少 CORS 响应头）的跨域请求及 Linux 沙箱网络将通过此 Wisp v1 WebSocket 隧道端到端加密转发。留空则使用默认内置节点。',
+      wispSave: '保存',
+      wispReset: '恢复默认',
+      wispSaved: '已保存 Wisp 代理地址',
+      wispResetDone: '已恢复默认 Wisp 代理节点',
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
@@ -64,6 +74,13 @@ const T = zh
       jspiTitle: 'Browser does not support the Linux sandbox',
       jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
       gotIt: 'Got it',
+      networkGroup: 'Network',
+      wispTitle: 'Wisp proxy server',
+      wispDesc: 'Cross-origin requests blocked by CORS and Linux VM traffic tunnel end-to-end TLS through this Wisp v1 WebSocket proxy. Leave blank to use the built-in proxy.',
+      wispSave: 'Save',
+      wispReset: 'Reset',
+      wispSaved: 'Saved Wisp proxy URL',
+      wispResetDone: 'Restored built-in Wisp proxy',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -73,9 +90,9 @@ const title: CSSProperties = { fontSize: 14, lineHeight: '22px', color: 'var(--d
 const desc: CSSProperties = { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' }
 const note = (error: boolean): CSSProperties => ({ fontSize: 12, lineHeight: '18px', color: error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' })
 
-function Row({ heading, description, children, message }: { heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null }) {
+function Row({ heading, description, children, message, last }: { heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null; last?: boolean }) {
   return (
-    <div style={row}>
+    <div style={last ? { ...row, borderBottom: 'none' } : row}>
       <div style={rowText}>
         <div style={title}>{heading}</div>
         <div style={desc}>{description}</div>
@@ -199,6 +216,80 @@ function ResetRow() {
 
 function DataRows() {
   return <><StorageRow /><ImportRow /><ExportRow /><ResetRow /></>
+}
+
+// ── General → Network row (custom Wisp proxy server) ────────────────────────
+function WispProxyRow() {
+  const [net, setNet] = useState<NetworkConfigStatus | null>(null)
+  const [draft, setDraft] = useState('')
+  const { message, busy, run } = useAction()
+
+  useEffect(() => {
+    void api()?.getNetworkConfig().then((status) => {
+      setNet(status)
+      setDraft(status.customWispUrl ?? '')
+    }, () => {})
+  }, [])
+
+  const currentSaved = net?.customWispUrl ?? ''
+  const dirty = net !== null && draft.trim() !== currentSaved
+
+  const save = (nextValue: string | null, okText: string): void => {
+    run(async () => {
+      const updated = await api()!.setNetworkConfig(nextValue)
+      setNet(updated)
+      setDraft(updated.customWispUrl ?? '')
+      return okText
+    })
+  }
+
+  return (
+    <Row heading={T.wispTitle} description={T.wispDesc} message={message} last>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', maxWidth: 460 }}>
+        <Input
+          type="url"
+          inputMode="url"
+          aria-label={T.wispTitle}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          value={draft}
+          placeholder={net?.defaultWispUrl || 'wss://wisp.example.com/'}
+          onChange={(e) => { setDraft(e.currentTarget.value) }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && dirty && !busy) {
+              const trimmed = draft.trim()
+              save(trimmed === '' ? null : trimmed, trimmed === '' ? T.wispResetDone : T.wispSaved)
+            }
+          }}
+          style={{ flex: 1, minWidth: 180 }}
+        />
+        <Button
+          variant="outline"
+          disabled={busy || !dirty}
+          onClick={() => {
+            const trimmed = draft.trim()
+            save(trimmed === '' ? null : trimmed, trimmed === '' ? T.wispResetDone : T.wispSaved)
+          }}
+        >
+          {busy ? T.working : T.wispSave}
+        </Button>
+        {net?.customWispUrl ? (
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => { save(null, T.wispResetDone) }}
+          >
+            {T.wispReset}
+          </Button>
+        ) : null}
+      </div>
+    </Row>
+  )
+}
+
+function NetworkGroup() {
+  return <WispProxyRow />
 }
 
 // ── Overlay: open sign-in link (for iOS/blocked popups) and paste loopback callback ──
@@ -339,6 +430,10 @@ export function apply(ctx: Context): void {
     register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
   } }).slots
 
+  slots.inject('settings.general.group', () => slots.register({
+    name: 'settings.general.group', id: 'network', order: 45,
+    label: () => T.networkGroup,
+  }, NetworkGroup))
   slots.inject('settings.general.group.data.item', () => slots.register({
     name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,
   }, DataRows))
