@@ -17,7 +17,7 @@ const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(P
 
 interface BrowserApiWindow {
   __DSH_BROWSER__: {
-    storageStatus(): Promise<{ backend: 'opfs' | 'memory' }>
+    storageStatus(): Promise<{ backend: 'opfs' }>
     resetStorage(): Promise<unknown>
     readFile(path: string): Promise<Uint8Array | null>
     importFiles(files: Array<{ path: string; bytes: Uint8Array }>): Promise<{ imported: number; skipped: number }>

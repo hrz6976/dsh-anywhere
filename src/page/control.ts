@@ -53,9 +53,9 @@ export function createBrowserApi(ctrl: ControlClient) {
     resetStorage: () => ctrl.call<{ reset: boolean; backend: string }>('resetStorage'),
     writeFile: (path: string, bytes: Uint8Array, mode?: number) => ctrl.call<{ path: string; size: number }>('writeFile', { path, bytes, mode }),
     readFile: (path: string) => ctrl.call<Uint8Array | null>('readFile', { path }),
-    /** Files under `dir` (default `~/workspaces/default`), paths relative to it. */
+    /** Files under `dir` (default `/workspaces/default`), paths relative to it. */
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
-    /** Write files under `dir` (default `~/workspaces/default`). */
+    /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
     getCorsProxy: (provider: string) => ctrl.call<boolean>('getCorsProxy', { provider }),
     setCorsProxy: (provider: string, enabled: boolean, baseURL?: string | null) =>
@@ -64,7 +64,7 @@ export function createBrowserApi(ctrl: ControlClient) {
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean
       running: boolean
-      backend: 'opfs' | 'idb' | null
+      backend: 'opfs' | null
       bootMs: number | null
     }>('vmStatus'),
     vmExec: (

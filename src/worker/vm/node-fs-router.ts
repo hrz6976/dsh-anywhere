@@ -263,25 +263,31 @@ class GuestFileHandle {
 
   async write(
     data: Uint8Array | string,
-    offsetOrPosition?: number | null,
-    length?: number,
+    offsetOrPosition?: number | BufferEncoding | null,
+    lengthOrEncoding?: number | BufferEncoding,
     position?: number | null,
   ): Promise<{ bytesWritten: number; buffer: Uint8Array | string }> {
     this.ensureOpen()
     let slice: Uint8Array
     let targetPos: number | null = null
     if (typeof data === 'string') {
-      slice = textEncoder.encode(data)
+      const enc = typeof offsetOrPosition === 'string'
+        ? offsetOrPosition
+        : typeof lengthOrEncoding === 'string'
+          ? lengthOrEncoding
+          : undefined
+      slice = encodeInput(data, enc)
       if (typeof offsetOrPosition === 'number') targetPos = offsetOrPosition
     } else {
       const off = typeof offsetOrPosition === 'number' ? offsetOrPosition : 0
-      const len = typeof length === 'number' ? length : data.byteLength - off
+      const len = typeof lengthOrEncoding === 'number' ? lengthOrEncoding : data.byteLength - off
       slice = data.subarray(off, off + len)
       if (typeof position === 'number') targetPos = position
     }
     const client = await getGuestFsClient()
     if (this.appendMode) {
-      await client.append(this.path, slice, { mode: this.mode }).catch(e => { throw toNodeErrno(e, 'write', this.path) })
+      const { stat } = await client.append(this.path, slice, { mode: this.mode }).catch(e => { throw toNodeErrno(e, 'write', this.path) })
+      this.position = stat.size
       return { bytesWritten: slice.byteLength, buffer: data }
     }
     const writePos = targetPos ?? this.position
@@ -643,8 +649,23 @@ export function getRoutedNodeFsModules(): { fsModule: Record<string, unknown>; f
       const src = normalizePosix(asPath(from))
       const dst = normalizePosix(asPath(to))
       if (!isGuestPath(src) && !isGuestPath(dst)) return await baseFs.promises.cp(from, to)
-      const st = await routedPromises.stat(src)
+      const st = await routedPromises.lstat(src)
+      if (st.isSymbolicLink()) {
+        const realStat = await routedPromises.stat(src)
+        if (!realStat.isDirectory()) {
+          await copyAcrossStores(src, dst)
+          return
+        }
+      }
       if (st.isDirectory()) {
+        if (options?.recursive !== true) {
+          const err = new Error(`EISDIR: cannot copy a directory without recursive: true, cp '${src}' -> '${dst}'`) as Error & { code: string; errno: number; syscall: string; path: string }
+          err.code = 'EISDIR'
+          err.errno = -21
+          err.syscall = 'cp'
+          err.path = src
+          throw err
+        }
         await routedPromises.mkdir(dst, { recursive: true })
         const names = await routedPromises.readdir(src) as string[]
         for (const name of names) {

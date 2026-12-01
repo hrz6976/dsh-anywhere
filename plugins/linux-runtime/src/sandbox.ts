@@ -46,26 +46,34 @@ export class LinuxSandboxProvider extends SandboxProvider {
       '--unshare-pid',
       '--proc', '/proc',
       '--die-with-parent',
+      '--setenv', 'DSH_SANDBOX_MODE', policy.mode,
     ]
 
     if (policy.mode === 'workspace-write') {
       const client = await getGuestFsClient()
-      const rawRoots = [
-        policy.workspaceRoot,
-        ...(policy.additionalWritableRoots ?? []),
-        GUEST_ROOTS.tmp,
-      ]
       const uniqueRoots = new Set<string>()
-      for (const root of rawRoots) {
-        const resolved = await client.resolve(root).catch(() => ({ targetKey: root, exists: false }))
+      for (const requiredRoot of [policy.workspaceRoot, GUEST_ROOTS.tmp]) {
+        const resolved = await client.resolve(requiredRoot).catch(() => ({ targetKey: requiredRoot, exists: false, stat: undefined }))
+        if (!resolved.exists) {
+          await client.mkdir(resolved.targetKey, { recursive: true })
+        }
         uniqueRoots.add(resolved.targetKey)
       }
-      baseArgs.push('--tmpfs', '/tmp')
+      for (const extraRoot of policy.additionalWritableRoots ?? []) {
+        const lstat = await client.lstat(extraRoot).catch(() => null)
+        if (lstat === null || lstat.type !== 'directory') continue
+        const resolved = await client.resolve(extraRoot).catch(() => null)
+        if (resolved?.exists && resolved.stat?.type === 'directory') {
+          uniqueRoots.add(resolved.targetKey)
+        }
+      }
+      baseArgs.push('--bind', '/tmp', '/tmp')
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }
       // Keep attachments read-only to agent commands even in workspace-write mode.
       baseArgs.push('--ro-bind', GUEST_ROOTS.attachments, GUEST_ROOTS.attachments)
+      baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', ['/tmp', ...uniqueRoots].join(':'))
     }
 
     return {

@@ -3,7 +3,7 @@
  *
  * Boots the stripped single-core UP `unkernel.wasm` against the Alpine `.erofs` distro image and
  * an OPFS-backed ext4 `/data` disk, then bind-mounts the three canonical guest roots so `realpath`
- * stays identical across the host and guest.
+ * stays identical across the host and guest. OPFS is the sole supported storage backend.
  */
 import {
   checkSupport,
@@ -11,7 +11,6 @@ import {
   DiskInUseError,
   opfsAvailable,
   resetDataDisk,
-  type DataDiskBackend,
   type ExecResult,
   type NetSpec,
   type SupportReport,
@@ -34,7 +33,7 @@ export interface VmSupportStatus {
   readonly support: SupportReport
   readonly opfs: boolean
   readonly running: boolean
-  readonly backend: DataDiskBackend | null
+  readonly backend: 'opfs' | null
   readonly bootMs: number | null
 }
 
@@ -74,7 +73,7 @@ const INIT_SCRIPT = [
 
 interface RunningVm {
   readonly kernel: WorkerKernel
-  readonly backend: DataDiskBackend
+  readonly backend: 'opfs'
   readonly bootMs: number
 }
 
@@ -88,7 +87,14 @@ function assetUrl(relativePath: string): string {
 }
 
 export async function getVmStatus(): Promise<VmSupportStatus> {
-  const [support, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
+  const [rawSupport, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
+  const support: SupportReport = opfs
+    ? rawSupport
+    : {
+      ...rawSupport,
+      ok: false,
+      problems: [...rawSupport.problems, 'Origin Private File System (OPFS) SyncAccessHandle is unavailable'],
+    }
   return {
     support,
     opfs,
@@ -120,13 +126,15 @@ function buildNetSpec(): NetSpec | undefined {
 
 async function bootOnce(): Promise<RunningVm> {
   const started = performance.now()
-  const support = await checkSupport()
+  const [support, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
   if (!support.ok) {
     throw new Error(
       `dsh-browser: Linux VM requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+, Safari/iOS 27+): ${support.problems.join('; ')}`,
     )
   }
-  const backend: DataDiskBackend = (await opfsAvailable()) ? 'opfs' : 'idb'
+  if (!opfs) {
+    throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
+  }
   const net = buildNetSpec()
   let kernel: WorkerKernel
   try {
@@ -135,7 +143,7 @@ async function bootOnce(): Promise<RunningVm> {
       cpus: 1,
       kernel: assetUrl('../vm/unkernel.wasm'),
       distro: assetUrl('../distros/alpine.erofs'),
-      disks: [{ kind: 'data', template: 'bundled', backend, name: DATA_DISK_NAME, version: DATA_DISK_VERSION }],
+      disks: [{ kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION }],
       ...(net !== undefined ? { net } : {}),
       log: (line) => { console.info(`[unkernel] ${line}`) },
     })
@@ -155,13 +163,15 @@ async function bootOnce(): Promise<RunningVm> {
   }
   const state: RunningVm = {
     kernel,
-    backend,
+    backend: 'opfs',
     bootMs: Math.round(performance.now() - started),
   }
   active = state
   void kernel.exited.then(() => {
-    if (active?.kernel === kernel) active = null
-    fsClient = null
+    if (active?.kernel === kernel) {
+      active = null
+      fsClient = null
+    }
   })
   return state
 }
@@ -180,6 +190,12 @@ export async function getGuestFsClient(): Promise<GuestFsClient> {
     return client
   })().finally(() => { fsClientStarting = null })
   return await fsClientStarting
+}
+
+/** Return `GuestFsClient` only when the Linux VM is already running (never triggers a cold boot). */
+export async function getGuestFsClientIfRunning(): Promise<GuestFsClient | null> {
+  if (active === null) return null
+  return await getGuestFsClient()
 }
 
 /** Return the running Linux VM, booting it lazily on first demand. */
@@ -244,11 +260,8 @@ export async function stopLinuxVm(): Promise<void> {
   await current.kernel.exited
 }
 
-/** Stop any running VM and wipe its persistent `/data` disk across both OPFS and IDB backends. */
+/** Stop any running VM and wipe its persistent OPFS `/data` disk. */
 export async function resetLinuxVmData(): Promise<void> {
   await stopLinuxVm()
-  await Promise.allSettled([
-    resetDataDisk({ name: DATA_DISK_NAME, version: DATA_DISK_VERSION, backend: 'opfs' }),
-    resetDataDisk({ name: DATA_DISK_NAME, version: DATA_DISK_VERSION, backend: 'idb' }),
-  ])
+  await resetDataDisk({ name: DATA_DISK_NAME, version: DATA_DISK_VERSION, backend: 'opfs' })
 }
