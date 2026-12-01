@@ -158,6 +158,25 @@ test('boot', async ({ page }) => {
   expect(wheelRequests).toEqual([])
 })
 
+test('DeepSeek setup restores a credential file with missing OPFS mode metadata', async ({ page }) => {
+  // Reproduce a shutdown after the credential bytes reached OPFS but before the mode map flushed.
+  await page.goto('/favicon.svg')
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const mirror = await root.getDirectoryHandle('dsh-meta-v1', { create: true })
+    const home = await mirror.getDirectoryHandle('home', { create: true })
+    const file = await home.getFileHandle('.credentials.yaml', { create: true })
+    const writer = await file.createWritable()
+    await writer.write('version: 1\nrefs:\n  OTHER_API_KEY: test-existing\n')
+    await writer.close()
+  })
+  await onboard(page)
+  await expect(page.getByRole('button', { name: '保存并继续' })).toHaveCount(0)
+  const document = await readText(page, '/dsh/home/.credentials.yaml')
+  expect(document).toContain('test-existing')
+  expect(document).toContain('sk-test-0000000000000000')
+})
+
 test('published chat artwork is available offline after installation', async ({ page, context }) => {
   const dir = 'plugins/@deepseek-ai/dsh-client-ui-chat/assets'
   const artwork = readdirSync(join(ROOT, '../dist', dir)).find(name => name.startsWith('running-whale@'))
