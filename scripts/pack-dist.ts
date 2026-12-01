@@ -7,7 +7,6 @@
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -153,59 +152,49 @@ for (const archive of packResult.lazyArchives) {
 }
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
-// 3. Emit stripped UP unkernel.wasm and pre-baked Alpine distro image (outside SW precache)
+// 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and lazy R2 Python EROFS
 async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
-  const { withoutSmpPatch } = await import(join(PROJECT_ROOT, 'vendor/unkernel/js/core/kpatch.ts')) as {
-    withoutSmpPatch: (bundle: Uint8Array) => Uint8Array
-  }
+  const {
+    buildUpKernelWasm,
+    ensureLayeredAlpineErofs,
+    ensureGuestFsdBinary,
+    ensureStockAlpineErofs,
+  } = await import('./build-alpine-erofs.ts')
+
   const vmDir = join(DIST_DIR, 'vm')
   const distrosDir = join(DIST_DIR, 'distros')
   mkdirSync(vmDir, { recursive: true })
   mkdirSync(distrosDir, { recursive: true })
 
-  const rawKernel = readFileSync(join(PROJECT_ROOT, 'node_modules/unkernel/dist/unkernel.wasm'))
-  const upKernel = withoutSmpPatch(new Uint8Array(rawKernel.buffer, rawKernel.byteOffset, rawKernel.byteLength))
-  writeFileSync(join(vmDir, 'unkernel.wasm'), upKernel)
+  const { upKernel, rawByteLength } = await buildUpKernelWasm(PROJECT_ROOT)
+  const kernelWasmPath = join(vmDir, 'unkernel.wasm')
+  writeFileSync(kernelWasmPath, upKernel)
 
-  const tag = `v${unkernelVersion.replace(/^[^0-9]*/, '')}`
-  const cacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm', tag)
-  mkdirSync(cacheDir, { recursive: true })
-  const alpineCache = join(cacheDir, 'alpine.erofs')
-  if (!existsSync(alpineCache)) {
-    const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Failed to download ${url}: HTTP ${String(res.status)}`)
-    writeFileSync(alpineCache, new Uint8Array(await res.arrayBuffer()))
-  }
+  const alpineCache = await ensureStockAlpineErofs(PROJECT_ROOT, unkernelVersion)
+  const fsdCached = ensureGuestFsdBinary(PROJECT_ROOT)
 
-  // Cross-compile static aarch64 musl `dsh-fsd` from src/guest/dsh-fsd.c (cached by source SHA-256).
-  const fsdSrc = join(PROJECT_ROOT, 'src/guest/dsh-fsd.c')
-  const fsdHash = createHash('sha256').update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
-  const fsdCacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/fsd')
-  mkdirSync(fsdCacheDir, { recursive: true })
-  const fsdCached = join(fsdCacheDir, `dsh-fsd-${fsdHash}`)
-  if (!existsSync(fsdCached)) {
-    const zigBin = process.env.ZIG ?? 'zig'
-    execFileSync(
-      zigBin,
-      ['cc', '-target', 'aarch64-linux-musl', '-mcpu=generic', '-static', '-O2', '-s', '-Wall', '-Wextra', '-Werror', '-o', fsdCached, fsdSrc],
-      { stdio: 'inherit' },
-    )
-  }
-
-  // Build or reuse pre-baked Alpine EROFS containing `/usr/local/bin/dsh-fsd`, agent CLI tools,
-  // `bubblewrap`, and Python office/data libraries.
-  const { ensureCustomAlpineErofs } = await import('./build-alpine-erofs.ts')
-  const customImage = await ensureCustomAlpineErofs({
+  const layered = await ensureLayeredAlpineErofs({
     projectRoot: PROJECT_ROOT,
-    kernelWasmPath: join(vmDir, 'unkernel.wasm'),
+    kernelWasmPath,
     stockAlpinePath: alpineCache,
     fsdBinaryPath: fsdCached,
   })
-  copyFileSync(customImage.erofsPath, join(distrosDir, 'alpine.erofs'))
+
+  const coreFileName = `alpine-core.${layered.core.hash}.erofs`
+  const pyFileName = `python-extra.${layered.pythonExtra.hash}.erofs`
+  copyFileSync(layered.core.erofsPath, join(vmDir, coreFileName))
+  copyFileSync(layered.pythonExtra.erofsPath, join(distrosDir, pyFileName))
+
+  writeFileSync(
+    join(vmDir, 'distro-manifest.json'),
+    `${JSON.stringify({ core: `../vm/${coreFileName}`, pythonExtra: pyFileName }, null, 2)}\n`,
+  )
+
   const fsdSize = readFileSync(fsdCached).byteLength
   console.log(
-    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawKernel.byteLength / 1048576).toFixed(2)} MB) → dist/vm/, ${customImage.imageId}.erofs (${(customImage.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB baked in, cached=${String(customImage.cached)}) → dist/distros/alpine.erofs`,
+    `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
+    + `      core layer:   ${coreFileName} (${(layered.core.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB, cached=${String(layered.core.cached)}) → dist/vm/ (Static Assets + SW Cache)\n`
+    + `      python layer: ${pyFileName} (${(layered.pythonExtra.sizeBytes / 1048576).toFixed(2)} MB, lazy prefetch=0, cached=${String(layered.pythonExtra.cached)}) → dist/distros/ (R2)`,
   )
 }
 
@@ -278,10 +267,14 @@ writeFileSync(join(DIST_DIR, '_headers'), `/
   Cache-Control: no-cache
   Content-Type: application/wasm
 
-/distros/*.erofs
+/vm/*.erofs
   Accept-Ranges: bytes
-  Cache-Control: no-cache
+  Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/octet-stream
+
+/distros/*
+  Accept-Ranges: bytes
+  Cache-Control: public, max-age=31536000, immutable
 
 /open-in-app/apps
   Content-Type: application/json; charset=utf-8
@@ -309,6 +302,7 @@ const { count, size, warnings } = await injectManifest({
     { url: versioned('./dsh-browser/bootstrap.js'), revision: null },
     { url: versioned('./dsh-browser/worker.js'), revision: null },
     { url: versioned(`./vfs/${IMAGE_FILE_NAME}`), revision: null },
+    { url: './vm/distro-manifest.json', revision: buildDigest },
   ],
   maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
 })

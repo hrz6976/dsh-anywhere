@@ -1,43 +1,61 @@
 /**
- * Reproducible builder for `dsh-browser`'s pre-baked Alpine Linux `.erofs` distro image.
+ * Reproducible two-layer EROFS builder for `dsh-browser`:
  *
- * Zero host OS dependencies beyond Node + `zig` (already required for `dsh-fsd`):
- * 1. Compiles `unkernel`'s pinned, patched `erofs-utils` (with `zstd` + `lz4` + `--MZ-front`)
- *    natively for the host OS (`mkfs.erofs`, `fsck.erofs`) via `zig cc` (cached).
- * 2. Boots stock `alpine.erofs` inside `unkernel/node` (with `directBackend()` networking),
- *    installs `/usr/local/bin/dsh-fsd`, agent CLI tools (`bash`, `git`, `ripgrep`, `bubblewrap`,
- *    `poppler-utils`, `zip`, `unzip`, `curl`, `jq`), Python 3, and office/data libraries.
- * 3. Mounts a clean read-only overlay of ONLY `upper:stock-alpine` (excluding `/kw/layer`)
- *    and streams `tar -cf - --numeric-owner` out to a temporary tar file on the host
- *    (bypassing macOS APFS case-insensitivity and root ownership requirements).
- * 4. Runs native multi-threaded host `mkfs.erofs --tar=f -zzstd,level=15 -C131072 -Efragments`
- *    (with `--MZ --MZ-front` so all metadata sits at offset 0 for fast HTTP Range boot),
- *    validates with `fsck.erofs`, stamps the 128-byte `KWDISTRO` header, boot-verifies inside
- *    `unkernel/node`, and caches by SHA-256 in `node_modules/.cache/dsh-vm/images/`.
+ * 1. `alpine-core.erofs` (`LABEL=kwroot`, ~9–11 MiB):
+ *    Stock Alpine 3.24 + `/usr/local/bin/dsh-fsd` + core coding-agent CLI tools
+ *    (`bash`, `ca-certificates`, `curl`, `git`, `jq`, `ripgrep`, `bubblewrap`, `unzip`, `zip`).
+ *    Small enough for fast cold boot and well under Cloudflare Workers `[assets]` 25 MiB cap.
+ *
+ * 2. `python-extra.erofs` (`LABEL=dshpython`, `prefetch=0`, ~65 MiB):
+ *    Clean delta layer over `alpine-core` containing `python3`, `pip`, scientific/office wheels
+ *    (`numpy`, `pandas`, `matplotlib`, `seaborn`, `openpyxl`, `python-docx`, `python-pptx`,
+ *    `pypdf`, `pillow`, `lxml`, `requests`, etc.), and `poppler-utils` (`pdftotext`).
+ *    Attached with `prefetch: false` and overlaid onto `/usr` at boot so 95%+ of sessions that
+ *    never run Python/PDF tools transfer only the 256 KiB header chunk and hold near-zero RAM.
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 import { arch, cpus, platform } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { MOUNT_PYTHON_LAYER_SNIPPET } from '../src/worker/modules/python/index.ts'
+
+export { MOUNT_PYTHON_LAYER_SNIPPET }
 
 const execFileAsync = promisify(execFile)
 
-const BUILDER_VERSION = 'v1'
+const BUILDER_VERSION = 'v3-clustered'
 const ALPINE_COMMUNITY_REPO = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community'
 
-export const ALPINE_APK_PACKAGES = [
+export const CORE_APK_PACKAGES = [
   'bash',
   'ca-certificates',
   'curl',
   'git',
   'jq',
-  'poppler-utils',
   'ripgrep',
   'bubblewrap',
   'unzip',
   'zip',
+] as const
+
+export const PYTHON_EXTRA_APK_PACKAGES = [
+  'poppler-utils',
   'python3',
   'py3-pip',
   'py3-requests',
@@ -51,7 +69,7 @@ export const ALPINE_APK_PACKAGES = [
   'py3-pandas',
 ] as const
 
-export const ALPINE_PIP_PACKAGES = [
+export const PYTHON_EXTRA_PIP_PACKAGES = [
   'python-docx',
   'python-pptx',
   'seaborn',
@@ -214,10 +232,6 @@ function generateConfigH(version: string, isDarwin: boolean): string {
 `
 }
 
-/**
- * Compile `unkernel`'s pinned `mkfs.erofs` + `fsck.erofs` natively for the host OS
- * using `zig cc` (cached in `node_modules/.cache/dsh-vm/erofs-tools/`).
- */
 async function ensureHostErofsTools(projectRoot: string, zigBin: string): Promise<{ mkfs: string; fsck: string }> {
   const hostPlat = platform()
   const hostArch = arch()
@@ -344,6 +358,343 @@ function deterministicUuid(seed: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`
 }
 
+async function streamGuestTarToHost(
+  vm: { spawn: (file: string, args: string[], opts: { pty: false; user: string }) => Promise<{ stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; ended: Promise<{ type: string; code?: number }> }> },
+  guestDir: string,
+  tarPath: string,
+): Promise<void> {
+  const tarProc = await vm.spawn('tar', ['-cf', '-', '--numeric-owner', '-C', guestDir, '.'], {
+    pty: false,
+    user: 'root',
+  })
+  const outStream = createWriteStream(tarPath)
+  let tarStderr = ''
+  const readOut = (async () => {
+    const reader = tarProc.stdout.getReader()
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value.byteLength === 0) continue
+        if (!outStream.write(value)) {
+          await new Promise<void>(resolve => outStream.once('drain', resolve))
+        }
+      }
+    } finally {
+      reader.releaseLock()
+      await new Promise<void>((resolve, reject) => {
+        outStream.end((err?: Error | null) => (err ? reject(err) : resolve()))
+      })
+    }
+  })()
+  const readErr = (async () => {
+    const reader = tarProc.stderr.getReader()
+    const dec = new TextDecoder()
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        tarStderr += dec.decode(value, { stream: true })
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  })()
+  const [ended] = await Promise.all([tarProc.ended, readOut, readErr])
+  if (ended.type !== 'exit' || ended.code !== 0) {
+    throw new Error(`Guest tar failed (${JSON.stringify(ended)}): ${tarStderr}`)
+  }
+}
+
+interface TarSlice {
+  readonly start: number
+  readonly end: number
+  readonly bucket: number
+  readonly isRegularData: boolean
+  readonly order: number
+}
+
+function parseTarSize(header: Uint8Array): number {
+  const first = header[124]!
+  if ((first & 0x80) !== 0) {
+    let val = 0n
+    for (let i = 125; i < 136; i += 1) val = (val << 8n) | BigInt(header[i]!)
+    return Number(val)
+  }
+  const raw = Buffer.from(header.buffer, header.byteOffset + 124, 12).toString('latin1').replace(/\0.*$/, '').trim()
+  return raw ? parseInt(raw, 8) : 0
+}
+
+function readNullTerm(buf: Uint8Array, off: number, len: number): string {
+  let end = off
+  const max = off + len
+  while (end < max && buf[end] !== 0) end += 1
+  return Buffer.from(buf.buffer, buf.byteOffset + off, end - off).toString('utf8')
+}
+
+function normalizeTarPath(raw: string): string {
+  return raw.replace(/^(?:\.\/)+/, '').replace(/^\/+|\/+$/g, '')
+}
+
+/**
+ * Reorder a POSIX/GNU tar file on disk so workload-critical regular files come first in physical
+ * archive order (matching `vendor/unkernel/guest/tools/mktree.py --first`), enabling
+ * `mkfs.erofs --sort=tar --nofrag-first=<N>` to lay out hot files contiguously without scattering
+ * tail fragments into the end-of-image `packed_inode`.
+ */
+function clusterTarFile(
+  srcTar: string,
+  dstTar: string,
+  classifyBucket: (relPath: string) => number,
+  maxNofragBucket: number,
+): number {
+  const fileSize = statSync(srcTar).size
+  const srcFd = openSync(srcTar, 'r')
+  const slices: TarSlice[] = []
+  const hdr = new Uint8Array(512)
+
+  try {
+    let pos = 0
+    let pendingStart: number | null = null
+    let gnuLongName: string | null = null
+    let order = 0
+
+    while (pos + 512 <= fileSize) {
+      const n = readSync(srcFd, hdr, 0, 512, pos)
+      if (n < 512) break
+      let allZero = true
+      for (let i = 0; i < 512; i += 1) {
+        if (hdr[i] !== 0) { allZero = false; break }
+      }
+      if (allZero) break
+
+      const size = parseTarSize(hdr)
+      const blocks = Math.ceil(size / 512) * 512
+      const nextPos = pos + 512 + blocks
+      const typeflag = hdr[156]!
+
+      // Keep GNU ('L', 'K') and PAX ('x', 'g') metadata headers glued to the entry they describe.
+      if (typeflag === 0x4c || typeflag === 0x4b || typeflag === 0x78 || typeflag === 0x67) {
+        if (pendingStart === null) pendingStart = pos
+        if (typeflag === 0x4c && size > 0 && size <= 65536) {
+          const nameBuf = new Uint8Array(size)
+          readSync(srcFd, nameBuf, 0, size, pos + 512)
+          gnuLongName = readNullTerm(nameBuf, 0, size)
+        }
+        pos = nextPos
+        continue
+      }
+
+      const start = pendingStart ?? pos
+      pendingStart = null
+      let rawPath: string
+      if (gnuLongName !== null) {
+        rawPath = gnuLongName
+        gnuLongName = null
+      } else {
+        const name = readNullTerm(hdr, 0, 100)
+        const magic = readNullTerm(hdr, 257, 5)
+        const prefix = magic === 'ustar' ? readNullTerm(hdr, 345, 155) : ''
+        rawPath = prefix ? `${prefix}/${name}` : name
+      }
+
+      const relPath = normalizeTarPath(rawPath)
+      const isReg = typeflag === 0 || typeflag === 0x30
+      const isHardLink = typeflag === 0x31
+      const rawBucket = classifyBucket(relPath)
+      // Hardlinks ('1') must never be hoisted ahead of their target inode; directories/symlinks stay in tail bucket.
+      const bucket = isHardLink
+        ? maxNofragBucket + 2
+        : isReg && size > 0
+          ? rawBucket
+          : maxNofragBucket + 1
+
+      slices.push({
+        start,
+        end: nextPos,
+        bucket,
+        isRegularData: isReg && size > 0,
+        order: order++,
+      })
+      pos = nextPos
+    }
+
+    slices.sort((a, b) => (a.bucket !== b.bucket ? a.bucket - b.bucket : a.order - b.order))
+    const nofragFirstCount = slices.filter(s => s.isRegularData && s.bucket <= maxNofragBucket).length
+
+    const dstFd = openSync(dstTar, 'w')
+    const copyBuf = new Uint8Array(1024 * 1024)
+    try {
+      for (const s of slices) {
+        let off = s.start
+        while (off < s.end) {
+          const chunkLen = Math.min(copyBuf.byteLength, s.end - off)
+          const got = readSync(srcFd, copyBuf, 0, chunkLen, off)
+          if (got <= 0) throw new Error(`Unexpected short read clustering tar ${srcTar}`)
+          writeSync(dstFd, copyBuf, 0, got)
+          off += got
+        }
+      }
+      writeSync(dstFd, new Uint8Array(1024), 0, 1024)
+    } finally {
+      closeSync(dstFd)
+    }
+
+    return nofragFirstCount
+  } finally {
+    closeSync(srcFd)
+  }
+}
+
+function classifyCoreBucket(relPath: string): number {
+  if (
+    relPath === 'usr/lib/kw-distro'
+    || relPath === 'usr/lib/kw-image'
+    || relPath === 'usr/local/bin/dsh-fsd'
+    || relPath === 'sbin/init'
+    || relPath === 'bin/busybox'
+    || relPath === 'bin/bash'
+    || relPath === 'usr/bin/bwrap'
+    || relPath.startsWith('etc/')
+    || relPath.startsWith('lib/ld-musl')
+    || relPath.startsWith('lib/libc.musl')
+    || relPath.startsWith('usr/lib/libreadline')
+    || relPath.startsWith('usr/lib/libncurses')
+    || relPath.startsWith('usr/lib/libcap')
+    || relPath.startsWith('usr/share/terminfo/')
+  ) {
+    return 0
+  }
+  if (
+    relPath.startsWith('usr/bin/')
+    || relPath === 'usr/libexec/git-core/git'
+    || relPath === 'usr/libexec/git-core/git-remote-https'
+    || relPath.startsWith('usr/lib/lib')
+  ) {
+    return 1
+  }
+  return 2
+}
+
+function classifyPythonBucket(relPath: string): number {
+  if (relPath === '.layer-id') return 0
+  // Bucket 0: python3 interpreter + libpython + core runtime shared libs + Python standard library
+  if (
+    relPath.startsWith('usr/bin/python')
+    || relPath.startsWith('usr/lib/libpython')
+    || relPath.startsWith('usr/lib/libffi')
+    || relPath.startsWith('usr/lib/libstdc++')
+    || relPath.startsWith('usr/lib/libgcc')
+    || relPath.startsWith('usr/lib/libbz2')
+    || relPath.startsWith('usr/lib/liblzma')
+    || relPath.startsWith('usr/lib/libsqlite3')
+    || (/^usr\/lib\/python3\.[^/]+\//.test(relPath) && !relPath.includes('/site-packages/') && !relPath.includes('/ensurepip/'))
+  ) {
+    return 0
+  }
+  // Bucket 1: NumPy + linear algebra shared libs
+  if (
+    relPath.includes('/site-packages/numpy')
+    || relPath.startsWith('usr/lib/libopenblas')
+    || relPath.startsWith('usr/lib/libblas')
+    || relPath.startsWith('usr/lib/liblapack')
+    || relPath.startsWith('usr/lib/libgfortran')
+  ) {
+    return 1
+  }
+  // Bucket 2: Pandas + datetime/tz dependencies
+  if (/\/site-packages\/(?:pandas|dateutil|pytz|tzdata|six)\b/.test(relPath)) {
+    return 2
+  }
+  // Bucket 3: Office / PDF / XML / Pillow stack
+  if (
+    /\/site-packages\/(?:openpyxl|et_xmlfile|docx|pptx|xlsxwriter|lxml|pypdf|PIL)\b/.test(relPath)
+    || /^usr\/lib\/lib(?:xml2|xslt|exslt|jpeg|turbojpeg|png|webp|tiff|freetype|harfbuzz|lcms2)/.test(relPath)
+  ) {
+    return 3
+  }
+  // Bucket 4: Matplotlib / Seaborn / Fontconfig
+  if (
+    /\/site-packages\/(?:matplotlib|mpl_toolkits|seaborn|contourpy|kiwisolver|fontTools|pyparsing|cycler|packaging)\b/.test(relPath)
+    || relPath.startsWith('etc/fonts/')
+    || relPath.startsWith('usr/share/fonts/')
+    || relPath.startsWith('usr/lib/libfontconfig')
+  ) {
+    return 4
+  }
+  // Bucket 5: Poppler CLI + remaining pip utilities (`requests`, `tabulate`, `markdown`, etc.)
+  if (
+    relPath.startsWith('usr/bin/pdf')
+    || /^usr\/lib\/lib(?:poppler|cairo|pixman)/.test(relPath)
+    || (!relPath.includes('/pip/') && !relPath.includes('/setuptools/') && !relPath.includes('.dist-info/'))
+  ) {
+    return 5
+  }
+  return 6
+}
+
+async function packTarToErofs(
+  tools: { mkfs: string; fsck: string },
+  tarPath: string,
+  outPath: string,
+  opts: {
+    label: string
+    distroName: string
+    imageId: string
+    prefetchMode: 'whole' | 'auto' | 'none'
+    nofragFirstCount: number
+  },
+): Promise<number> {
+  const uuid = deterministicUuid(opts.imageId)
+  const baseArgs = [
+    '--quiet',
+    '--tar=f',
+    '-zzstd,level=15',
+    '-C131072',
+    '-Efragments',
+    '--sort=tar',
+    ...(opts.nofragFirstCount > 0 ? [`--nofrag-first=${String(opts.nofragFirstCount)}`] : []),
+    '-L', opts.label,
+    '-U', uuid,
+    '-T', '1700000000',
+    '--mkfs-time',
+    '--preserve-mtime',
+  ]
+
+  let mzBlocks = 0
+  rmSync(outPath, { force: true })
+  try {
+    await execFileAsync(tools.mkfs, [...baseArgs, '--MZ', '--MZ-front=1', outPath, tarPath])
+    mzBlocks = 1
+  } catch (err) {
+    const stderr = String((err as { stderr?: string }).stderr ?? '')
+    const m = stderr.match(/the metazone needs (\d+) blocks/)
+    if (m) {
+      mzBlocks = Number(m[1])
+      rmSync(outPath, { force: true })
+      execFileSync(tools.mkfs, [...baseArgs, '--MZ', `--MZ-front=${String(mzBlocks)}`, outPath, tarPath], { stdio: 'inherit' })
+    } else {
+      rmSync(outPath, { force: true })
+      execFileSync(tools.mkfs, [...baseArgs, outPath, tarPath], { stdio: 'inherit' })
+    }
+  }
+
+  execFileSync(tools.fsck, [outPath], { stdio: 'inherit' })
+
+  const imageBytes = new Uint8Array(readFileSync(outPath))
+  const prefetch = opts.prefetchMode === 'none'
+    ? 0
+    : opts.prefetchMode === 'whole'
+      ? imageBytes.byteLength
+      : mzBlocks > 0
+        ? Math.min(imageBytes.byteLength, Math.ceil((mzBlocks * 4096 + 524288) / 262144) * 262144)
+        : Math.min(imageBytes.byteLength, 2 * 1024 * 1024)
+  writeKwDistroHeader(imageBytes, opts.distroName, opts.imageId, prefetch)
+  writeFileSync(outPath, imageBytes)
+  execFileSync(tools.fsck, [outPath], { stdio: 'inherit' })
+  return imageBytes.byteLength
+}
+
 export interface BuildAlpineErofsOptions {
   projectRoot: string
   kernelWasmPath: string
@@ -352,244 +703,334 @@ export interface BuildAlpineErofsOptions {
   zigBin?: string
 }
 
-export interface BuildAlpineErofsResult {
-  erofsPath: string
-  imageId: string
-  sizeBytes: number
-  cached: boolean
+export interface BuildLayeredErofsResult {
+  core: {
+    erofsPath: string
+    hash: string
+    imageId: string
+    sizeBytes: number
+    cached: boolean
+  }
+  pythonExtra: {
+    erofsPath: string
+    hash: string
+    imageId: string
+    sizeBytes: number
+    cached: boolean
+  }
 }
 
-export async function ensureCustomAlpineErofs(opts: BuildAlpineErofsOptions): Promise<BuildAlpineErofsResult> {
+export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): Promise<BuildLayeredErofsResult> {
   const zigBin = opts.zigBin ?? process.env.ZIG ?? 'zig'
   const stockSha = createHash('sha256').update(readFileSync(opts.stockAlpinePath)).digest('hex')
   const fsdSha = createHash('sha256').update(readFileSync(opts.fsdBinaryPath)).digest('hex')
-  const manifestHash = createHash('sha256')
+
+  const coreHash = createHash('sha256')
     .update(JSON.stringify({
       version: BUILDER_VERSION,
       stockSha,
       fsdSha,
-      apk: ALPINE_APK_PACKAGES,
-      pip: ALPINE_PIP_PACKAGES,
+      apk: CORE_APK_PACKAGES,
     }))
     .digest('hex')
     .slice(0, 12)
 
-  const imageId = `alpine-3.24-dsh-${manifestHash}`
+  const pyHash = createHash('sha256')
+    .update(JSON.stringify({
+      version: BUILDER_VERSION,
+      coreHash,
+      apk: PYTHON_EXTRA_APK_PACKAGES,
+      pip: PYTHON_EXTRA_PIP_PACKAGES,
+    }))
+    .digest('hex')
+    .slice(0, 12)
+
+  const coreImageId = `alpine-3.24-core-${coreHash}`
+  const pyImageId = `alpine-3.24-python-${pyHash}`
+
   const cacheDir = join(opts.projectRoot, 'node_modules/.cache/dsh-vm/images')
   mkdirSync(cacheDir, { recursive: true })
-  const erofsPath = join(cacheDir, `${imageId}.erofs`)
+  const corePath = join(cacheDir, `${coreImageId}.erofs`)
+  const pyPath = join(cacheDir, `${pyImageId}.erofs`)
 
-  if (existsSync(erofsPath)) {
-    const sizeBytes = readFileSync(erofsPath).byteLength
-    return { erofsPath, imageId, sizeBytes, cached: true }
+  const coreExists = existsSync(corePath)
+  const pyExists = existsSync(pyPath)
+  if (coreExists && pyExists) {
+    return {
+      core: { erofsPath: corePath, hash: coreHash, imageId: coreImageId, sizeBytes: readFileSync(corePath).byteLength, cached: true },
+      pythonExtra: { erofsPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: readFileSync(pyPath).byteLength, cached: true },
+    }
   }
 
   const tools = await ensureHostErofsTools(opts.projectRoot, zigBin)
-  const { createKernel, directBackend, NetStack } = await import('unkernel/node')
-
-  console.log(`      building pre-baked Alpine EROFS (${imageId}) inside unkernel...`)
+  const { createKernel, directBackend, NetStack, openDisk } = await import('unkernel/node')
   const wasmBytes = readFileSync(opts.kernelWasmPath)
   const wasmModule = await WebAssembly.compile(wasmBytes)
-  const vm = await createKernel({
-    kernel: wasmModule,
-    memoryMiB: 1536,
-    distro: opts.stockAlpinePath,
-    log: () => {},
-    onOutput: () => {},
-    net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
-  })
 
-  const tarPath = join(cacheDir, `${imageId}.tar.tmp`)
-  const tmpOut = `${erofsPath}.tmp`
-
-  try {
-    // 1. Install dsh-fsd into guest rootfs.
-    const fsdRes = await vm.exec('/bin/sh', ['-ec', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/dsh-fsd && chmod 0755 /usr/local/bin/dsh-fsd'], {
-      user: 'root',
-      input: readFileSync(opts.fsdBinaryPath),
-      timeout: 60_000,
-    })
-    if (fsdRes.exitCode !== 0) throw new Error(`Failed writing /usr/local/bin/dsh-fsd: ${fsdRes.stderr}`)
-
-    // 2. Install APK packages + pure-Python packages, smoke test, and mount clean overlay excluding /kw/layer.
-    const apkList = ALPINE_APK_PACKAGES.join(' ')
-    const pipList = ALPINE_PIP_PACKAGES.join(' ')
-    const prepScript = `
-      set -euo pipefail
-      apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${apkList}
-      rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
-      pip3 install --no-cache-dir ${pipList}
-
-      # Trim heavy test suites from site-packages to keep image lean
-      rm -rf /usr/lib/python3.*/site-packages/numpy/*/tests /usr/lib/python3.*/site-packages/numpy/tests \
-             /usr/lib/python3.*/site-packages/pandas/tests /usr/lib/python3.*/site-packages/matplotlib/tests \
-             /usr/lib/python3.*/site-packages/matplotlib/mpl-data/sample_data 2>/dev/null || true
-
-      # Stamp image id for unkernel overlay tracking
-      printf '%s\\n' '${imageId}' > /usr/lib/kw-image
-
-      # Smoke-test key tools before exporting
-      bash --version | head -n 1
-      git --version
-      rg --version | head -n 1
-      bwrap --version
-      pdftotext -v 2>&1 | head -n 1 || true
-      python3 -c "import numpy, pandas, matplotlib, seaborn, openpyxl, docx, pptx, pypdf, xlsxwriter, requests, tabulate, markdown, toml, json5, dotenv, xmltodict, qrcode, jwt; print('PY_IMPORTS_OK')"
-
-      # Clean caches & runtime artifacts out of the overlay upper layer
-      U=/run/kw-lower/kw/tmp/upper
-      rm -rf /var/cache/apk/* /root/.cache /tmp/pip-* /var/log/*
-      rm -f "$U/etc/resolv.conf" "$U/etc/hosts" 2>/dev/null || true
-      rm -rf "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/var/cache/apk" "$U/root/.cache" 2>/dev/null || true
-
-      # Mount clean read-only overlay of ONLY (upper over stock alpine), excluding /kw/layer
-      mkdir -p /tmp/export-root
-      mount -t overlay overlay -o "ro,lowerdir=$U:/run/kw-lower/kw/distro" /tmp/export-root
-    `
-
-    const prepRes = await vm.exec('/bin/sh', ['-ec', prepScript], {
-      user: 'root',
-      timeout: 300_000,
-    })
-    if (prepRes.exitCode !== 0) {
-      throw new Error(`Guest package setup failed (exit ${String(prepRes.exitCode)}):\nSTDOUT:\n${prepRes.stdout}\nSTDERR:\n${prepRes.stderr}`)
-    }
-
-    // 3. Stream rootfs tar directly from guest to host disk via vsock pipes.
-    console.log('      streaming rootfs tar from guest...')
-    const tarProc = await vm.spawn('tar', ['-cf', '-', '--numeric-owner', '-C', '/tmp/export-root', '.'], {
-      pty: false,
-      user: 'root',
-    })
-    const outStream = createWriteStream(tarPath)
-    let tarStderr = ''
-    const readOut = (async () => {
-      const reader = tarProc.stdout.getReader()
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value.byteLength === 0) continue
-          if (!outStream.write(value)) {
-            await new Promise<void>(resolve => outStream.once('drain', resolve))
-          }
-        }
-      } finally {
-        reader.releaseLock()
-        await new Promise<void>((resolve, reject) => {
-          outStream.end((err?: Error | null) => (err ? reject(err) : resolve()))
-        })
-      }
-    })()
-    const readErr = (async () => {
-      const reader = tarProc.stderr.getReader()
-      const dec = new TextDecoder()
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          tarStderr += dec.decode(value, { stream: true })
-        }
-      } finally {
-        reader.releaseLock()
-      }
-    })()
-    const [ended] = await Promise.all([tarProc.ended, readOut, readErr])
-    if (ended.type !== 'exit' || ended.code !== 0) {
-      throw new Error(`Guest tar failed (${JSON.stringify(ended)}): ${tarStderr}`)
-    }
-  } finally {
-    await vm.stop()
-  }
-
-  try {
-    // 4. Pack EROFS natively on host using all CPU cores (zstd level 15 + 128 KiB pclusters + fragments + MZ-front).
-    console.log('      packing zstd EROFS natively on host...')
-    const uuid = deterministicUuid(imageId)
-    const baseArgs = [
-      '--quiet',
-      '--tar=f',
-      '-zzstd,level=15',
-      '-C131072',
-      '-Efragments',
-      '-L', 'kwroot',
-      '-U', uuid,
-      '-T', '1700000000',
-      '--mkfs-time',
-      '--preserve-mtime',
-    ]
-
-    // Probe required metazone block count via `--MZ --MZ-front=1`, then build with exact `--MZ-front=<N>`.
-    let mzBlocks = 0
-    rmSync(tmpOut, { force: true })
-    try {
-      await execFileAsync(tools.mkfs, [...baseArgs, '--MZ', '--MZ-front=1', tmpOut, tarPath])
-      mzBlocks = 1
-    } catch (err) {
-      const stderr = String((err as { stderr?: string }).stderr ?? '')
-      const m = stderr.match(/the metazone needs (\d+) blocks/)
-      if (m) {
-        mzBlocks = Number(m[1])
-        rmSync(tmpOut, { force: true })
-        execFileSync(tools.mkfs, [...baseArgs, '--MZ', `--MZ-front=${String(mzBlocks)}`, tmpOut, tarPath], { stdio: 'inherit' })
-      } else {
-        // Fallback without --MZ-front if upstream message differs
-        rmSync(tmpOut, { force: true })
-        execFileSync(tools.mkfs, [...baseArgs, tmpOut, tarPath], { stdio: 'inherit' })
-      }
-    }
-
-    execFileSync(tools.fsck, [tmpOut], { stdio: 'inherit' })
-
-    // 5. Stamp 128-byte KWDISTRO header: fetch whole if <= 16 MiB, else prefetch metadata zone (+ 256 KiB, 1 MiB aligned).
-    const imageBytes = new Uint8Array(readFileSync(tmpOut))
-    const prefetch = imageBytes.byteLength <= 16 * 1024 * 1024
-      ? imageBytes.byteLength
-      : mzBlocks > 0
-        ? Math.min(imageBytes.byteLength, Math.ceil((mzBlocks * 4096 + 262144) / 1048576) * 1048576)
-        : 0
-    writeKwDistroHeader(imageBytes, 'alpine', imageId, prefetch)
-    writeFileSync(tmpOut, imageBytes)
-    execFileSync(tools.fsck, [tmpOut], { stdio: 'inherit' })
-
-    // 6. Boot-test the newly built .erofs image inside unkernel before publishing to cache.
-    const checkVm = await createKernel({
+  // ── Stage 1: Build lean `alpine-core.erofs` (~10 MiB) ──────────────────────
+  let coreSizeBytes = coreExists ? readFileSync(corePath).byteLength : 0
+  if (!coreExists) {
+    console.log(`      building lean core EROFS (${coreImageId}) inside unkernel...`)
+    const coreTar = join(cacheDir, `${coreImageId}.tar.tmp`)
+    const coreTmp = `${corePath}.tmp`
+    const vm = await createKernel({
       kernel: wasmModule,
-      memoryMiB: 512,
-      distro: tmpOut,
+      memoryMiB: 1024,
+      distro: opts.stockAlpinePath,
       log: () => {},
       onOutput: () => {},
+      net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
     })
     try {
-      const checkRes = await checkVm.exec('/bin/sh', ['-ec', `
-        test -x /usr/local/bin/dsh-fsd
-        cat /usr/lib/kw-image
-        bwrap --ro-bind / / --dev /dev --proc /proc --bind /tmp /tmp -- bash -c 'echo BWRAP_BOOT_OK; touch /etc/nope 2>&1 || true'
-      `], { user: 'root', timeout: 60_000 })
-      if (checkRes.exitCode !== 0 || !checkRes.stdout.includes('BWRAP_BOOT_OK') || !checkRes.stdout.includes('Read-only file system')) {
-        throw new Error(`Built EROFS boot verification failed:\n${checkRes.stdout}\n${checkRes.stderr}`)
+      const fsdRes = await vm.exec('/bin/sh', ['-ec', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/dsh-fsd && chmod 0755 /usr/local/bin/dsh-fsd'], {
+        user: 'root',
+        input: readFileSync(opts.fsdBinaryPath),
+        timeout: 60_000,
+      })
+      if (fsdRes.exitCode !== 0) throw new Error(`Failed writing /usr/local/bin/dsh-fsd: ${fsdRes.stderr}`)
+
+      const prepCore = `
+        set -euo pipefail
+        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${CORE_APK_PACKAGES.join(' ')}
+        printf '%s\\n' '${coreImageId}' > /usr/lib/kw-image
+
+        bash --version >/dev/null
+        git --version >/dev/null
+        rg --version >/dev/null
+        bwrap --version >/dev/null
+        jq --version >/dev/null
+        curl --version >/dev/null
+
+        U=/run/kw-lower/kw/tmp/upper
+        rm -rf /var/cache/apk/* /root/.cache /var/log/*
+        rm -f "$U/etc/resolv.conf" "$U/etc/hosts" 2>/dev/null || true
+        rm -rf "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/var/cache/apk" "$U/root/.cache" 2>/dev/null || true
+
+        mkdir -p /tmp/export-core
+        mount -t overlay overlay -o "ro,lowerdir=$U:/run/kw-lower/kw/distro" /tmp/export-core
+      `
+      const r = await vm.exec('/bin/sh', ['-ec', prepCore], { user: 'root', timeout: 240_000 })
+      if (r.exitCode !== 0) {
+        throw new Error(`Core package setup failed (${String(r.exitCode)}):\n${r.stdout}\n${r.stderr}`)
       }
+      await streamGuestTarToHost(vm as never, '/tmp/export-core', coreTar)
     } finally {
-      await checkVm.stop()
+      await vm.stop()
     }
 
-    renameSync(tmpOut, erofsPath)
-    return { erofsPath, imageId, sizeBytes: imageBytes.byteLength, cached: false }
-  } finally {
-    rmSync(tarPath, { force: true })
-    rmSync(tmpOut, { force: true })
+    const coreOrderedTar = `${coreTar}.ordered`
+    try {
+      const coreNofragCount = clusterTarFile(coreTar, coreOrderedTar, classifyCoreBucket, 1)
+      console.log(`      clustered core tar (${String(coreNofragCount)} boot/CLI files hoisted to front)...`)
+      coreSizeBytes = await packTarToErofs(tools, coreOrderedTar, coreTmp, {
+        label: 'kwroot',
+        distroName: 'alpine',
+        imageId: coreImageId,
+        prefetchMode: 'whole',
+        nofragFirstCount: coreNofragCount,
+      })
+      renameSync(coreTmp, corePath)
+    } finally {
+      rmSync(coreTar, { force: true })
+      rmSync(coreOrderedTar, { force: true })
+      rmSync(coreTmp, { force: true })
+    }
   }
+
+  // ── Stage 2: Build delta `python-extra.erofs` (`LABEL=dshpython`, prefetch=0) ──
+  let pySizeBytes = pyExists ? readFileSync(pyPath).byteLength : 0
+  if (!pyExists) {
+    console.log(`      building delta Python/PDF layer EROFS (${pyImageId}) over ${coreImageId}...`)
+    const pyTar = join(cacheDir, `${pyImageId}.tar.tmp`)
+    const pyTmp = `${pyPath}.tmp`
+    const vm = await createKernel({
+      kernel: wasmModule,
+      memoryMiB: 1536,
+      distro: corePath,
+      log: () => {},
+      onOutput: () => {},
+      net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
+    })
+    try {
+      const prepPy = `
+        set -euo pipefail
+        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${PYTHON_EXTRA_APK_PACKAGES.join(' ')}
+        rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
+        pip3 install --no-cache-dir ${PYTHON_EXTRA_PIP_PACKAGES.join(' ')}
+
+        # Trim heavy test suites & sample data from site-packages
+        rm -rf /usr/lib/python3.*/site-packages/numpy/*/tests /usr/lib/python3.*/site-packages/numpy/tests \
+               /usr/lib/python3.*/site-packages/pandas/tests /usr/lib/python3.*/site-packages/matplotlib/tests \
+               /usr/lib/python3.*/site-packages/matplotlib/mpl-data/sample_data 2>/dev/null || true
+
+        pdftotext -v 2>&1 | head -n 1 || true
+        python3 -c "import numpy, pandas, matplotlib, seaborn, openpyxl, docx, pptx, pypdf, xlsxwriter, requests, tabulate, markdown, toml, json5, dotenv, xmltodict, qrcode, jwt; print('PY_IMPORTS_OK')"
+
+        # Prepare clean delta tree containing only /usr, /etc/fonts, and .layer-id
+        U=/run/kw-lower/kw/tmp/upper
+        mkdir -p "$U/usr/lib"
+        if [ -d "$U/lib" ]; then
+          for f in "$U/lib/"*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            base=$(basename "$f")
+            if [ "$base" != "apk" ] && [ "$base" != "modules" ] && [ "$base" != "firmware" ]; then
+              cp -a "$f" "$U/usr/lib/"
+            fi
+          done
+          rm -rf "$U/lib"
+        fi
+        rm -rf "$U/var" "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/root" 2>/dev/null || true
+        rm -f "$U/etc/resolv.conf" "$U/etc/hosts" 2>/dev/null || true
+        # Strip any overlayfs character-device whiteouts so mkfs.erofs sees pure regular files/dirs/symlinks
+        find "$U" -type c -delete 2>/dev/null || true
+        printf '%s\\n' '${pyImageId}' > "$U/.layer-id"
+      `
+      const r = await vm.exec('/bin/sh', ['-ec', prepPy], { user: 'root', timeout: 300_000 })
+      if (r.exitCode !== 0) {
+        throw new Error(`Python extra layer setup failed (${String(r.exitCode)}):\n${r.stdout}\n${r.stderr}`)
+      }
+      await streamGuestTarToHost(vm as never, '/run/kw-lower/kw/tmp/upper', pyTar)
+    } finally {
+      await vm.stop()
+    }
+
+    const pyOrderedTar = `${pyTar}.ordered`
+    try {
+      const pyNofragCount = clusterTarFile(pyTar, pyOrderedTar, classifyPythonBucket, 5)
+      console.log(`      clustered python-extra tar (${String(pyNofragCount)} runtime/library files hoisted by package locality)...`)
+      pySizeBytes = await packTarToErofs(tools, pyOrderedTar, pyTmp, {
+        label: 'dshpython',
+        distroName: 'dshpython',
+        imageId: pyImageId,
+        prefetchMode: 'none',
+        nofragFirstCount: pyNofragCount,
+      })
+
+      // Boot-verify BOTH layers mounted together (+ bwrap confinement!) before publishing to cache
+      const pyDisk = await openDisk(pyTmp, { readOnly: true })
+      const checkVm = await createKernel({
+        kernel: wasmModule,
+        memoryMiB: 512,
+        distro: corePath,
+        disks: [pyDisk],
+        log: () => {},
+        onOutput: () => {},
+      })
+      try {
+        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}\ntest -x /usr/local/bin/dsh-fsd`], {
+          user: 'root',
+          timeout: 30_000,
+        })
+        if (mountRes.exitCode !== 0) {
+          throw new Error(`Layered EROFS mount failed:\n${mountRes.stdout}\n${mountRes.stderr}`)
+        }
+        const pyRes = await checkVm.exec(
+          'bwrap',
+          [
+            '--ro-bind', '/', '/',
+            '--dev', '/dev',
+            '--proc', '/proc',
+            '--bind', '/tmp', '/tmp',
+            '--setenv', 'MPLCONFIGDIR', '/tmp/mpl',
+            '--',
+            'python3',
+            '-c',
+            'import numpy as np, pandas, matplotlib, seaborn, openpyxl, docx, pptx, pypdf; print("LAYER_BWRAP_OK", int(np.arange(5).sum()))',
+          ],
+          { user: 'root', timeout: 60_000 },
+        )
+        const roRes = await checkVm.exec(
+          'bwrap',
+          ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', 'touch', '/etc/nope'],
+          { user: 'root', timeout: 15_000 },
+        )
+        if (
+          pyRes.exitCode !== 0
+          || !pyRes.stdout.includes('LAYER_BWRAP_OK 10')
+          || roRes.exitCode === 0
+          || !roRes.stderr.includes('Read-only file system')
+        ) {
+          throw new Error(
+            `Layered EROFS boot verification failed:\npy=${pyRes.stdout}\n${pyRes.stderr}\nro=${roRes.stdout}\n${roRes.stderr}`,
+          )
+        }
+      } finally {
+        await checkVm.stop()
+        await (pyDisk as { close?: () => Promise<void> | void }).close?.()
+      }
+
+      renameSync(pyTmp, pyPath)
+    } finally {
+      rmSync(pyTar, { force: true })
+      rmSync(pyOrderedTar, { force: true })
+      rmSync(pyTmp, { force: true })
+    }
+  }
+
+  return {
+    core: { erofsPath: corePath, hash: coreHash, imageId: coreImageId, sizeBytes: coreSizeBytes, cached: coreExists },
+    pythonExtra: { erofsPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: pySizeBytes, cached: pyExists },
+  }
+}
+
+export async function ensureStockAlpineErofs(projectRoot: string, unkernelVersion: string): Promise<string> {
+  const tag = `v${unkernelVersion.replace(/^[^0-9]*/, '')}`
+  const cacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm', tag)
+  mkdirSync(cacheDir, { recursive: true })
+  const alpineCache = join(cacheDir, 'alpine.erofs')
+  if (!existsSync(alpineCache)) {
+    const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Failed to download ${url}: HTTP ${String(res.status)}`)
+    writeFileSync(alpineCache, new Uint8Array(await res.arrayBuffer()))
+  }
+  return alpineCache
+}
+
+export function ensureGuestFsdBinary(projectRoot: string, zigBin = process.env.ZIG ?? 'zig'): string {
+  const fsdSrc = join(projectRoot, 'src/guest/dsh-fsd.c')
+  const fsdHash = createHash('sha256').update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
+  const fsdCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/fsd')
+  mkdirSync(fsdCacheDir, { recursive: true })
+  const fsdCached = join(fsdCacheDir, `dsh-fsd-${fsdHash}`)
+  if (!existsSync(fsdCached)) {
+    execFileSync(
+      zigBin,
+      ['cc', '-target', 'aarch64-linux-musl', '-mcpu=generic', '-static', '-O2', '-s', '-Wall', '-Wextra', '-Werror', '-o', fsdCached, fsdSrc],
+      { stdio: 'inherit' },
+    )
+  }
+  return fsdCached
+}
+
+export async function buildUpKernelWasm(projectRoot: string): Promise<{ upKernel: Uint8Array; rawByteLength: number }> {
+  const { withoutSmpPatch } = await import(join(projectRoot, 'vendor/unkernel/js/core/kpatch.ts')) as {
+    withoutSmpPatch: (bundle: Uint8Array) => Uint8Array
+  }
+  const rawKernel = readFileSync(join(projectRoot, 'node_modules/unkernel/dist/unkernel.wasm'))
+  const upKernel = withoutSmpPatch(new Uint8Array(rawKernel.buffer, rawKernel.byteOffset, rawKernel.byteLength))
+  return { upKernel, rawByteLength: rawKernel.byteLength }
 }
 
 // Allow standalone invocation: `tsx scripts/build-alpine-erofs.ts`
 if (import.meta.url === `file://${process.argv[1]}`) {
   const projectRoot = join(import.meta.dirname, '..')
   const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as { dependencies: { unkernel: string } }
-  const tag = `v${pkg.dependencies.unkernel.replace(/^[^0-9]*/, '')}`
-  const stockAlpinePath = join(projectRoot, 'node_modules/.cache/dsh-vm', tag, 'alpine.erofs')
-  const kernelWasmPath = join(projectRoot, 'dist/vm/unkernel.wasm')
-  const fsdBinaryPath = join(projectRoot, 'dist/vm/dsh-fsd')
+  const stockAlpinePath = await ensureStockAlpineErofs(projectRoot, pkg.dependencies.unkernel)
+  const fsdBinaryPath = ensureGuestFsdBinary(projectRoot)
+  let kernelWasmPath = join(projectRoot, 'dist/vm/unkernel.wasm')
+  if (!existsSync(kernelWasmPath)) {
+    const kernelCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/kernel')
+    mkdirSync(kernelCacheDir, { recursive: true })
+    kernelWasmPath = join(kernelCacheDir, 'unkernel-up.wasm')
+    const { upKernel } = await buildUpKernelWasm(projectRoot)
+    writeFileSync(kernelWasmPath, upKernel)
+  }
   const t0 = performance.now()
-  const res = await ensureCustomAlpineErofs({ projectRoot, kernelWasmPath, stockAlpinePath, fsdBinaryPath })
-  console.log(`Built ${res.imageId}: ${(res.sizeBytes / 1048576).toFixed(2)} MiB (cached=${String(res.cached)}) in ${((performance.now() - t0) / 1000).toFixed(1)}s → ${res.erofsPath}`)
+  const res = await ensureLayeredAlpineErofs({ projectRoot, kernelWasmPath, stockAlpinePath, fsdBinaryPath })
+  console.log(
+    `Built layered EROFS in ${((performance.now() - t0) / 1000).toFixed(1)}s:\n`
+    + `  core:   ${res.core.imageId} (${(res.core.sizeBytes / 1048576).toFixed(2)} MiB, cached=${String(res.core.cached)})\n`
+    + `  python: ${res.pythonExtra.imageId} (${(res.pythonExtra.sizeBytes / 1048576).toFixed(2)} MiB, cached=${String(res.pythonExtra.cached)})`,
+  )
 }

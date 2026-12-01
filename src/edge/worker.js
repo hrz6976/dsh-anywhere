@@ -270,6 +270,15 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
   return text('not found', 404, corsHeaders(corsOrigin))
 }
 
+function distroContentType(key) {
+  if (key.endsWith('.wasm')) return 'application/wasm'
+  if (key.endsWith('.js') || key.endsWith('.mjs') || key.endsWith('.cjs')) return 'text/javascript; charset=utf-8'
+  if (key.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (key.endsWith('.ttf')) return 'font/ttf'
+  if (key.endsWith('.otf')) return 'font/otf'
+  return 'application/octet-stream'
+}
+
 async function serveR2Distro(request, url, bucket) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return text('method not allowed', 405, { allow: 'GET, HEAD' })
@@ -285,7 +294,7 @@ async function serveR2Distro(request, url, bucket) {
   if (obj === null) return text('not found', 404)
 
   const headers = new Headers()
-  headers.set('content-type', 'application/octet-stream')
+  headers.set('content-type', distroContentType(key))
   headers.set('accept-ranges', 'bytes')
   headers.set('cache-control', 'public, max-age=31536000, immutable')
   if (obj.httpEtag) headers.set('etag', obj.httpEtag)
@@ -340,6 +349,43 @@ export class WispContainer {
   }
 }
 
+async function serveStaticAssetWithRange(request, env) {
+  const rangeHeader = request.headers.get('range')
+  if (!rangeHeader || (request.method !== 'GET' && request.method !== 'HEAD')) {
+    const res = await env.ASSETS.fetch(request)
+    if (!res.ok) return res
+    const headers = new Headers(res.headers)
+    headers.set('accept-ranges', 'bytes')
+    headers.set('cache-control', 'public, max-age=31536000, immutable')
+    return new Response(res.body, { status: res.status, headers })
+  }
+
+  // Workers Static Assets returns 200 (whole file) on Range requests; slice 206 for HttpBase's header probe.
+  const fullRes = await env.ASSETS.fetch(new Request(request.url, { method: 'GET' }))
+  if (!fullRes.ok) return fullRes
+  const bytes = new Uint8Array(await fullRes.arrayBuffer())
+  const total = bytes.byteLength
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+  if (!match || (match[1] === '' && match[2] === '')) {
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${String(total)}` } })
+  }
+  const start = match[1] === '' ? Math.max(0, total - Number(match[2])) : Number(match[1])
+  const end = match[1] === '' || match[2] === '' ? total - 1 : Math.min(total - 1, Number(match[2]))
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${String(total)}` } })
+  }
+  const slice = bytes.subarray(start, end + 1)
+  const headers = new Headers()
+  headers.set('content-type', 'application/octet-stream')
+  headers.set('accept-ranges', 'bytes')
+  headers.set('cache-control', 'public, max-age=31536000, immutable')
+  headers.set('content-range', `bytes ${String(start)}-${String(end)}/${String(total)}`)
+  headers.set('content-length', String(slice.byteLength))
+  const etag = fullRes.headers.get('etag')
+  if (etag) headers.set('etag', etag)
+  return new Response(request.method === 'HEAD' ? null : slice, { status: 206, headers })
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
@@ -362,6 +408,10 @@ export default {
 
     if (url.pathname.startsWith('/distros/') && env?.DISTROS) {
       return await serveR2Distro(request, url, env.DISTROS)
+    }
+
+    if (url.pathname.startsWith('/vm/') && url.pathname.endsWith('.erofs') && env?.ASSETS) {
+      return await serveStaticAssetWithRange(request, env)
     }
 
     if (url.pathname === '/oauth/callback' && LOCAL_ORIGIN.test(url.origin)) {

@@ -172,8 +172,20 @@ jobs:
         with:
           name: dist
           path: dist
-      - name: Upload distro EROFS to Cloudflare R2
-        run: npx wrangler r2 object put dsh-browser-distros/distros/alpine.erofs --file dist/distros/alpine.erofs --content-type application/octet-stream --remote
+      - name: Upload distro EROFS & WASM assets to Cloudflare R2
+        run: |
+          find dist/distros -type f | sort | while read -r f; do
+            key="${f#dist/}"
+            case "$f" in
+              *.wasm) ct="application/wasm" ;;
+              *.js|*.mjs|*.cjs) ct="text/javascript; charset=utf-8" ;;
+              *.json) ct="application/json; charset=utf-8" ;;
+              *.ttf) ct="font/ttf" ;;
+              *.otf) ct="font/otf" ;;
+              *) ct="application/octet-stream" ;;
+            esac
+            npx wrangler r2 object put "dsh-browser-distros/$key" --file "$f" --content-type "$ct" --remote
+          done
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
