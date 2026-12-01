@@ -1,0 +1,100 @@
+/**
+ * Shared guest path resolution, sandbox writable-root enforcement, and `kwcmd` vsock stream I/O
+ * helpers used by host-bridged command modules (`ffmpeg`, `office`, etc.).
+ */
+import type { HostCommandContext } from 'unkernel/web'
+
+const DEFAULT_WRITABLE_PREFIXES = [
+  '/workspaces',
+  '/tmp',
+  '/var/tmp',
+  '/data/home',
+  '/root',
+] as const
+
+const READONLY_ATTACHMENT_PREFIX = '/dsh/home/attachments'
+
+export function resolveGuestPath(cwd: string, rawPath: string): string {
+  const base = rawPath.startsWith('/') ? rawPath : `${(cwd || '/').replace(/\/+$/, '')}/${rawPath}`
+  const parts: string[] = []
+  for (const seg of base.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      parts.pop()
+      continue
+    }
+    parts.push(seg)
+  }
+  return `/${parts.join('/')}`
+}
+
+export function parentGuestDir(absPath: string): string {
+  const idx = absPath.lastIndexOf('/')
+  return idx <= 0 ? '/' : absPath.slice(0, idx)
+}
+
+export function extOfPath(absPath: string): string {
+  const slash = absPath.lastIndexOf('/')
+  const dot = absPath.lastIndexOf('.')
+  return dot <= slash ? '' : absPath.slice(dot + 1).toLowerCase()
+}
+
+export function stemOfPath(absPath: string): string {
+  const base = absPath.slice(absPath.lastIndexOf('/') + 1)
+  const dot = base.lastIndexOf('.')
+  return dot <= 0 ? base : base.slice(0, dot)
+}
+
+export function assertWritableGuestPath(absPath: string, env: Readonly<Record<string, string>>): void {
+  if (env.DSH_SANDBOX_MODE === 'read-only') {
+    throw new Error(`EROFS: Read-only file system: '${absPath}'`)
+  }
+  if (absPath === READONLY_ATTACHMENT_PREFIX || absPath.startsWith(`${READONLY_ATTACHMENT_PREFIX}/`)) {
+    throw new Error(`EROFS: Read-only file system: '${absPath}'`)
+  }
+  const allowed: string[] = env.DSH_SANDBOX_ROOTS
+    ? env.DSH_SANDBOX_ROOTS.split(':').filter(Boolean)
+    : [...DEFAULT_WRITABLE_PREFIXES]
+  const ok = allowed.some(root => absPath === root || absPath.startsWith(`${root.replace(/\/+$/, '')}/`))
+  if (!ok) {
+    throw new Error(`EROFS: Read-only file system: '${absPath}'`)
+  }
+}
+
+export async function writeStreamBytes(stream: WritableStream<Uint8Array | string>, bytes: Uint8Array): Promise<void> {
+  if (bytes.byteLength === 0) return
+  const writer = stream.getWriter()
+  try {
+    const CHUNK = 16384
+    for (let off = 0; off < bytes.byteLength; off += CHUNK) {
+      await writer.write(bytes.subarray(off, off + CHUNK))
+    }
+  } finally {
+    writer.releaseLock()
+  }
+}
+
+export async function readStdinBytes(ctx: HostCommandContext): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const reader = ctx.stdin.getReader()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value.byteLength > 0) {
+        chunks.push(value.slice())
+        total += value.byteLength
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let pos = 0
+  for (const c of chunks) {
+    merged.set(c, pos)
+    pos += c.byteLength
+  }
+  return merged
+}

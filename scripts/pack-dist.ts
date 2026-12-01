@@ -185,16 +185,49 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   copyFileSync(layered.core.erofsPath, join(vmDir, coreFileName))
   copyFileSync(layered.pythonExtra.erofsPath, join(distrosDir, pyFileName))
 
+  const ffmpegCoreJsSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core'))
+  const ffmpegWasmSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))
+  const ffmpegJsHash = createHash('sha256').update(readFileSync(ffmpegCoreJsSrc)).digest('hex').slice(0, 12)
+  const ffmpegWasmHash = createHash('sha256').update(readFileSync(ffmpegWasmSrc)).digest('hex').slice(0, 12)
+  const ffmpegRelJs = `wasm/ffmpeg/ffmpeg-core.${ffmpegJsHash}.js`
+  const ffmpegRelWasm = `wasm/ffmpeg/ffmpeg-core.${ffmpegWasmHash}.wasm`
+  mkdirSync(join(distrosDir, 'wasm/ffmpeg'), { recursive: true })
+  copyFileSync(ffmpegCoreJsSrc, join(distrosDir, ffmpegRelJs))
+  copyFileSync(ffmpegWasmSrc, join(distrosDir, ffmpegRelWasm))
+
+  const loCacheDir = join(PROJECT_ROOT, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
+  let libreofficeEntry: { base: string } | undefined
+  if (existsSync(join(loCacheDir, 'prebuilds.json'))) {
+    const loHash = createHash('sha256')
+      .update(readFileSync(join(loCacheDir, 'prebuilds.json')))
+      .update(readFileSync(join(loCacheDir, 'assets/soffice.cjs')))
+      .update(readFileSync(join(loCacheDir, 'assets/soffice.data.js.metadata')))
+      .digest('hex')
+      .slice(0, 12)
+    const loRelDir = `wasm/libreoffice.${loHash}`
+    const loDestDir = join(distrosDir, loRelDir)
+    mkdirSync(loDestDir, { recursive: true })
+    cpSync(loCacheDir, loDestDir, { recursive: true })
+    libreofficeEntry = { base: `${loRelDir}/` }
+  }
+
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
-    `${JSON.stringify({ core: `../vm/${coreFileName}`, pythonExtra: pyFileName }, null, 2)}\n`,
+    `${JSON.stringify({
+      core: `../vm/${coreFileName}`,
+      pythonExtra: pyFileName,
+      ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
+      ...(libreofficeEntry !== undefined ? { libreoffice: libreofficeEntry } : {}),
+    }, null, 2)}\n`,
   )
 
   const fsdSize = readFileSync(fsdCached).byteLength
   console.log(
     `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
     + `      core layer:   ${coreFileName} (${(layered.core.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB, cached=${String(layered.core.cached)}) → dist/vm/ (Static Assets + SW Cache)\n`
-    + `      python layer: ${pyFileName} (${(layered.pythonExtra.sizeBytes / 1048576).toFixed(2)} MB, lazy prefetch=0, cached=${String(layered.pythonExtra.cached)}) → dist/distros/ (R2)`,
+    + `      python layer: ${pyFileName} (${(layered.pythonExtra.sizeBytes / 1048576).toFixed(2)} MB, lazy prefetch=0, cached=${String(layered.pythonExtra.cached)}) → dist/distros/ (R2)\n`
+    + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
+    + (libreofficeEntry !== undefined ? `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)` : ''),
   )
 }
 
@@ -206,6 +239,8 @@ const outAssetDir = join(DIST_DIR, 'dsh-browser')
 const buildDigest = createHash('sha256')
   .update(readFileSync(imageOut))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
+  .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'office-worker.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')
   .slice(0, 12)

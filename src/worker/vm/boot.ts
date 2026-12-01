@@ -17,6 +17,8 @@ import {
   type WorkerKernel,
 } from 'unkernel/web'
 import { resolveDistrosUrl, resolveRelayBase, type DistroManifest } from '../../shared/protocol.ts'
+import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
+import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createPythonLayerDisk, MOUNT_PYTHON_LAYER_SNIPPET } from '../modules/python/index.ts'
 import { GuestFsClient } from './fs-client.ts'
 
@@ -150,6 +152,10 @@ async function bootOnce(): Promise<RunningVm> {
     throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
   }
   const manifest = await getDistroManifest()
+  if (manifest.libreoffice?.base) {
+    const loBase = resolveDistrosUrl(manifest.libreoffice.base, self.location.href)
+    setOfficeWasmBaseUrl(loBase.endsWith('/') ? loBase : `${loBase}/`)
+  }
   const net = buildNetSpec()
   let kernel: WorkerKernel
   try {
@@ -162,6 +168,18 @@ async function bootOnce(): Promise<RunningVm> {
         { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
         createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href)),
       ],
+      commands: {
+        ...createFfmpegCommands({
+          getFsClient: getGuestFsClient,
+          getWasmUrls: () => ({
+            coreJsUrl: resolveDistrosUrl(manifest.ffmpeg?.coreJs ?? 'wasm/ffmpeg/ffmpeg-core.js', self.location.href),
+            wasmUrl: resolveDistrosUrl(manifest.ffmpeg?.wasm ?? 'wasm/ffmpeg/ffmpeg-core.wasm', self.location.href),
+          }),
+        }),
+        ...createOfficeCommands({
+          getFsClient: getGuestFsClient,
+        }),
+      },
       ...(net !== undefined ? { net } : {}),
       log: (line) => { console.info(`[unkernel] ${line}`) },
     })
@@ -261,6 +279,7 @@ export async function stopLinuxVm(): Promise<void> {
   if (pending !== null) {
     try { await pending } catch { /* boot already failed */ }
   }
+  await Promise.all([terminateFfmpegWorker(), terminateOfficeWorker()])
   const current = active
   if (current === null) return
   active = null
