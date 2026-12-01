@@ -35,11 +35,14 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { MOUNT_PYTHON_LAYER_SNIPPET } from '../src/worker/modules/python/index.ts'
 
+import { ensureOfficeFonts } from './stage-office-fonts.ts'
+import { fontsConfXml } from '../src/worker/modules/office/runner.ts'
+
 export { MOUNT_PYTHON_LAYER_SNIPPET }
 
 const execFileAsync = promisify(execFile)
 
-const BUILDER_VERSION = 'v3-clustered'
+const BUILDER_VERSION = 'v4-guest-fonts'
 const ALPINE_COMMUNITY_REPO = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community'
 
 export const CORE_APK_PACKAGES = [
@@ -55,6 +58,7 @@ export const CORE_APK_PACKAGES = [
 ] as const
 
 export const PYTHON_EXTRA_APK_PACKAGES = [
+  'fontconfig',
   'poppler-utils',
   'python3',
   'py3-pip',
@@ -577,6 +581,7 @@ function classifyCoreBucket(relPath: string): number {
 }
 
 function classifyPythonBucket(relPath: string): number {
+  if (relPath.startsWith('usr/share/fonts/dsh/')) return 6
   if (relPath === '.layer-id') return 0
   // Bucket 0: python3 interpreter + libpython + core runtime shared libs + Python standard library
   if (
@@ -735,10 +740,16 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
     .digest('hex')
     .slice(0, 12)
 
+  const fontFaces = await ensureOfficeFonts()
+  const fontRoot = join(opts.projectRoot, 'node_modules/.cache/dsh-vm/libreoffice-wasm')
+  const fontConfig = fontsConfXml('/usr/share/fonts/dsh', '/usr/lib/fontconfig/cache')
+  const fontHash = createHash('sha256').update(fontConfig)
+  for (const { file } of fontFaces) fontHash.update(file).update(readFileSync(join(fontRoot, file)))
   const pyHash = createHash('sha256')
     .update(JSON.stringify({
       version: BUILDER_VERSION,
       coreHash,
+      fonts: fontHash.digest('hex'),
       apk: PYTHON_EXTRA_APK_PACKAGES,
       pip: PYTHON_EXTRA_PIP_PACKAGES,
     }))
@@ -794,6 +805,11 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
         apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${CORE_APK_PACKAGES.join(' ')}
         printf '%s\\n' '${coreImageId}' > /usr/lib/kw-image
 
+        for dir in /bin /usr/bin /usr/local/bin; do
+          for cmd in ffmpeg ffprobe soffice libreoffice dsoffice; do
+            ln -sf /usr/bin/kwbox "$dir/$cmd"
+          done
+        done
         bash --version >/dev/null
         git --version >/dev/null
         rg --version >/dev/null
@@ -852,11 +868,30 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
     })
     try {
+      for (const { file } of fontFaces) {
+        const put = await vm.exec('sh', ['-ec', 'mkdir -p /usr/share/fonts/dsh && cat > "/usr/share/fonts/dsh/$1"', 'sh', file.slice(6)], {
+          input: readFileSync(join(fontRoot, file)), user: 'root', timeout: 60_000,
+        })
+        if (put.exitCode !== 0) throw new Error(`Failed to stage ${file}: ${put.stderr}`)
+      }
       const prepPy = `
         set -euo pipefail
         apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${PYTHON_EXTRA_APK_PACKAGES.join(' ')}
         rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
         pip3 install --no-cache-dir ${PYTHON_EXTRA_PIP_PACKAGES.join(' ')}
+
+        cat > /etc/fonts/local.conf <<'FONTCONF'
+${fontConfig}
+FONTCONF
+        mkdir -p /usr/lib/fontconfig/cache
+        # Give the packaged cache priority over the writable system cache.
+        sed -i 's@/var/cache/fontconfig@/usr/lib/fontconfig/cache@g' /etc/fonts/fonts.conf
+        touch -t 202311142213.20 /usr/share/fonts/dsh
+        fc-cache -f
+        test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'
+        for rc in /usr/lib/python3.*/site-packages/matplotlib/mpl-data/matplotlibrc; do
+          printf '\nfont.sans-serif: Noto Sans SC, Carlito, Liberation Sans, DejaVu Sans\naxes.unicode_minus: False\n' >> "$rc"
+        done
 
         # Trim heavy test suites & sample data from site-packages
         rm -rf /usr/lib/python3.*/site-packages/numpy/*/tests /usr/lib/python3.*/site-packages/numpy/tests \
@@ -917,7 +952,12 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
         onOutput: () => {},
       })
       try {
-        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}\ntest -x /usr/local/bin/dsh-fsd`], {
+        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}\ntest -x /usr/local/bin/dsh-fsd
+for dir in /bin /usr/bin /usr/local/bin; do
+  for cmd in ffmpeg ffprobe soffice libreoffice dsoffice; do test -x "$dir/$cmd"; done
+done
+test "$(fc-list -f '%{file}\\n' | grep -c '^/usr/share/fonts/dsh/')" -eq ${fontFaces.length}
+test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'`], {
           user: 'root',
           timeout: 30_000,
         })
