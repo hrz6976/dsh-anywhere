@@ -650,9 +650,11 @@ test.describe('chrome-only', () => {
     ]), pdf)
     await send(page, 'pdf')
     await expect.poll(() => results.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(1)
-    expect(results[0]!.text).toContain('Second page text')
-    expect(results[0]!.text).not.toContain('Hello from page one\n\f')
-    expect(results[0]!.text.endsWith('2\n')).toBe(true)
+    const result = results[0]!
+    expect(result.error, result.text).toBe(false)
+    // The bash tool appends first-use package download progress in a stderr section.
+    const [stdout] = result.text.split('[stderr]\n', 1)
+    expect(stdout.trim()).toMatch(/^Second page text\s+2$/)
   })
 
   test('gitPermissions', async ({ page }) => {
