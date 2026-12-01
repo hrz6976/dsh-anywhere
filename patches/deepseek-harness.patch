@@ -1,5 +1,5 @@
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-index b587f982b..f5e9213ef 100644
+index b587f982bf..f5e9213ef8 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
 +++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
 @@ -105,7 +105,6 @@ export function Deliverables({
@@ -11,7 +11,7 @@ index b587f982b..f5e9213ef 100644
          {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
            phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 223eb44cc..d3d53069b 100644
+index 223eb44cc4..d3d53069b7 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
 +++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
 @@ -78,12 +78,13 @@ export function registerContextMenus(
@@ -62,7 +62,7 @@ index 223eb44cc..d3d53069b 100644
          run: async () => {
            const cwd = selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId)
 diff --git a/packages/client/ui-settings-models/src/client/CustomProviderCard.tsx b/packages/client/ui-settings-models/src/client/CustomProviderCard.tsx
-index f4a12f73e..50a056a10 100644
+index f4a12f73ee..50a056a106 100644
 --- a/packages/client/ui-settings-models/src/client/CustomProviderCard.tsx
 +++ b/packages/client/ui-settings-models/src/client/CustomProviderCard.tsx
 @@ -28,7 +28,9 @@
@@ -123,7 +123,7 @@ index f4a12f73e..50a056a10 100644
          <span className={styles['fieldLabel']}>{t('keyInput')}</span>
          <ApiKeyInput
 diff --git a/packages/client/ui-settings-models/src/client/ModelsSection.tsx b/packages/client/ui-settings-models/src/client/ModelsSection.tsx
-index 1d31bcb63..e12d58d32 100644
+index 1d31bcb637..e12d58d326 100644
 --- a/packages/client/ui-settings-models/src/client/ModelsSection.tsx
 +++ b/packages/client/ui-settings-models/src/client/ModelsSection.tsx
 @@ -35,7 +35,7 @@ import { deriveKeyRef, PI_AI_ADAPTER_NS, PI_AI_PROFILE_PATH, protocolChoices, pr
@@ -155,7 +155,7 @@ index 1d31bcb63..e12d58d32 100644
    return undefined
  }
 diff --git a/packages/client/ui-settings-models/src/client/ProviderEditor.tsx b/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
-index b0cf3c8a1..9ba6400eb 100644
+index b0cf3c8a1e..9ba6400eb7 100644
 --- a/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
 +++ b/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
 @@ -30,7 +30,7 @@ import { useEffect, useMemo, useState } from 'react'
@@ -254,7 +254,7 @@ index b0cf3c8a1..9ba6400eb 100644
              </>
            )}
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
-index c064fb294..56a026993 100644
+index c064fb294c..56a0269939 100644
 --- a/packages/core/tools/src/json-schema.ts
 +++ b/packages/core/tools/src/json-schema.ts
 @@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
@@ -267,7 +267,7 @@ index c064fb294..56a026993 100644
      return false
    }
 diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
-index da5424894..52c1c647c 100644
+index da54248946..52c1c647cc 100644
 --- a/packages/experimental/webworker-packer/src/pack.ts
 +++ b/packages/experimental/webworker-packer/src/pack.ts
 @@ -104,6 +104,8 @@ export interface PackOptions {
@@ -298,7 +298,7 @@ index da5424894..52c1c647c 100644
        collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
      }
 diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
-index 788120c22..b0d760d60 100644
+index 788120c22d..b0d760d608 100644
 --- a/packages/experimental/webworker-runtime/src/index.ts
 +++ b/packages/experimental/webworker-runtime/src/index.ts
 @@ -51,5 +51,6 @@ export { packTar, parseTar, type TarEntry } from './storage/tar.ts'
@@ -310,7 +310,7 @@ index 788120c22..b0d760d60 100644
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1..2fdfe524f 100644
+index eaf801ac1b..2fdfe524f2 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
@@ -386,7 +386,7 @@ index eaf801ac1..2fdfe524f 100644
        vfs = mounted
  
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index 9dc53b6ee..43ed1d0ad 100644
+index 9dc53b6ee6..43ed1d0ad6 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
 +++ b/packages/extensions/cordis-host-runner/src/guard.ts
 @@ -49,7 +49,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
@@ -399,7 +399,7 @@ index 9dc53b6ee..43ed1d0ad 100644
      return false
    }
 diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
-index e3dfede70..8c1a648bc 100644
+index e3dfede704..8c1a648bc9 100644
 --- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
 +++ b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
 @@ -87,7 +87,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
