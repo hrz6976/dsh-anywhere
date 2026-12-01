@@ -17,7 +17,7 @@ interface VmBrowserApiWindow {
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean
       running: boolean
-      backend: 'opfs' | 'idb' | null
+      backend: 'opfs' | null
       bootMs: number | null
     }>
     vmExec(

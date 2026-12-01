@@ -10,7 +10,7 @@ import type { MemoryVfs } from '#dsh-runtime/index.ts'
 import { DEFAULT_ROOT } from '#dsh-runtime/image-layout.ts'
 import type { WorkspaceFile } from '../shared/protocol.ts'
 import type { DurableVfsMirror } from './opfs-mirror.ts'
-import { GUEST_ROOTS, getGuestFsClient, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { GUEST_ROOTS, getGuestFsClient, getGuestFsClientIfRunning, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { GuestFsError } from './vm/fs-client.ts'
 import { isGuestPath } from './vm/node-fs-router.ts'
 
@@ -74,7 +74,7 @@ export function createWorkspaceOps(requireVfs: () => MemoryVfs, mirror: DurableV
         try {
           return (await fs.read(path)).bytes
         } catch (err) {
-          if (err instanceof GuestFsError && err.code === 'ENOENT') return null
+          if (err instanceof GuestFsError && (err.code === 'ENOENT' || err.code === 'FS_NOT_FOUND')) return null
           throw err
         }
       }
@@ -82,7 +82,7 @@ export function createWorkspaceOps(requireVfs: () => MemoryVfs, mirror: DurableV
       return vfs.existsSync(path) ? vfs.readFileSync(path) as Uint8Array : null
     },
 
-    /** Files and bytes this browser persists (host metadata under `/dsh/home` + guest `/workspaces`). */
+    /** Files and bytes this browser persists (host metadata under `/dsh/home` + guest `/workspaces` & attachments when running). */
     async persistedUsage(): Promise<{ files: number; directories: number; bytes: number }> {
       const vfs = requireVfs()
       const usage = { files: 0, directories: 0, bytes: 0 }
@@ -97,13 +97,14 @@ export function createWorkspaceOps(requireVfs: () => MemoryVfs, mirror: DurableV
       }
       walkHost(HOME)
 
-      const fs = await getGuestFsClient()
+      const fs = await getGuestFsClientIfRunning()
+      if (fs === null) return usage
       const walkGuest = async (dir: string): Promise<void> => {
         let entries
         try {
           entries = await fs.list(dir)
         } catch (err) {
-          if (err instanceof GuestFsError && err.code === 'ENOENT') return
+          if (err instanceof GuestFsError && (err.code === 'ENOENT' || err.code === 'FS_NOT_FOUND')) return
           throw err
         }
         for (const entry of entries) {
@@ -119,6 +120,7 @@ export function createWorkspaceOps(requireVfs: () => MemoryVfs, mirror: DurableV
         }
       }
       await walkGuest(GUEST_ROOTS.workspaces)
+      await walkGuest(GUEST_ROOTS.attachments)
       return usage
     },
 

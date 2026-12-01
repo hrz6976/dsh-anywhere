@@ -1,9 +1,9 @@
 /**
- * Durable write-behind mirror and pre-boot hydrator for MemoryVfs.
+ * Durable OPFS write-behind mirror and pre-boot hydrator for MemoryVfs.
  *
- * Persists `/dsh/home/**` and `/dsh/workspace/**` using OPFS `FileSystemSyncAccessHandle` inside
- * the Dedicated Worker. Where OPFS sync handles are unavailable (some private-browsing modes) the
- * app still runs, memory-only, and the Browser panel says so.
+ * Persists host metadata under `/dsh/home/**` (excluding guest-owned workspace/attachment subpaths)
+ * using OPFS `FileSystemSyncAccessHandle` inside the Dedicated Worker (`dsh-meta-v1`). OPFS is the
+ * sole supported storage backend.
  *
  * `home/cordis.patch.yml` starts as the image's copy (browser platform rows) and then receives the
  * user's settings edits, so it is persisted too. A stored copy is only restored while it still
@@ -14,7 +14,7 @@
  */
 import type { MemoryVfs, VfsMutation, VfsMutationSink } from '#dsh-runtime/index.ts'
 
-export type StorageBackendKind = 'opfs' | 'memory'
+export type StorageBackendKind = 'opfs'
 
 export interface DurableVfsMirror {
   readonly backend: StorageBackendKind
@@ -105,19 +105,19 @@ interface WorkerFileHandleLike extends FileSystemFileHandle {
   createSyncAccessHandle(): Promise<SyncAccessHandleLike>
 }
 
-async function probeOpfsSync(): Promise<FileSystemDirectoryHandle | null> {
-  try {
-    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null
-    const storageRoot = await navigator.storage.getDirectory()
-    const probeHandle = await storageRoot.getFileHandle('.dsh-opfs-probe', { create: true }) as WorkerFileHandleLike
-    if (typeof probeHandle.createSyncAccessHandle !== 'function') return null
-    const sync = await probeHandle.createSyncAccessHandle()
-    sync.close()
-    await storageRoot.removeEntry('.dsh-opfs-probe')
-    return await storageRoot.getDirectoryHandle(OPFS_ROOT_DIR, { create: true })
-  } catch {
-    return null
+async function openOpfsMirrorDir(): Promise<FileSystemDirectoryHandle> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) {
+    throw new Error('dsh-browser requires Origin Private File System (OPFS), which is unavailable in this browser.')
   }
+  const storageRoot = await navigator.storage.getDirectory()
+  const probeHandle = await storageRoot.getFileHandle('.dsh-opfs-probe', { create: true }) as WorkerFileHandleLike
+  if (typeof probeHandle.createSyncAccessHandle !== 'function') {
+    throw new Error('dsh-browser requires OPFS FileSystemSyncAccessHandle in Dedicated Workers.')
+  }
+  const sync = await probeHandle.createSyncAccessHandle()
+  sync.close()
+  await storageRoot.removeEntry('.dsh-opfs-probe')
+  return await storageRoot.getDirectoryHandle(OPFS_ROOT_DIR, { create: true })
 }
 
 class OpfsMirror implements DurableVfsMirror {
@@ -351,20 +351,7 @@ class OpfsMirror implements DurableVfsMirror {
   }
 }
 
-class MemoryOnlyMirror implements DurableVfsMirror {
-  readonly backend: StorageBackendKind = 'memory'
-  readonly sink: VfsMutationSink = { record: () => {}, flush: async () => {} }
-  async hydrate(vfs: MemoryVfs, root: string): Promise<{ files: number; directories: number; seededDefaultWorkspace: boolean }> {
-    const seededDefaultWorkspace = seedDefaultWorkspaceIfMissing(vfs, root, this)
-    return { files: 0, directories: 0, seededDefaultWorkspace }
-  }
-  async flush(): Promise<void> {}
-  async clear(): Promise<void> {}
-}
-
-/** Open the best available durable storage backend in this Worker context. */
+/** Open the OPFS durable storage mirror in this Dedicated Worker context. */
 export async function createDurableMirror(): Promise<DurableVfsMirror> {
-  const opfsDir = await probeOpfsSync()
-  if (opfsDir !== null) return new OpfsMirror(opfsDir)
-  return new MemoryOnlyMirror()
+  return new OpfsMirror(await openOpfsMirrorDir())
 }

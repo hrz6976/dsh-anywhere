@@ -14,8 +14,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
-interface StorageStatus { backend: 'opfs' | 'memory'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
-interface VmStatus { support: { ok: boolean; problems: string[] }; running: boolean; backend: 'opfs' | 'idb' | null; bootMs: number | null }
+interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
+interface VmStatus { support: { ok: boolean; problems: string[] }; running: boolean; backend: 'opfs' | null; bootMs: number | null }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
   storageStatus(): Promise<StorageStatus>
@@ -33,7 +33,6 @@ const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const T = zh
   ? {
       storage: '浏览器存储', storageOpfs: '工作区、会话与设置保存在此浏览器的私有存储（OPFS）中，刷新或离线后仍在。',
-      storageMemory: '此浏览器无法使用持久存储（例如隐私模式），刷新或关闭页面后数据会丢失。',
       usage: (files: number, size: string) => `${String(files)} 个文件 · ${size}`, persisted: '已申请持久化', notPersisted: '浏览器可能在空间不足时清理',
       import: '导入到工作区', importDesc: '把文件或 ZIP 压缩包放入默认工作区（/workspaces/default）。也可在文件面板中右键任意文件夹上传。', importBtn: '选择文件…',
       imported: (n: number) => `已导入 ${String(n)} 个文件`,
@@ -51,7 +50,6 @@ const T = zh
     }
   : {
       storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
-      storageMemory: 'Persistent storage is unavailable in this browser (e.g. private mode); data is lost on reload or when the page closes.',
       usage: (files: number, size: string) => `${String(files)} files · ${size}`, persisted: 'persistence granted', notPersisted: 'may be evicted under storage pressure',
       import: 'Import into workspace', importDesc: 'Copy files or a ZIP archive into the default workspace (/workspaces/default). You can also right-click any folder in the Files panel.', importBtn: 'Choose files…',
       imported: (n: number) => `Imported ${String(n)} file(s)`,
@@ -120,12 +118,12 @@ function StorageRow() {
   }, [])
   const vmText = vm === null ? '' : !vm.support.ok ? T.vmUnsupported : vm.running ? T.vmRunning : T.vmStandby
   const detail = status === null ? '…'
-    : [status.backend === 'opfs' ? T.storageOpfs : T.storageMemory,
+    : [T.storageOpfs,
         vmText,
         status.usage ? T.usage(status.usage.files, formatBytes(status.usage.bytes)) : '',
-        status.backend === 'opfs' && status.persisted !== null ? (status.persisted ? T.persisted : T.notPersisted) : '',
+        status.persisted !== null ? (status.persisted ? T.persisted : T.notPersisted) : '',
       ].filter(Boolean).join(' · ')
-  return <Row heading={`${T.storage}${status ? ` · ${status.backend.toUpperCase()}` : ''}`} description={detail} />
+  return <Row heading={`${T.storage} · OPFS`} description={detail} />
 }
 
 function ImportRow() {

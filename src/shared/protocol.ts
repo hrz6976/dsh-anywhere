@@ -38,7 +38,7 @@ export type ControlEvent =
   | { readonly event: 'account-sign-in-started'; readonly callbackOrigin: string; readonly rewritten: boolean }
 
 export interface StorageStatus {
-  readonly backend: 'opfs' | 'memory'
+  readonly backend: 'opfs'
   readonly usage: { files: number; directories: number; bytes: number } | null
 }
 
@@ -56,9 +56,9 @@ export const RELAYED_ACCOUNT_ORIGINS: Readonly<Record<string, string>> = {
 declare const __DSH_RELAY__: string | undefined
 
 /**
- * Relay base for DeepSeek account API and git smart-HTTP (served same-origin at `/_relay` by
- * `src/edge/worker.js` on Cloudflare Workers and by `scripts/serve.mjs` locally).
- * Fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (empty disables both).
+ * Relay base for DeepSeek account API, package mirrors, Wisp proxy, and CORS fetch (served
+ * same-origin at `/_relay` by `src/edge/worker.js` on Cloudflare Workers and `scripts/serve.mjs` locally).
+ * Fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (empty disables all relay routes).
  */
 export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
 

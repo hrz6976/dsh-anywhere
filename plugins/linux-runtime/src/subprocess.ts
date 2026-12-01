@@ -43,7 +43,7 @@ const SIGNAL_BY_NUM: Readonly<Record<number, NodeJS.Signals>> = {
   20: 'SIGTSTP',
 }
 
-const DEFAULT_PATH = '/data/home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+const DEFAULT_PATH = '/run/kw/bin:/data/home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 const PTY_PREOPEN_MAX = 65536
 const PTY_YIELD_MS = 16
 const PTY_YIELD_BYTES = 256 * 1024
@@ -60,6 +60,7 @@ function buildGuestEnv(overrides?: NodeJS.ProcessEnv): Record<string, string> {
     TERM: 'xterm-256color',
     LANG: 'C.UTF-8',
     TMPDIR: GUEST_ROOTS.tmp,
+    MPLCONFIGDIR: `${GUEST_ROOTS.tmp}/matplotlib`,
   }
   for (const [k, v] of Object.entries(base)) {
     if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && k !== 'TMPDIR') out[k] = v
