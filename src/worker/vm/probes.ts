@@ -172,7 +172,7 @@ export async function runVmNodeFsProbe() {
     copyFile(s: string, d: string): Promise<void>
     rename(s: string, d: string): Promise<void>
     link(s: string, d: string): Promise<void>
-    open(p: string, flags?: string | number, mode?: number): Promise<{ write(d: string): Promise<{ bytesWritten: number }>; stat(o?: { bigint?: boolean }): Promise<{ size: number | bigint }>; close(): Promise<void> }>
+    open(p: string, flags?: string | number, mode?: number): Promise<{ writeFile(d: Uint8Array): Promise<void>; stat(o?: { bigint?: boolean }): Promise<{ size: number | bigint }>; close(): Promise<void> }>
     realpath(p: string): Promise<string>
     rm(p: string, o?: { recursive?: boolean; force?: boolean }): Promise<void>
   }
@@ -207,7 +207,8 @@ export async function runVmNodeFsProbe() {
 
   const flags = (fsSync.constants.O_CREAT ?? 64) | (fsSync.constants.O_EXCL ?? 128) | (fsSync.constants.O_WRONLY ?? 1)
   const fh = await fsp.open(`${root}/staged.txt`, flags, 0o600)
-  await fh.write('staged-body')
+  await fh.writeFile(new TextEncoder().encode('staged-'))
+  await fh.writeFile(new TextEncoder().encode('body'))
   const fhStat = await fh.stat({ bigint: true })
   await fh.close()
   let exclCode: string | null = null

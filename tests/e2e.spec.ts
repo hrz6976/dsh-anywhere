@@ -4,6 +4,7 @@
  * Uses a persistent browser profile per test so OPFS `FileSystemSyncAccessHandle` is enabled in
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -198,12 +199,17 @@ test('upload', async ({ page }) => {
   await page.locator('[data-composer-input]').locator('xpath=ancestor::*[.//button][2]').getByRole('button').first().click()
   const chooser = page.waitForEvent('filechooser')
   await page.getByText('文件', { exact: true }).click()
-  const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'note.txt')
-  writeFileSync(file, 'upload body\n')
-  await (await chooser).setFiles(file)
+  const bytes = Buffer.alloc(5 * 1024 * 1024 + 17, 'upload body\n')
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  await (await chooser).setFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: bytes })
   await page.getByText('note.txt').first().waitFor()
-  await page.waitForTimeout(2500)
-  await expect(page.getByText('上传失败')).toHaveCount(0)
+  const path = `/dsh/home/attachments/v1/files/${digest.slice(0, 2)}/${digest}/note.txt`
+  await expect.poll(() => page.evaluate(async p => {
+    const stored = await (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.readFile(p)
+    if (!stored) return null
+    const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(stored))
+    return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+  }, path)).toBe(digest)
 })
 
 test('settings', async ({ page, browserName }) => {

@@ -291,18 +291,8 @@ class GuestFileHandle {
       return { bytesWritten: slice.byteLength, buffer: data }
     }
     const writePos = targetPos ?? this.position
-    let existing: Uint8Array = new Uint8Array(0)
-    try {
-      existing = (await client.read(this.path)).bytes
-    } catch {
-      // File may not exist yet or be empty.
-    }
-    const end = writePos + slice.byteLength
-    const merged = new Uint8Array(Math.max(existing.byteLength, end))
-    merged.set(existing, 0)
-    merged.set(slice, writePos)
-    await client.writeAtomic(this.path, merged, { mode: this.mode, mkdirp: false }).catch(e => { throw toNodeErrno(e, 'write', this.path) })
-    if (targetPos === null) this.position = end
+    await client.writeAt(this.path, slice, writePos).catch(e => { throw toNodeErrno(e, 'write', this.path) })
+    if (targetPos === null) this.position = writePos + slice.byteLength
     return { bytesWritten: slice.byteLength, buffer: data }
   }
 
@@ -314,10 +304,7 @@ class GuestFileHandle {
   }
 
   async writeFile(data: string | Uint8Array, options?: EncodingOption): Promise<void> {
-    this.ensureOpen()
-    const client = await getGuestFsClient()
-    const bytes = encodeInput(data, encodingOf(options))
-    await client.writeAtomic(this.path, bytes, { mode: this.mode, mkdirp: false }).catch(e => { throw toNodeErrno(e, 'write', this.path) })
+    await this.write(encodeInput(data, encodingOf(options)))
   }
 
   async stat(options?: { bigint?: boolean }) {

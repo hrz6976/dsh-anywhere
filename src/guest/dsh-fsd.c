@@ -1401,17 +1401,23 @@ static void handle_write_abort(int64_t id, const char *hdr) {
     send_ok(id, "", NULL, 0);
 }
 
-static void handle_append(int64_t id, const char *hdr, const uint8_t *body, size_t body_len) {
+static void handle_write_range(int64_t id, const char *hdr, const uint8_t *body, size_t body_len, bool append) {
     char *path = json_get_str(hdr, "path");
-    if (!path) { send_err(id, "EINVAL", EINVAL, "append requires path"); return; }
+    if (!path) { send_err(id, "EINVAL", EINVAL, "write requires path"); return; }
+    int64_t offset = 0;
+    if (!append && (!json_get_i64(hdr, "offset", &offset) || offset < 0)) {
+        send_err(id, "EINVAL", EINVAL, "writeAt requires a nonnegative offset");
+        free(path);
+        return;
+    }
     int64_t mode_val = 0644;
     json_get_i64(hdr, "mode", &mode_val);
-    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, (mode_t)(mode_val & 07777));
-    if (fd < 0) { send_errno(id, errno, "append", path); free(path); return; }
-    if (body_len > 0 && !write_exact(fd, body, body_len)) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC | (append ? O_CREAT | O_APPEND : 0), (mode_t)(mode_val & 07777));
+    if (fd < 0) { send_errno(id, errno, "open", path); free(path); return; }
+    if ((!append && lseek(fd, (off_t)offset, SEEK_SET) < 0) || !write_exact(fd, body, body_len)) {
         int e = errno;
         close(fd);
-        send_errno(id, e, "append", path);
+        send_errno(id, e, "write", path);
         free(path);
         return;
     }
@@ -1654,7 +1660,8 @@ static void dispatch_request(const char *hdr, const uint8_t *body, size_t body_l
     else if (strcmp(op, "writeChunk") == 0) handle_write_chunk(id, hdr, body, body_len);
     else if (strcmp(op, "writeCommit") == 0) handle_write_commit(id, hdr);
     else if (strcmp(op, "writeAbort") == 0) handle_write_abort(id, hdr);
-    else if (strcmp(op, "append") == 0) handle_append(id, hdr, body, body_len);
+    else if (strcmp(op, "append") == 0) handle_write_range(id, hdr, body, body_len, true);
+    else if (strcmp(op, "writeAt") == 0) handle_write_range(id, hdr, body, body_len, false);
     else if (strcmp(op, "mkdir") == 0) handle_mkdir(id, hdr);
     else if (strcmp(op, "mkdtemp") == 0) handle_mkdtemp(id, hdr);
     else if (strcmp(op, "unlink") == 0) handle_unlink(id, hdr);

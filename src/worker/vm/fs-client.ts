@@ -360,6 +360,12 @@ export class GuestFsClient {
     }
   }
 
+  async writeAt(path: string, bytes: Uint8Array, position: number): Promise<void> {
+    for (let off = 0; off < bytes.byteLength; off += STREAM_CHUNK_BYTES) {
+      await this.call({ op: 'writeAt', path, offset: position + off }, bytes.subarray(off, off + STREAM_CHUNK_BYTES))
+    }
+  }
+
   async append(path: string, bytes: Uint8Array, opts: { mode?: number } = {}): Promise<{ stat: GuestStat }> {
     const meta = {
       op: 'append',
