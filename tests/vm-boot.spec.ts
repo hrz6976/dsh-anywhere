@@ -63,9 +63,11 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
-  // Verify HTTP 206 Range requests for alpine.erofs succeed cleanly even with SW registered.
+  // Verify HTTP 206 Range requests for the content-hashed core EROFS image succeed cleanly with SW active.
   const rangeCheck = await page.evaluate(async () => {
-    const r = await fetch('/distros/alpine.erofs', { headers: { Range: 'bytes=0-1023' } })
+    const manifest = await (await fetch('/vm/distro-manifest.json')).json() as { core: string }
+    const coreUrl = new URL(manifest.core, `${location.origin}/dsh-browser/`).href
+    const r = await fetch(coreUrl, { headers: { Range: 'bytes=0-1023' } })
     const bytes = new Uint8Array(await r.arrayBuffer())
     const magic = new TextDecoder().decode(bytes.subarray(0, 8))
     return { status: r.status, contentRange: r.headers.get('content-range'), length: bytes.byteLength, magic }

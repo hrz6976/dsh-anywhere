@@ -47,6 +47,18 @@ export interface WorkspaceFile {
   readonly bytes: Uint8Array
 }
 
+export interface DistroManifest {
+  readonly core: string
+  readonly pythonExtra: string
+  readonly ffmpeg?: {
+    readonly coreJs: string
+    readonly wasm: string
+  }
+  readonly libreoffice?: {
+    readonly base: string
+  }
+}
+
 /** Origins whose account endpoints lack CORS and must go through the relay. */
 export const RELAYED_ACCOUNT_ORIGINS: Readonly<Record<string, string>> = {
   'https://platform.deepseek.com': 'platform',
@@ -54,6 +66,7 @@ export const RELAYED_ACCOUNT_ORIGINS: Readonly<Record<string, string>> = {
 }
 
 declare const __DSH_RELAY__: string | undefined
+declare const __DSH_DISTROS_BASE__: string | undefined
 
 /**
  * Relay base for DeepSeek account API, package mirrors, Wisp proxy, and CORS fetch (served
@@ -61,6 +74,26 @@ declare const __DSH_RELAY__: string | undefined
  * Fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (empty disables all relay routes).
  */
 export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
+
+/**
+ * Base URL for large on-demand R2 artifacts (`python-extra.<hash>.erofs`, heavy WASM bundles).
+ * Set `DSH_DISTROS_BASE=https://distros.dsh.1919114.xyz/distros` when an R2 Custom Domain is
+ * configured (0 Worker invocations + native Cloudflare Edge Range Slicing); empty defaults to
+ * same-origin `../distros/` relative to `dsh-host`.
+ */
+export const DISTROS_BASE: string = typeof __DSH_DISTROS_BASE__ === 'string' ? __DSH_DISTROS_BASE__ : ''
+
+export function resolveDistrosUrl(relPath: string, workerLocationHref: string): string {
+  const cleanRel = relPath.replace(/^\/+/, '')
+  const trimmedBase = DISTROS_BASE.replace(/\/+$/, '')
+  if (trimmedBase !== '') {
+    const absBase = trimmedBase.startsWith('/')
+      ? `${new URL(workerLocationHref).origin}${trimmedBase}/`
+      : `${trimmedBase}/`
+    return new URL(cleanRel, absBase).href
+  }
+  return new URL(`../distros/${cleanRel}`, workerLocationHref).href
+}
 
 /** Resolve `RELAY` against the current origin (supports same-origin `/_relay` or absolute URLs). */
 export function resolveRelayBase(origin: string): string {

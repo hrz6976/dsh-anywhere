@@ -106,6 +106,16 @@ describe('Cloudflare R2 /distros/* Range streaming', () => {
     expect((await SELF.fetch('https://dsh.1919114.xyz/distros/missing.erofs')).status).toBe(404)
     expect((await SELF.fetch('https://dsh.1919114.xyz/distros/fixture.erofs', { method: 'POST' })).status).toBe(405)
     expect((await SELF.fetch('https://dsh.1919114.xyz/distros/a/..b/x')).status).toBe(400)
+
+    // 7. WASM & JS assets under /distros/wasm/* receive accurate Content-Type headers for streaming compilation & ESM import()
+    await testEnv.DISTROS.put('distros/wasm/ffmpeg/ffmpeg-core.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
+    await testEnv.DISTROS.put('distros/wasm/ffmpeg/ffmpeg-core.js', 'export default () => {}\n')
+    const wasmRes = await SELF.fetch('https://dsh.1919114.xyz/distros/wasm/ffmpeg/ffmpeg-core.wasm')
+    expect(wasmRes.status).toBe(200)
+    expect(wasmRes.headers.get('content-type')).toBe('application/wasm')
+    const jsRes = await SELF.fetch('https://dsh.1919114.xyz/distros/wasm/ffmpeg/ffmpeg-core.js')
+    expect(jsRes.status).toBe(200)
+    expect(jsRes.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
   })
 })
 
@@ -281,5 +291,18 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     const prodAssets = await SELF.fetch('https://dsh.1919114.xyz/index.html')
     expect(prodAssets.status).toBe(200)
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
+
+    // Verify /vm/distro-manifest.json and 206 Range slicing on Static Assets `/vm/alpine-core.<hash>.erofs`
+    const manifestRes = await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')
+    expect(manifestRes.status).toBe(200)
+    const manifest = await manifestRes.json() as { core: string; pythonExtra: string }
+    const coreUrl = new URL(manifest.core, 'https://dsh.1919114.xyz/dsh-browser/').href
+    const coreProbe = await SELF.fetch(coreUrl, { headers: { range: 'bytes=0-127' } })
+    expect(coreProbe.status).toBe(206)
+    expect(coreProbe.headers.get('accept-ranges')).toBe('bytes')
+    expect(coreProbe.headers.get('cache-control')).toContain('immutable')
+    expect(coreProbe.headers.get('content-range')).toMatch(/^bytes 0-127\/\d+$/)
+    const probeBytes = new Uint8Array(await coreProbe.arrayBuffer())
+    expect(new TextDecoder().decode(probeBytes.subarray(0, 8))).toBe('KWDISTRO')
   })
 })

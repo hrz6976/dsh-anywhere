@@ -16,7 +16,8 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
-import { resolveRelayBase } from '../../shared/protocol.ts'
+import { resolveDistrosUrl, resolveRelayBase, type DistroManifest } from '../../shared/protocol.ts'
+import { createPythonLayerDisk, MOUNT_PYTHON_LAYER_SNIPPET } from '../modules/python/index.ts'
 import { GuestFsClient } from './fs-client.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
@@ -69,6 +70,7 @@ const INIT_SCRIPT = [
   `mountpoint -q ${GUEST_ROOTS.workspaces} || mount --bind /data/workspaces ${GUEST_ROOTS.workspaces}`,
   `mountpoint -q ${GUEST_ROOTS.attachments} || mount --bind /data/attachments ${GUEST_ROOTS.attachments}`,
   `mountpoint -q ${GUEST_ROOTS.tmp} || mount --bind /data/tmp ${GUEST_ROOTS.tmp}`,
+  MOUNT_PYTHON_LAYER_SNIPPET,
 ].join('\n')
 
 interface RunningVm {
@@ -81,9 +83,21 @@ let active: RunningVm | null = null
 let booting: Promise<RunningVm> | null = null
 let fsClient: GuestFsClient | null = null
 let fsClientStarting: Promise<GuestFsClient> | null = null
+let cachedManifest: Promise<DistroManifest> | null = null
 
 function assetUrl(relativePath: string): string {
   return new URL(relativePath, self.location.href).href
+}
+
+export async function getDistroManifest(): Promise<DistroManifest> {
+  if (cachedManifest !== null) return await cachedManifest
+  cachedManifest = (async () => {
+    const res = await fetch(assetUrl('../vm/distro-manifest.json'))
+    if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
+    return await res.json() as DistroManifest
+  })()
+  cachedManifest.catch(() => { cachedManifest = null })
+  return await cachedManifest
 }
 
 export async function getVmStatus(): Promise<VmSupportStatus> {
@@ -135,6 +149,7 @@ async function bootOnce(): Promise<RunningVm> {
   if (!opfs) {
     throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
   }
+  const manifest = await getDistroManifest()
   const net = buildNetSpec()
   let kernel: WorkerKernel
   try {
@@ -142,8 +157,11 @@ async function bootOnce(): Promise<RunningVm> {
       worker: true,
       cpus: 1,
       kernel: assetUrl('../vm/unkernel.wasm'),
-      distro: assetUrl('../distros/alpine.erofs'),
-      disks: [{ kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION }],
+      distro: assetUrl(manifest.core),
+      disks: [
+        { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
+        createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href)),
+      ],
       ...(net !== undefined ? { net } : {}),
       log: (line) => { console.info(`[unkernel] ${line}`) },
     })

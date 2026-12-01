@@ -46,16 +46,51 @@ sw.addEventListener('activate', (event) => {
   })())
 })
 
+function sliceCachedRange(buf: ArrayBuffer, rangeHeader: string): Response {
+  const total = buf.byteLength
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+  if (match === null || (match[1] === '' && match[2] === '')) {
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${String(total)}` } })
+  }
+  const start = match[1] === '' ? Math.max(0, total - Number(match[2])) : Number(match[1])
+  const end = match[1] === '' || match[2] === '' ? total - 1 : Math.min(total - 1, Number(match[2]))
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${String(total)}` } })
+  }
+  return new Response(new Uint8Array(buf, start, end - start + 1), {
+    status: 206,
+    headers: {
+      'content-type': 'application/octet-stream',
+      'accept-ranges': 'bytes',
+      'content-range': `bytes ${String(start)}-${String(end)}/${String(total)}`,
+      'content-length': String(end - start + 1),
+    },
+  })
+}
+
 sw.addEventListener('fetch', (event) => {
   const req = event.request
   if (req.method !== 'GET') return
   const url = new URL(req.url)
-  // Never intercept cross-origin requests (e.g. api.deepseek.com) or same-origin relay / OAuth callbacks.
+  // Never intercept cross-origin requests (e.g. api.deepseek.com, R2 custom domain) or same-origin relay / OAuth callbacks.
   if (url.origin !== sw.location.origin) return
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
-  // Never intercept distro disk images or byte-range requests (Cache API rejects 206 Partial Content).
-  if (url.pathname.startsWith('/distros/') || req.headers.has('range')) return
+  // Never intercept large R2 distro layers under `/distros/`.
+  if (url.pathname.startsWith('/distros/')) return
+  // Serve byte-range probes on cached `/vm/*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
+  const rangeHeader = req.headers.get('range')
+  if (rangeHeader !== null) {
+    if (url.pathname.startsWith('/vm/') && url.pathname.endsWith('.erofs')) {
+      event.respondWith((async () => {
+        const cache = await caches.open(CACHE_NAME)
+        const cached = await cache.match(url.href)
+        if (cached) return sliceCachedRange(await cached.arrayBuffer(), rangeHeader)
+        return await fetch(req)
+      })())
+    }
+    return
+  }
 
   // Navigation requests: network-first (revalidating HTML), falling back to cached index.html offline.
   if (req.mode === 'navigate') {

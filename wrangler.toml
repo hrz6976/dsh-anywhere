@@ -10,7 +10,7 @@ routes = [
 [assets]
 directory = "./dist"
 binding = "ASSETS"
-run_worker_first = ["/_relay/*", "/oauth/callback", "/distros/*"]
+run_worker_first = ["/_relay/*", "/oauth/callback", "/distros/*", "/vm/*.erofs"]
 
 # Large `.erofs` distro images (> 25 MiB Workers Assets limit) are served from R2 with HTTP Range.
 [[r2_buckets]]
