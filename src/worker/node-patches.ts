@@ -109,6 +109,13 @@ const ripgrepModule = Object.freeze({
   default: Object.freeze({ rgPath: '/usr/bin/rg' }),
 })
 
+const undiciFetch = (...args: Parameters<typeof fetch>): Promise<Response> => globalThis.fetch(...args)
+const undiciModule = Object.freeze({
+  __esModule: true,
+  fetch: undiciFetch,
+  default: Object.freeze({ fetch: undiciFetch }),
+})
+
 /** Extend the Worker's builtin module table with Linux VM routing, `node:crypto`/`node:os` gaps, and native shims. */
 export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): Record<string, StaticModuleFactory> {
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
@@ -126,6 +133,8 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   table['@dsh-browser/vm-bridge'] = () => vmBridgeModule
   // Search tools (`glob` / `grep`) spawn ripgrep via `ctx.subprocess` inside the Linux VM.
   table['@vscode/ripgrep'] = () => ripgrepModule
+  // Route `@deepseek-ai/dsh-web-fetch-http`'s lazy `import('undici')` through the Worker's direct-first + Wisp fetch.
+  table.undici = () => undiciModule
   // Image inspection & normalization over createImageBitmap + OffscreenCanvas (see sharp.ts).
   table.sharp = () => sharpModule
   // Office document → PDF preview conversion in pure JS via reamkit (see libreoffice-kit.ts).

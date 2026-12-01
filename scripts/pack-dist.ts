@@ -45,7 +45,6 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
 
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   'session-persistence-jsonl': { compression: 'none' },
-  'web': { fetchProvider: 'deepseek-fetch-api' },
   'sandbox-policy': { workspaceRoot: '/workspaces/default' },
   'office-kit': { outputDirectory: '/tmp/dsh-guest/office-kit/outputs' },
   'spill-local': { root: '/tmp/dsh-guest/spills' },
@@ -169,6 +168,10 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   const { upKernel, rawByteLength } = await buildUpKernelWasm(PROJECT_ROOT)
   const kernelWasmPath = join(vmDir, 'unkernel.wasm')
   writeFileSync(kernelWasmPath, upKernel)
+
+  const epoxyJsSrc = fileURLToPath(import.meta.resolve('@mercuryworkshop/epoxy-tls/minimal-epoxy'))
+  const epoxyWasmSrc = join(dirname(epoxyJsSrc), 'epoxy.wasm')
+  copyFileSync(epoxyWasmSrc, join(vmDir, 'epoxy.wasm'))
 
   const alpineCache = await ensureStockAlpineErofs(PROJECT_ROOT, unkernelVersion)
   const fsdCached = ensureGuestFsdBinary(PROJECT_ROOT)

@@ -27,8 +27,20 @@ const runtimeAliasPlugin = {
   },
 }
 
+const DATA_JS_PREFIX = 'data:text/javascript;base64,'
+const dataUrlJsPlugin = {
+  name: 'dsh-data-url-js',
+  resolveId(source: string): string | null {
+    return source.startsWith(DATA_JS_PREFIX) ? `\0data-js:${source.slice(DATA_JS_PREFIX.length)}` : null
+  },
+  load(id: string): string | null {
+    return id.startsWith('\0data-js:') ? Buffer.from(id.slice('\0data-js:'.length), 'base64').toString('utf8') : null
+  },
+}
+
 const workerPlugins = [
   runtimeAliasPlugin,
+  dataUrlJsPlugin,
   {
     name: 'dsh-module-proxies',
     resolveId(source: string): string | null {

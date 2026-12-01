@@ -6,7 +6,6 @@
  * `plugins/browser-workspace`, which reaches this page through `window.__DSH_BROWSER__`.
  */
 import '../shared/polyfills.ts'
-import { resolveRelayBase } from '../shared/protocol.ts'
 import {
   chooseWorkerHostSource,
   connectWorkerHost,
@@ -62,7 +61,6 @@ const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? 
 ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
   ...api,
   config,
-  hasRelay: resolveRelayBase(location.origin) !== '',
   runSandboxedJs,
   onEvent: ctrl.onEvent,
   storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),

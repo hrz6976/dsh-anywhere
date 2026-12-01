@@ -18,13 +18,19 @@ import { whenRequestListener } from '#dsh-runtime/node/builtin_modules/implement
 import { installTimerGlobals } from '#dsh-runtime/node/globals/timers.ts'
 import { installCryptoGlobals } from '#dsh-runtime/node/globals/crypto.ts'
 import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse } from '../shared/protocol.ts'
-import { configureAccountBridge, deliverOAuthCallback, installAccountRelayFetch, rewriteTunnelFrame } from './account-bridge.ts'
-import { isCorsProxyEnabled, loadCorsProxyState, resetCorsProxyState, setCorsProxyState } from './cors-proxy.ts'
+import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
 import { execInVm, getVmStatus, resetLinuxVmData, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { getGuestSyncCallLog } from './vm/node-fs-router.ts'
 import { runVmFsProbe, runVmNodeFsProbe, runVmRuntimeProbe } from './vm/probes.ts'
+import {
+  getNetworkConfigStatus,
+  installWispFallbackFetch,
+  loadNetworkConfigState,
+  resetNetworkConfigState,
+  setNetworkConfigState,
+} from './wisp-fetch.ts'
 import { createWorkspaceOps } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
@@ -33,7 +39,7 @@ installTimerGlobals()
 installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
-installAccountRelayFetch()
+installWispFallbackFetch()
 
 let host: WorkerHost | undefined
 let controlPort: MessagePort | undefined
@@ -60,10 +66,19 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'storageStatus':
       return { backend: mirror.backend, usage: host?.vfs === undefined ? null : await ops.persistedUsage() }
     case 'resetStorage':
-      resetCorsProxyState()
+      resetNetworkConfigState()
       await resetLinuxVmData()
       await mirror.clear()
       return { reset: true, backend: mirror.backend }
+    case 'getNetworkConfig':
+      return getNetworkConfigStatus()
+    case 'setNetworkConfig': {
+      const { wispUrl } = (req.payload ?? {}) as { wispUrl?: string | null }
+      const { status, changed } = setNetworkConfigState(requireVfs(), wispUrl)
+      await mirror.flush()
+      if (changed) await stopLinuxVm()
+      return status
+    }
     case 'vmStatus':
       return await getVmStatus()
     case 'vmExec': {
@@ -87,14 +102,6 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return await runVmRuntimeProbe(host)
     case 'vmSyncCallLog':
       return { calls: getGuestSyncCallLog() }
-    case 'getCorsProxy':
-      return isCorsProxyEnabled((req.payload as { provider: string }).provider)
-    case 'setCorsProxy': {
-      const { provider, enabled, baseURL } = req.payload as { provider: string; enabled: boolean; baseURL?: string | null }
-      const active = setCorsProxyState(requireVfs(), provider, enabled, baseURL)
-      await mirror.flush()
-      return { enabled: active }
-    }
     case 'writeFile':
       return await ops.writeFile(req.payload as Parameters<typeof ops.writeFile>[0])
     case 'readFile':
@@ -165,7 +172,7 @@ function startHost(image: string, overlays: string[]): void {
       hydrate: async (vfs, root) => {
         reportBoot('restore')
         const stats = await mirror.hydrate(vfs, root)
-        loadCorsProxyState(vfs, root)
+        loadNetworkConfigState(vfs, root)
         console.info(`dsh-browser: hydrated VFS from ${mirror.backend} (files=${String(stats.files)}, dirs=${String(stats.directories)}, seededWorkspace=${String(stats.seededDefaultWorkspace)})`)
         reportBoot('host')
       },

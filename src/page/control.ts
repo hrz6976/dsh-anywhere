@@ -1,6 +1,6 @@
 /** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
 import type {
-  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, StorageStatus, WorkspaceFile,
+  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, NetworkConfigStatus, StorageStatus, WorkspaceFile,
 } from '../shared/protocol.ts'
 
 export interface ControlClient {
@@ -57,9 +57,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
-    getCorsProxy: (provider: string) => ctrl.call<boolean>('getCorsProxy', { provider }),
-    setCorsProxy: (provider: string, enabled: boolean, baseURL?: string | null) =>
-      ctrl.call<{ enabled: boolean }>('setCorsProxy', { provider, enabled, baseURL: baseURL ?? null }),
+    getNetworkConfig: () => ctrl.call<NetworkConfigStatus>('getNetworkConfig'),
+    setNetworkConfig: (wispUrl: string | null) => ctrl.call<NetworkConfigStatus>('setNetworkConfig', { wispUrl }),
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean

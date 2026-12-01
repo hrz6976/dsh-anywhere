@@ -233,89 +233,138 @@ test.describe('chrome-only', () => {
     expect(results).toHaveLength(0)
   })
 
-  test('corsProxy', async ({ page }) => {
-    const relayedTargets: string[] = []
-    await page.route('**/_relay/fetch*', async (route) => {
-      const target = new URL(route.request().url()).searchParams.get('url') ?? ''
-      relayedTargets.push(target)
-      if (target.includes('/messages')) {
-        return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse([{ type: 'text', text: 'Proxied reply' }], 1) })
+  test('wispAutoFallback', async ({ page }) => {
+    interface WsClient {
+      send(data: Buffer): void
+      terminate(): void
+      on(event: 'message', cb: (raw: Buffer) => void): void
+    }
+    interface WsServer {
+      clients: Set<WsClient>
+      address(): { port: number } | string | null
+      once(event: 'listening', cb: () => void): void
+      on(event: 'connection', cb: (ws: WsClient, req: { url?: string }) => void): void
+      close(cb: () => void): void
+    }
+    // @ts-expect-error `ws` is a transitive dependency without bundled `.d.ts`
+    const { WebSocketServer } = await import('ws') as { WebSocketServer: new (opts: { host: string; port: number }) => WsServer }
+    let nativeFailedCount = 0
+    const seenWispPaths: string[] = []
+    const wispConnectTargets: string[] = []
+
+    await page.route('http://*.nocors.example/**', async (route) => {
+      nativeFailedCount += 1
+      await route.abort('failed')
+    })
+
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>(resolve => wss.once('listening', () => resolve()))
+    const wispPort = (wss.address() as { port: number }).port
+    wss.on('connection', (ws, req) => {
+      seenWispPaths.push(req.url ?? '')
+      const wispFrame = (type: number, streamId: number, payload: Uint8Array): Buffer => {
+        const out = Buffer.alloc(5 + payload.byteLength)
+        out[0] = type
+        out.writeUInt32LE(streamId, 1)
+        out.set(payload, 5)
+        return out
       }
-      return route.fulfill({ json: {} })
-    })
-    await onboard(page)
-    await page.getByText('更多').last().click()
-    await page.getByText('设置', { exact: true }).click()
-    await page.getByText('模型', { exact: true }).first().click()
-    await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
-    await page.getByRole('button', { name: '高级设置' }).click()
-    await page.getByLabel('API 地址').fill('https://api-internal.deepseek.example/anthropic')
-    const checkbox = page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
-    await expect(checkbox).not.toBeChecked()
-    await checkbox.click()
-    await expect(checkbox).toBeChecked()
-    await page.getByRole('button', { name: '保存' }).click()
-    await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
+      const credit = new Uint8Array(4)
+      new DataView(credit.buffer).setUint32(0, 128, true)
+      ws.send(wispFrame(0x03, 0, credit))
 
-    // Verify persistence across reload and that inference requests route through /_relay/fetch.
-    await page.reload()
-    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
-    await send(page, 'hello via proxy')
-    await page.getByText('Proxied reply').first().waitFor({ timeout: 20_000 })
-    expect(relayedTargets.some(u => u === 'https://api-internal.deepseek.example/anthropic/v1/messages')).toBe(true)
-
-    // Verify checkbox remains checked after reload, then disable it and confirm removal.
-    await page.getByText('更多').last().click()
-    await page.getByText('设置', { exact: true }).click()
-    await page.getByText('模型', { exact: true }).first().click()
-    await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
-    await page.getByRole('button', { name: '高级设置' }).click()
-    const reloadedCheckbox = page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
-    await expect(reloadedCheckbox).toBeChecked()
-    await reloadedCheckbox.click()
-    await page.getByRole('button', { name: '保存' }).click()
-    await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
-    const stored = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
-    expect(stored['deepseek-official']).toBeUndefined()
-
-    // Verify catalog pi-ai provider (e.g. opencode-go) exposes the CORS proxy checkbox in Advanced settings.
-    await page.getByRole('button', { name: '添加模型提供商' }).click()
-    await page.locator('select').first().selectOption('opencode-go')
-    await page.getByRole('button', { name: '高级设置' }).click()
-    await expect(page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })).toBeVisible()
-
-    // Verify arbitrary custom API provider also exposes the CORS proxy checkbox on the creation card.
-    await page.getByRole('tab', { name: '自定义模型 API' }).click()
-    const customPanel = page.getByRole('tabpanel', { name: '自定义模型 API' })
-    const customCheckbox = customPanel.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })
-    await expect(customCheckbox).not.toBeChecked()
-    await customCheckbox.click()
-    await expect(customCheckbox).toBeChecked()
-
-    // Verify provider-agnostic CORS proxy persistence for default-origin (opencode-go) and arbitrary custom endpoints.
-    await page.evaluate(async () => {
-      const api = (globalThis as unknown as {
-        __DSH_BROWSER__: {
-          getCorsProxy: (p: string) => Promise<boolean>
-          setCorsProxy: (p: string, enabled: boolean, baseURL?: string | null) => Promise<{ enabled: boolean }>
+      const streams = new Map<number, { host: string; buf: string }>()
+      let turnIndex = 0
+      ws.on('message', (raw: Buffer) => {
+        const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+        if (bytes.byteLength < 5) return
+        const type = bytes[0]!
+        const streamId = bytes.readUInt32LE(1)
+        const payload = bytes.subarray(5)
+        if (type === 0x01) {
+          const port = payload.readUInt16LE(1)
+          const host = payload.subarray(3).toString('utf8')
+          wispConnectTargets.push(`${host}:${String(port)}`)
+          streams.set(streamId, { host, buf: '' })
+          return
         }
-      }).__DSH_BROWSER__
-      await api.setCorsProxy('opencode-go', true)
-      await api.setCorsProxy('acme-relay', true, 'https://relay.acme.example/v1')
+        if (type === 0x02) {
+          const st = streams.get(streamId)
+          if (!st) return
+          st.buf += payload.toString('utf8')
+          if (!st.buf.includes('\r\n\r\n')) return
+          const firstLine = st.buf.split('\r\n')[0] ?? ''
+          let httpResp: string
+          if (firstLine.includes('/v1/messages')) {
+            const bodyPart = st.buf.slice(st.buf.indexOf('\r\n\r\n') + 4)
+            if (bodyPart.length === 0) return
+            turnIndex += 1
+            const body = turnIndex === 1
+              ? sse([{ type: 'tool_use', id: 'wf-1', name: 'web_fetch', input: { url: 'http://docs.nocors.example/guide' } }], 1)
+              : sse([{ type: 'text', text: 'Wisp auto-fallback OK' }], 2)
+            httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`
+          } else {
+            const html = '<html><body><h1>No-CORS Guide Content</h1></body></html>'
+            httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(html))}\r\nConnection: close\r\n\r\n${html}`
+          }
+          streams.delete(streamId)
+          ws.send(wispFrame(0x02, streamId, Buffer.from(httpResp, 'utf8')))
+          ws.send(wispFrame(0x04, streamId, new Uint8Array([0x02])))
+        }
+      })
     })
-    const multi = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
-    expect(multi['opencode-go']).toBe('https://opencode.ai')
-    expect(multi['acme-relay']).toBe('https://relay.acme.example/v1')
-    await page.evaluate(async () => {
-      const api = (globalThis as unknown as {
-        __DSH_BROWSER__: { setCorsProxy: (p: string, enabled: boolean) => Promise<{ enabled: boolean }> }
-      }).__DSH_BROWSER__
-      await api.setCorsProxy('opencode-go', false)
-      await api.setCorsProxy('acme-relay', false)
-    })
-    const cleaned = JSON.parse((await readText(page, '/dsh/home/cors-proxy.json')) ?? '{}') as Record<string, string>
-    expect(cleaned['opencode-go']).toBeUndefined()
-    expect(cleaned['acme-relay']).toBeUndefined()
+
+    const customWispBase = `ws://127.0.0.1:${String(wispPort)}/custom-wisp`
+    try {
+      await onboard(page)
+      await page.getByText('更多').last().click()
+      await page.getByText('设置', { exact: true }).click()
+
+      // Configure a custom Wisp proxy URL in Settings → General → 网络 (without trailing slash to verify normalization).
+      const netRegion = page.getByRole('region', { name: '网络' })
+      const wispInput = netRegion.getByLabel('Wisp 代理服务器')
+      await wispInput.waitFor()
+      await wispInput.fill(customWispBase)
+      await netRegion.getByRole('button', { name: '保存' }).click()
+      await page.getByText('已保存 Wisp 代理地址').waitFor()
+      const savedNet = JSON.parse((await readText(page, '/dsh/home/network.json')) ?? '{}') as { wispUrl?: string }
+      expect(savedNet.wispUrl).toBe(`${customWispBase}/`)
+
+      await page.getByText('模型', { exact: true }).first().click()
+      await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
+      await page.getByRole('button', { name: '高级设置' }).click()
+      // Confirm the legacy manual CORS proxy checkbox has been completely removed from UI.
+      await expect(page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })).toHaveCount(0)
+      await page.getByLabel('API 地址').fill('http://api.nocors.example/anthropic')
+      await page.getByRole('button', { name: '保存' }).click()
+      await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
+
+      await page.reload()
+      await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+      await send(page, 'fetch guide over wisp')
+      await page.getByText('Wisp auto-fallback OK').first().waitFor({ timeout: 25_000 })
+
+      expect(seenWispPaths).toContain('/custom-wisp/')
+      expect(wispConnectTargets).toContain('api.nocors.example:80')
+      expect(wispConnectTargets).toContain('docs.nocors.example:80')
+      const countAfterFirst = nativeFailedCount
+      expect(countAfterFirst).toBeGreaterThanOrEqual(2)
+
+      // Subsequent requests to cached `'wisp'` origins skip `nativeFetch` completely (`0` new failed native requests).
+      await send(page, 'follow up turn')
+      await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(3)
+      expect(nativeFailedCount).toBe(countAfterFirst)
+
+      // Verify resetting custom Wisp proxy back to built-in default removes `/dsh/home/network.json`.
+      await page.getByText('更多').last().click()
+      await page.getByText('设置', { exact: true }).click()
+      await page.getByRole('button', { name: '恢复默认' }).click()
+      await page.getByText('已恢复默认 Wisp 代理节点').waitFor()
+      expect(await readText(page, '/dsh/home/network.json')).toBeNull()
+    } finally {
+      for (const c of wss.clients) c.terminate()
+      await new Promise<void>(resolve => wss.close(() => resolve()))
+    }
   })
 
   test('search', async ({ page }) => {
