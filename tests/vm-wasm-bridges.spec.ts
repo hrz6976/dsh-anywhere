@@ -1,8 +1,8 @@
 /**
  * Layer 1/2 Browser E2E verification for:
  * 1. Single-core, zero-`SharedArrayBuffer` (`window.crossOriginIsolated === false`) execution.
- * 2. Two-layer EROFS lazy loading: cold boot + core coding-agent tools (`git`, `rg`, `jq`, `bwrap`)
- *    make <= 1 HTTP Range request (`<= 2 MiB`) to `/distros/python-extra.<hash>.erofs` and 0 requests
+ * 2. On-demand native Python packages: cold boot + core coding-agent tools (`git`, `rg`, `jq`, `bwrap`)
+ *    make zero requests to Python packages and zero requests
  *    to `/distros/wasm/*` or ephemeral sub-Worker bundles.
  * 3. Incremental on-demand Host WASM sub-Workers bridged into the Linux VM via `kwcmd`:
  *    - `ffmpeg` & `ffprobe` (`@ffmpeg/core` ST in `ffmpeg-worker.js`)
@@ -61,17 +61,17 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
 test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-demand WASM bridges succeed end-to-end', async ({ page, browserName }) => {
   test.setTimeout(150_000)
 
-  let pythonRangeRequests = 0
-  let pythonLayerBytes = 0
+  let pythonRequests = 0
+  let pythonBytes = 0
   let ffmpegWasmRequests = 0
   let officeWorkerRequests = 0
 
-  page.on('response', (res) => {
+  page.context().on('response', (res) => {
     const pathname = new URL(res.url()).pathname
-    if (/\/distros\/python-extra\.[^/]+\.erofs$/.test(pathname)) {
-      pythonRangeRequests += 1
+    if (pathname.includes('/distros/python/')) {
+      pythonRequests += 1
       const len = Number(res.headers()['content-length'] ?? 0)
-      if (Number.isFinite(len)) pythonLayerBytes += len
+      if (Number.isFinite(len)) pythonBytes += len
     } else if (pathname.includes('/distros/wasm/ffmpeg/') || pathname.endsWith('/ffmpeg-worker.js')) {
       ffmpegWasmRequests += 1
     } else if (pathname.includes('/distros/wasm/libreoffice') || pathname.endsWith('/office-worker.js')) {
@@ -98,8 +98,8 @@ test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-dema
   expect(coreRun.exitCode, coreRun.stderr).toBe(0)
   expect(coreRun.stdout.trim()).toBe('CORE_OK')
 
-  expect(pythonRangeRequests).toBeLessThanOrEqual(2)
-  expect(pythonLayerBytes).toBeLessThanOrEqual(4 * 1024 * 1024)
+  expect(pythonRequests).toBe(0)
+  expect(pythonBytes).toBe(0)
   expect(ffmpegWasmRequests).toBe(0)
   expect(officeWorkerRequests).toBe(0)
 
@@ -168,6 +168,7 @@ print("E2E_RECALC", wb["Sheet1"]["A3"].value)
     expect(officeRun.stdout).toContain('E2E_RECALC 42')
   }
   expect(officeWorkerRequests).toBeGreaterThan(0)
+  expect(pythonRequests).toBe(3)
 
   await page.evaluate(() => (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmStop())
 })

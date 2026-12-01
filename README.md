@@ -51,11 +51,9 @@ otherwise (which the sandbox plugin turns into its escalation prompt). Extension
 commands:
 
 - `git` — isomorphic-git, through the sandbox fs; network via `<RELAY>/git`.
-- `python3` / `python` / `pip` — Pyodide 0.29.5 (CPython 3.13), loaded from jsDelivr on first use (~5.5 MB);
-  imported packages (numpy, pandas, …) load automatically, `pip install` uses micropip. Python sees the VFS
-  directly through an Emscripten filesystem driver mounted at `/dsh`. It runs in the host Worker, outside the
-  shell sandbox (demo scope).
-- `pdftotext` — pdf.js 6.5.438 from jsDelivr, run in-thread; poppler-style CLI (`-f`, `-l`, `-nopgbrk`, `-`).
+- `python3` / `python` / `pip` run native Alpine Python inside the Linux guest. Interpreter startup
+  fetches the standard library. Importing bundled third-party modules or running pip fetches the package set.
+- `pdftotext` runs native Poppler and installs its PDF tools and fonts on demand.
 - `zip` / `unzip` / `gzip` / `gunzip` — built on `fflate`, through the sandbox fs (`tar` not yet added).
 
 `curl` reaches anything the browser's CORS allows (just-bash's DNS-based private-IP guard is off: a browser
@@ -101,7 +99,7 @@ Pushes to `main` and pull requests run typechecking, VM and Cloudflare tests, an
 
 A passing push to `main` uploads the distro files to R2 and deploys the same site artifact to Cloudflare Workers. The production environment needs `CLOUDFLARE_API_TOKEN` with R2 and Workers deployment access and `CLOUDFLARE_ACCOUNT_ID`. Pushes deploy the site with the existing Wisp container. A manual run on `main` also applies the container configuration.
 
-The tracked `prebuilds/libreoffice-wasm.tar.gz` contains the single-threaded Office engine and its runtime manifest. It is the build output of the pinned `vendor/dsh-libreoffice-kit` source with `patches/dsh-libreoffice-kit.patch`. To replace it after rebuilding that engine, run `npx tsx scripts/stage-office-fonts.ts` on the staged runtime, then archive `assets/` and `prebuilds.json` from `node_modules/.cache/dsh-vm/libreoffice-wasm/`. The project stages fonts separately, takes FFmpeg and the kernel from npm, and builds both EROFS images from source.
+The tracked `prebuilds/libreoffice-wasm.tar.gz` contains the single-threaded Office engine and its runtime manifest. It is the build output of the pinned `vendor/dsh-libreoffice-kit` source with `patches/dsh-libreoffice-kit.patch`. To replace it after rebuilding that engine, run `npx tsx scripts/stage-office-fonts.ts` on the staged runtime, then archive `assets/` and `prebuilds.json` from `node_modules/.cache/dsh-vm/libreoffice-wasm/`. The project stages fonts separately, takes FFmpeg and the kernel from npm, and builds both EROFS images from source. The Python build image supplies three native guest packages (interpreter and standard library, third-party packages, PDF tools and fonts) installed on demand on the persistent data disk.
 
 ## DeepSeek account sign-in and the same-origin edge relay
 

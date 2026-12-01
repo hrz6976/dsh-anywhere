@@ -1,7 +1,7 @@
 /**
  * Vitest unit & VM integration tests for the modular Ephemeral Office (`dsoffice` / `soffice`) bridge:
  * - Guest CLI `dsoffice capabilities|convert|recalculate|render` and `soffice --headless --convert-to`
- * - Generates real `.docx` and formula `.xlsx` files via Python in the lazy `python-extra.<hash>.erofs` layer
+ * - Generates real `.docx` and formula `.xlsx` files via the on-demand native Python packages
  * - Verifies PDF output headers & extracted text via `pdftotext`
  * - Verifies sandbox write protection (`EROFS`) and idle Worker auto-termination (`0 B` idle RAM)
  * - Runs full single-threaded WASM `recalculate` & `renderImages` assertions when `soffice.wasm` is staged
@@ -18,7 +18,8 @@ import {
   runOfficeWorker,
   terminateOfficeWorker,
 } from '../../src/worker/modules/office/index.ts'
-import { MOUNT_PYTHON_LAYER_SNIPPET } from '../../src/worker/modules/python/index.ts'
+import { pythonCommands, pythonLaunchers } from '../../src/worker/modules/python/install.ts'
+import { servePythonPackages } from './python-fixture.ts'
 import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -27,34 +28,34 @@ const OFFICE_WASM_URL = pathToFileURL(join(ROOT, 'dist/distros', manifest.libreo
 
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
+  let packages: Awaited<ReturnType<typeof servePythonPackages>>
   let fsClient: GuestFsClient | null = null
 
   beforeAll(async () => {
-    const { createKernel, openDisk } = await import('unkernel/node')
+    const { createKernel } = await import('unkernel/node')
     const corePath = resolve(join(ROOT, 'dist/dsh-browser'), manifest.core)
-    const pyPath = join(ROOT, 'dist/distros', manifest.pythonExtra)
-    const wasmModule = await WebAssembly.compile(readFileSync(join(ROOT, 'dist/vm/unkernel.wasm')))
-    const pyDisk = await openDisk(pyPath, { readOnly: true })
+    packages = await servePythonPackages()
+    const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/vm/unkernel.wasm')))
     const kernel = await createKernel({
       kernel: wasmModule,
       cpus: 1,
-      memoryMiB: 512,
+      memoryMiB: 1024,
       distro: corePath,
-      disks: [pyDisk],
-      commands: createOfficeCommands({
+
+      commands: { ...pythonCommands(manifest.python, packages.url, (): Pick<WorkerKernel, 'exec'> => kernel), ...createOfficeCommands({
         getFsClient: async () => {
           if (fsClient !== null) return fsClient
           fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
           return fsClient
         },
         getWasmBaseUrl: () => OFFICE_WASM_URL,
-      }),
+      }) },
       log: () => {},
       onOutput: () => {},
     })
     const init = await kernel.exec(
       'sh',
-      ['-euc', `${MOUNT_PYTHON_LAYER_SNIPPET}\nmkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest`],
+      ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${pythonLaunchers(manifest.python)}\nmkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest`],
       { user: 'root' },
     )
     expect(init.exitCode, init.stderr).toBe(0)
@@ -65,6 +66,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
     await terminateOfficeWorker()
     if (fsClient !== null) await fsClient.close()
     await vm.stop()
+    await packages.close()
   })
 
   it('converts .docx to .pdf via both dsoffice and soffice --headless, enforces EROFS, and releases Worker RAM on idle', async () => {

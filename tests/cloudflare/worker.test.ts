@@ -216,7 +216,7 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     // Verify /vm/distro-manifest.json and 206 Range slicing on Static Assets `/vm/alpine-core.<hash>.erofs`
     const manifestRes = await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')
     expect(manifestRes.status).toBe(200)
-    const manifest = await manifestRes.json() as { core: string; pythonExtra: string }
+    const manifest = await manifestRes.json() as { core: string }
     const coreUrl = new URL(manifest.core, 'https://dsh.1919114.xyz/dsh-browser/').href
     const coreProbe = await SELF.fetch(coreUrl, { headers: { range: 'bytes=0-127' } })
     expect(coreProbe.status).toBe(206)

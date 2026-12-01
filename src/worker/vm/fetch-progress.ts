@@ -96,12 +96,13 @@ export class DownloadProgressTracker {
 export async function readResponseBytes(
   res: Response,
   tracker?: DownloadProgressTracker,
+  expectedBytes?: number,
 ): Promise<Uint8Array> {
   const headerLen = res.headers.get('content-length')
   const contentLength = headerLen !== null && /^\d+$/.test(headerLen.trim())
     ? Number(headerLen.trim())
     : null
-  tracker?.addTotal(contentLength)
+  tracker?.addTotal(expectedBytes ?? contentLength)
 
   if (!res.body) {
     const bytes = new Uint8Array(await res.arrayBuffer())

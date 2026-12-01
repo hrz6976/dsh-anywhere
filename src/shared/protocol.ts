@@ -53,10 +53,17 @@ export interface WorkspaceFile {
   readonly bytes: Uint8Array
 }
 
+export type PythonGroup = 'python' | 'packages' | 'documents'
+export interface PythonPackages {
+  links: [PythonGroup, string][]
+  commands: Record<string, PythonGroup>
+  packs: Record<PythonGroup, { url: string; bytes: number; sha256: string }>
+}
+
 export interface DistroManifest {
   readonly distrosBase?: string
   readonly core: string
-  readonly pythonExtra: string
+  readonly python: PythonPackages
   readonly ffmpeg?: {
     readonly coreJs: string
     readonly wasm: string
@@ -76,7 +83,7 @@ declare const __DSH_RELAY__: string | undefined
 export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
 
 /**
- * Base URL for large on-demand R2 artifacts (`python-extra.<hash>.erofs`, heavy WASM bundles).
+ * Base URL for large on-demand R2 artifacts (Python packages and WASM bundles).
  * Set `DSH_DISTROS_BASE=https://cdn.dsh.1919114.xyz/distros` when an R2 Custom Domain is
  * configured (0 Worker invocations + native Cloudflare Edge Range Slicing); empty defaults to
  * same-origin `../distros/` relative to `dsh-host`.

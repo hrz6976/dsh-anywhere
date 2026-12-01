@@ -19,7 +19,7 @@ import {
 import { resolveDistrosUrl, type DistroManifest } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, setOfficeWasmBaseUrl, terminateOfficeWorker } from '../modules/office/index.ts'
-import { createPythonLayerDisk, MOUNT_PYTHON_LAYER_SNIPPET } from '../modules/python/index.ts'
+import { pythonCommands, pythonLaunchers } from '../modules/python/install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { GuestFsClient } from './fs-client.ts'
 
@@ -73,7 +73,6 @@ const INIT_SCRIPT = [
   `mountpoint -q ${GUEST_ROOTS.workspaces} || mount --bind /data/workspaces ${GUEST_ROOTS.workspaces}`,
   `mountpoint -q ${GUEST_ROOTS.attachments} || mount --bind /data/attachments ${GUEST_ROOTS.attachments}`,
   `mountpoint -q ${GUEST_ROOTS.tmp} || mount --bind /data/tmp ${GUEST_ROOTS.tmp}`,
-  MOUNT_PYTHON_LAYER_SNIPPET,
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
   '  for dir in /usr/bin /usr/local/bin /bin; do',
@@ -172,9 +171,9 @@ async function bootOnce(): Promise<RunningVm> {
         distro: assetUrl(manifest.core),
         disks: [
           { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
-          createPythonLayerDisk(resolveDistrosUrl(manifest.pythonExtra, self.location.href, manifest.distrosBase)),
         ],
         commands: {
+          ...pythonCommands(manifest.python, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
           ...createFfmpegCommands({
             getFsClient: getGuestFsClient,
             getWasmUrls: () => ({
@@ -205,7 +204,7 @@ async function bootOnce(): Promise<RunningVm> {
       throw err
     }
   }
-  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT], { user: 'root' })
+  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + pythonLaunchers(manifest.python)], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()
     throw new Error(`dsh-browser: Linux VM guest mount init failed (code=${String(init.exitCode)}): ${init.stderr}`)

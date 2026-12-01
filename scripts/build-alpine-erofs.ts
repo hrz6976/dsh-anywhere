@@ -6,12 +6,11 @@
  *    (`bash`, `ca-certificates`, `curl`, `git`, `jq`, `ripgrep`, `bubblewrap`, `unzip`, `zip`).
  *    Small enough for fast cold boot and well under Cloudflare Workers `[assets]` 25 MiB cap.
  *
- * 2. `python-extra.erofs` (`LABEL=dshpython`, `prefetch=0`, ~65 MiB):
+ * 2. `python-extra.erofs` (`LABEL=dshpython`, build intermediate):
  *    Clean delta layer over `alpine-core` containing `python3`, `pip`, scientific/office wheels
  *    (`numpy`, `pandas`, `matplotlib`, `seaborn`, `openpyxl`, `python-docx`, `python-pptx`,
  *    `pypdf`, `pillow`, `lxml`, `requests`, etc.), and `poppler-utils` (`pdftotext`).
- *    Attached with `prefetch: false` and overlaid onto `/usr` at boot so 95%+ of sessions that
- *    never run Python/PDF tools transfer only the 256 KiB header chunk and hold near-zero RAM.
+ *    pack-python.ts extracts this verified delta into separately downloadable guest packages.
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -33,12 +32,49 @@ import {
 import { arch, cpus, platform } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { MOUNT_PYTHON_LAYER_SNIPPET } from '../src/worker/modules/python/index.ts'
 
 import { ensureOfficeFonts } from './stage-office-fonts.ts'
 import { fontsConfXml } from '../src/worker/modules/office/runner.ts'
 
-export { MOUNT_PYTHON_LAYER_SNIPPET }
+export const MOUNT_PYTHON_LAYER_SNIPPET = [
+  'pydev=""',
+  'for b in /sys/class/block/wd*; do',
+  '  [ -e "$b" ] || continue',
+  '  d=/dev/${b##*/}',
+  '  if [ "$(dd if="$d" bs=8 skip=136 count=2 2>/dev/null | tr -d \'\\0\')" = "dshpython" ]; then',
+  '    pydev=$d',
+  '    break',
+  '  fi',
+  'done',
+  'if [ -n "$pydev" ] && ! mountpoint -q /run/dsh-python; then',
+  '  mkdir -p /run/dsh-python',
+  '  if mount -t erofs -o ro,cache_strategy=disabled "$pydev" /run/dsh-python 2>/dev/null || mount -t erofs -o ro "$pydev" /run/dsh-python; then',
+  '    if mountpoint -q /data; then',
+  '      py_id=$(dd if="$pydev" bs=16 skip=67 count=1 2>/dev/null | od -An -tx1 | tr -d " \\n")',
+  '      prev_id=$(cat /data/dsh-usr/.layer-id 2>/dev/null || echo "")',
+      '      if [ "$prev_id" != "$py_id" ]; then',
+      '        rm -rf /data/dsh-usr/upper /data/dsh-usr/work',
+      '        mkdir -p /data/dsh-usr/upper /data/dsh-usr/work',
+      '        printf "%s\\n" "$py_id" > /data/dsh-usr/.layer-id',
+      '      else',
+      '        rm -rf /data/dsh-usr/work',
+      '        mkdir -p /data/dsh-usr/upper /data/dsh-usr/work',
+      '      fi',
+  '      u_up=/data/dsh-usr/upper',
+  '      u_wk=/data/dsh-usr/work',
+  '    else',
+  '      mkdir -p /run/dsh-usr/upper /run/dsh-usr/work',
+  '      u_up=/run/dsh-usr/upper',
+  '      u_wk=/run/dsh-usr/work',
+  '    fi',
+  '    mount -t overlay overlay -o "lowerdir=/run/kw-lower/kw/layer/usr:/run/dsh-python/usr:/run/kw-lower/kw/distro/usr,upperdir=$u_up,workdir=$u_wk,redirect_dir=off,index=off,xino=off,metacopy=off" /usr',
+  '    if [ -d /run/dsh-python/etc/fonts ]; then',
+  '      mkdir -p /etc/fonts',
+  '      mountpoint -q /etc/fonts || mount --bind /run/dsh-python/etc/fonts /etc/fonts',
+  '    fi',
+  '  fi',
+  'fi',
+].join('\n')
 
 const execFileAsync = promisify(execFile)
 
@@ -236,7 +272,7 @@ function generateConfigH(version: string, isDarwin: boolean): string {
 `
 }
 
-async function ensureHostErofsTools(projectRoot: string, zigBin: string): Promise<{ mkfs: string; fsck: string }> {
+export async function ensureHostErofsTools(projectRoot: string, zigBin: string): Promise<{ mkfs: string; fsck: string }> {
   const hostPlat = platform()
   const hostArch = arch()
   const isDarwin = hostPlat === 'darwin'

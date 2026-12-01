@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { packPython } from './pack-python.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -152,12 +153,12 @@ for (const archive of packResult.lazyArchives) {
 }
 process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
-// 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and lazy R2 Python EROFS
+// 3. Emit stripped UP unkernel.wasm, content-hashed core EROFS in Static Assets, and on-demand Python packages
 async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   const {
     buildUpKernelWasm,
     ensureLayeredAlpineErofs,
-    ensureGuestFsdBinary,
+    ensureGuestFsdBinary, ensureHostErofsTools,
     ensureStockAlpineErofs,
   } = await import('./build-alpine-erofs.ts')
 
@@ -185,9 +186,9 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   })
 
   const coreFileName = `alpine-core.${layered.core.hash}.erofs`
-  const pyFileName = `python-extra.${layered.pythonExtra.hash}.erofs`
   copyFileSync(layered.core.erofsPath, join(vmDir, coreFileName))
-  copyFileSync(layered.pythonExtra.erofsPath, join(distrosDir, pyFileName))
+  const { fsck } = await ensureHostErofsTools(PROJECT_ROOT, process.env.ZIG ?? 'zig')
+  const python = packPython(fsck, layered.core.erofsPath, layered.pythonExtra.erofsPath, distrosDir)
 
   const ffmpegCoreJsSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core'))
   const ffmpegWasmSrc = fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))
@@ -216,7 +217,7 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
     join(vmDir, 'distro-manifest.json'),
     `${JSON.stringify({
       core: `../vm/${coreFileName}`,
-      pythonExtra: pyFileName,
+      python,
       ffmpeg: { coreJs: ffmpegRelJs, wasm: ffmpegRelWasm },
       libreoffice: libreofficeEntry,
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
@@ -227,7 +228,7 @@ async function packLinuxVmAssets(unkernelVersion: string): Promise<void> {
   console.log(
     `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
     + `      core layer:   ${coreFileName} (${(layered.core.sizeBytes / 1048576).toFixed(2)} MB, dsh-fsd ${(fsdSize / 1024).toFixed(1)} KiB, cached=${String(layered.core.cached)}) → dist/vm/ (Static Assets + SW Cache)\n`
-    + `      python layer: ${pyFileName} (${(layered.pythonExtra.sizeBytes / 1048576).toFixed(2)} MB, lazy prefetch=0, cached=${String(layered.pythonExtra.cached)}) → dist/distros/ (R2)\n`
+    + `      on-demand Python packages: ${Object.entries(python.packs).map(([name, pack]) => name + " " + (pack.bytes / 1e6).toFixed(1) + " MB").join(", ")} → dist/distros/python/ (R2)\n`
     + `      ffmpeg wasm:  ${ffmpegRelWasm} (${(readFileSync(ffmpegWasmSrc).byteLength / 1048576).toFixed(2)} MB) → dist/distros/ (R2)`
     + `\n      office wasm:  ${libreofficeEntry.base} (single-threaded soffice.wasm) → dist/distros/ (R2)`,
   )
