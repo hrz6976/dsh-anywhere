@@ -97,7 +97,7 @@ Playwright's WebKit shares OPFS across profiles. Tests tagged `@network` reach l
 
 ## CI and deployment (`.github/workflows/ci.yml`)
 
-Pushes to `main` and pull requests run typechecking, VM and Cloudflare tests, and Chrome and WebKit end-to-end tests. Browser tests serve the newly built distro files locally. Network-tagged tests run separately and are advisory.
+Pushes to `main` and pull requests run typechecking, VM and Cloudflare tests, and Chrome and WebKit end-to-end tests. Browser tests serve the newly built distro files locally. Each browser job includes its supported network tests. A live-service failure can block deployment.
 
 A passing push to `main` uploads the distro files to R2 and deploys the same site artifact to Cloudflare Workers. The production environment needs `CLOUDFLARE_API_TOKEN` with R2 and Workers deployment access and `CLOUDFLARE_ACCOUNT_ID`. Pushes deploy the site with the existing Wisp container. A manual run on `main` also applies the container configuration.
 
