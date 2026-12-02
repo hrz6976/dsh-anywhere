@@ -87,6 +87,8 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
 
   // Clean slate for OPFS disk before testing persistence.
   await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.resetStorage())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
   // Boot VM and verify uname + canonical bind mounts (realpath must NOT rewrite /workspaces to /data/workspaces).
   const uname = await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-sm']))
@@ -135,6 +137,8 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
 
   // Verify resetStorage() stops the VM and wipes the persistent OPFS disk.
   await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.resetStorage())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
   const afterReset = await page.evaluate(() =>
     (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', [
       '-c',

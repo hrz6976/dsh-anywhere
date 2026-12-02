@@ -353,7 +353,7 @@ export class OpfsVfs implements Vfs {
     if (node.handle) this.idle.add(node)
     if (!node.paths.size) {
       this.garbage.add(node)
-      this.schedule(0)
+      this.schedule()
     }
   }
 
@@ -384,6 +384,7 @@ export class OpfsVfs implements Vfs {
         const file = await this.blobs.getFileHandle(String(node.ino), { create: node.buffered !== undefined })
         const handle = await file.createSyncAccessHandle()
         try {
+          if (this.disposed) fail('EBADF', STORE)
           if (node.buffered) {
             handle.truncate(node.buffered.length)
             this.writeAll(handle, 0, node.buffered)
@@ -514,7 +515,7 @@ export class OpfsVfs implements Vfs {
         if (closed) return
         closed = true
         this.release(file)
-        if (access.writable && this.committed !== this.revision) this.schedule(0)
+        if (access.writable && this.committed !== this.revision) this.schedule()
       },
     }
   }
@@ -806,7 +807,7 @@ export class OpfsVfs implements Vfs {
       this.timer = undefined
       this.flushing ??= this.commit().finally(() => { this.flushing = undefined })
       await this.flushing
-    } while (this.committed !== this.revision || this.changed.size)
+    } while (!this.disposed && (this.committed !== this.revision || this.changed.size))
   }
 
   async close(): Promise<void> {
@@ -817,17 +818,28 @@ export class OpfsVfs implements Vfs {
   async clear(): Promise<void> {
     try {
       this.disposed = true
+      clearTimeout(this.timer)
+      this.timer = undefined
       await this.flushing?.catch(() => {})
-      for (const node of this.opened) this.closeHandle(node)
+      await this.closeAllHandles()
       await remove(this.storage, STORE, true)
     } finally { await this.dispose() }
+  }
+
+  private async closeAllHandles(): Promise<void> {
+    while (this.opened.size) {
+      const opening = [...this.opened].map(node => node.opening).filter(Boolean)
+      if (opening.length) await Promise.allSettled(opening)
+      for (const node of [...this.opened]) this.closeHandle(node)
+    }
   }
 
   private async dispose(): Promise<void> {
     this.disposed = true
     clearTimeout(this.timer)
+    this.timer = undefined
     try {
-      for (const node of this.opened) this.closeHandle(node)
+      await this.closeAllHandles()
     } finally { await this.releaseLock() }
   }
 

@@ -14,6 +14,7 @@ test.beforeAll(async () => {
   const { output } = await bundle.generate({ format: 'es' })
   await bundle.close()
   const worker = output.find(entry => entry.type === 'chunk')!
+  if (worker.imports.length > 0) throw new Error(`Unresolved worker imports: ${worker.imports.join(', ')}`)
   server = createServer((req, res) => {
     if (req.url === '/worker.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end(worker.code)

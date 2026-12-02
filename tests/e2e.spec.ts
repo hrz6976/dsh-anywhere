@@ -491,12 +491,18 @@ test.describe('chrome-only', () => {
           const firstLine = st.buf.split('\r\n')[0] ?? ''
           let httpResp: string
           if (firstLine.includes('/v1/messages')) {
-            const bodyPart = st.buf.slice(st.buf.indexOf('\r\n\r\n') + 4)
-            if (bodyPart.length === 0) return
-            turnIndex += 1
-            const body = turnIndex === 1
-              ? sse([{ type: 'tool_use', id: 'wf-1', name: 'web_fetch', input: { url: 'http://docs.nocors.example/guide' } }], 1)
-              : sse([{ type: 'text', text: 'Wisp auto-fallback OK' }], 2)
+            const headerEnd = st.buf.indexOf('\r\n\r\n')
+            const headers = st.buf.slice(0, headerEnd)
+            const bodyPart = st.buf.slice(headerEnd + 4)
+            const contentLength = /content-length:\s*(\d+)/i.exec(headers)
+            const expectedLen = contentLength ? Number(contentLength[1]) : 1
+            if (Buffer.byteLength(bodyPart, 'utf8') < expectedLen) return
+            const req = JSON.parse(bodyPart) as { tools?: unknown[] }
+            const body = !req.tools?.length
+              ? sse([{ type: 'text', text: 'Title' }], 0)
+              : (++turnIndex === 1
+                ? sse([{ type: 'tool_use', id: 'wf-1', name: 'web_fetch', input: { url: 'http://docs.nocors.example/guide' } }], 1)
+                : sse([{ type: 'text', text: 'Wisp auto-fallback OK' }], 2))
             httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`
           } else {
             const html = '<html><body><h1>No-CORS Guide Content</h1></body></html>'
@@ -547,8 +553,9 @@ test.describe('chrome-only', () => {
       expect(countAfterFirst).toBeGreaterThanOrEqual(2)
 
       // Subsequent requests to cached `'wisp'` origins skip `nativeFetch` completely (`0` new failed native requests).
+      const apiHitsBeforeFollowUp = wispConnectTargets.filter(t => t === 'api.nocors.example:80').length
       await send(page, 'follow up turn')
-      await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(3)
+      await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(apiHitsBeforeFollowUp + 1)
       expect(nativeFailedCount).toBe(countAfterFirst)
 
       // Verify resetting custom Wisp proxy back to built-in default removes `/root/.dsh/network.json`.
