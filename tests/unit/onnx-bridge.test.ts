@@ -124,7 +124,8 @@ describe('Modular Ephemeral ONNX Runtime Web bridge', () => {
       mounts: shared.mounts,
       kernel: wasmModule,
       cpus: 1,
-      memoryMiB: 512,
+      // The Node fixture installs the guest packages into tmpfs. The browser uses its data disk.
+      memoryMiB: 1024,
       distro: corePath,
       commands: {
         ...packageCommands(pyManifest.packages, pyServer.url, () => kernelRef),

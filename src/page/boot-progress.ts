@@ -31,11 +31,11 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   status.textContent = T.runtime
   performance.mark('dsh:runtime')
 
-  const loaded = { vfs: 0, kernel: 0, alpine: 0 }
+  const loaded = { vfs: 0, kernel: 0, core: 0 }
   function recordBytes(asset: keyof typeof loaded, bytes: number): void {
     if (phase === 'error') return
     loaded[asset] = Math.max(loaded[asset], bytes)
-    bar.value = loaded.vfs + loaded.kernel + loaded.alpine
+    bar.value = loaded.vfs + loaded.kernel + loaded.core
     detail.textContent = (bar.value / 1e6).toFixed(1) + ' / ' + (bar.max / 1e6).toFixed(1) + ' MB'
   }
 

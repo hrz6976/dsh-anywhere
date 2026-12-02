@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createKernel } from 'unkernel/node'
 import { expect, it } from 'vitest'
@@ -8,7 +8,6 @@ import { dist, manifest, servePythonPackages } from './python-fixture.ts'
 it('runs core tools without Python, installs native packages on first use inside bwrap, and reuses them', async () => {
   const server = await servePythonPackages()
   const core = resolve(dist, manifest.core)
-  expect(statSync(core).size).toBeLessThan(15 * 1024 * 1024)
   const vm = await createKernel({
     worker: true, cpus: 1, distro: core,
     kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'dsh-browser', manifest.kernel))),

@@ -157,7 +157,7 @@ process.stdout.write(describePack(packResult, DSH_REPO, imageOut).join('\n'))
 
 // 3. Emit stripped UP unkernel.wasm, R2 objects, and the VM manifest
 async function packLinuxVmAssets() {
-  const { buildUpKernelWasm } = await import('./build-alpine-erofs.ts')
+  const { buildUpKernelWasm } = await import('./build-debian-erofs.ts')
 
   const vmDir = join(DIST_DIR, 'vm')
   mkdirSync(vmDir, { recursive: true })
@@ -182,7 +182,7 @@ async function packLinuxVmAssets() {
   const { digests } = await guestPrebuilds(upKernel, false)
   const keys = Object.fromEntries(Object.entries(digests).map(([name, digest]) =>
     [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
-  const coreFileName = keys['alpine-core.erofs']
+  const coreFileName = keys['guest-core.erofs']
   const coreBytes = statSync(join(DIST_DIR, coreFileName)).size
   function packageAsset(specifier: string, name: string) {
     const file = fileURLToPath(import.meta.resolve(specifier))

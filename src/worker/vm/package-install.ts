@@ -62,7 +62,7 @@ export function packageCommands(packages: ToolPackages, urlFor: (path: string) =
       'stage=".$1.partial"',
       'rm -rf "$stage" && mkdir "$stage"',
       'trap \'rm -rf "$stage"\' EXIT',
-      'tar -xz -C "$stage"',
+      'tar -xzf - -C "$stage"',
       'mv "$stage" "$1"',
     ].join('\n'), 'install', pack.sha256], { user: 'root', input: bytes, timeout: 180_000 })
     if (result.exitCode !== 0) throw new Error(`${label}: ${result.stderr}`)

@@ -35,7 +35,7 @@ export type ControlResponse =
 /** Unsolicited Worker → page notifications on the control port. */
 export type ControlEvent =
   | { readonly event: 'boot'; readonly phase: 'storage' | 'download' | 'unpack' | 'restore' | 'host'; readonly bytes?: number }
-  | { readonly event: 'vm-asset'; readonly asset: 'kernel' | 'alpine'; readonly state: 'loading' | 'cached' | 'ready' | 'failed'; readonly loaded: number; readonly total: number }
+  | { readonly event: 'vm-asset'; readonly asset: 'kernel' | 'core'; readonly state: 'loading' | 'cached' | 'ready' | 'failed'; readonly loaded: number; readonly total: number }
   | { readonly event: 'boot-error' | 'storage-error'; readonly message: string }
   | { readonly event: 'account-sign-in-started'; readonly callbackOrigin: string; readonly rewritten: boolean }
 

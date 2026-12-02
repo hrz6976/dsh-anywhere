@@ -1,7 +1,7 @@
-// Publish the verified Alpine delta as independently installable native guest packages.
+// Publish the verified Debian delta as independently installable native guest packages.
 // Only the small list of launchers and system symlinks is needed at VM boot.
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PackagePaths } from '../src/shared/protocol.ts'
@@ -12,12 +12,12 @@ type PackageName = typeof packageNames[number]
 export function packPython(fsck: string, core: string, layer: string, dest: string): Record<string, PackagePaths> {
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-python-'))
   try {
-    for (const [name, file] of [['core', core], ['delta', layer]]) {
-      execFileSync(fsck, ['--no-preserve-owner', '--preserve-perms', `--extract=${tmp}/${name}`, file])
-    }
     const tree = join(tmp, 'delta')
+    mkdirSync(tree)
+    execFileSync(fsck, ['--no-preserve-owner', '--preserve-perms', `--extract=${tmp}/core`, core])
+    execFileSync('tar', ['-xf', layer, '-C', tree, '--no-same-owner'])
     const stdlib = readdirSync(join(tree, 'usr/lib')).find(name => /^python3\.\d+$/.test(name))!
-    const site = `usr/lib/${stdlib}/site-packages`
+    const site = 'usr/lib/python3/dist-packages'
     const modules = readdirSync(join(tree, site)).map(p => p.split('.')[0]).filter(p => /^[a-zA-Z_]\w*$/.test(p))
     const hook = `
 import sys
@@ -40,9 +40,8 @@ class _BundledPackages:
         return None
 sys.meta_path.insert(0, _BundledPackages())
 `
-    const hookPath = join(tree, 'usr/lib', stdlib, 'sitecustomize.py')
-    if (existsSync(hookPath)) throw new Error('Python delta already has a sitecustomize module')
-    writeFileSync(hookPath, hook)
+    const hookPath = join(tree, 'etc', stdlib, 'sitecustomize.py')
+    appendFileSync(hookPath, hook)
     utimesSync(hookPath, 0, 0)
     const lists: Record<PackageName, string[]> = { python: [], 'python-packages': [], 'poppler-utils': [], fonts: [] }
     const links: [PackageName, string][] = []
@@ -50,6 +49,8 @@ sys.meta_path.insert(0, _BundledPackages())
     function group(path: string): PackageName {
       if (path.startsWith('usr/share/fonts/dsh/')) return 'fonts'
       if (path.startsWith(site + '/') || /\/lib(openblas|gfortran)/.test(path)) return 'python-packages'
+      if (path.startsWith('usr/share/python-wheels/')) return 'python'
+      if (path.startsWith('usr/share/matplotlib/')) return 'python-packages'
       if (path.startsWith('etc/fonts') || path.startsWith('usr/share/') || /\/lib(poppler|fontconfig)/.test(path)
         || /^usr\/bin\/(pdf|fc-)/.test(path)) return 'poppler-utils'
       if (path.startsWith('usr/bin/') && !/^usr\/bin\/(python|pydoc)/.test(path)) return 'python-packages'

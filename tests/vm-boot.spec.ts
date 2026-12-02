@@ -1,6 +1,6 @@
 /**
  * Layer 0.1 E2E verification for the `unkernel` Linux VM inside `dsh-host`:
- * - HTTP Range (206) serving of `/alpine-core.<hash>.erofs` with the PWA Service Worker active
+ * - HTTP Range (206) serving of `/guest-core.<hash>.erofs` with the PWA Service Worker active
  * - Single-core UP `unkernel` boot in a nested Worker (`Linux aarch64`)
  * - Canonical shared mounts (`/workspaces` and `/root/.dsh`)
  * - OPFS ext4 `/data` persistence across a full page reload and clean wipe on `resetStorage()`
@@ -60,7 +60,7 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
   },
 })
 
-test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS persists across reload', async ({ page, browserName }) => {
+test('Layer 0.1: UP unkernel boots Debian, bind mounts are canonical, and OPFS persists across reload', async ({ page, browserName }) => {
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
@@ -95,6 +95,12 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   expect(uname.exitCode).toBe(0)
   expect(uname.stderr).toBe('')
   expect(uname.stdout.trim()).toBe('Linux aarch64')
+  const distribution = await page.evaluate(() =>
+    (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', [
+      '-ec', '. /etc/os-release; printf "%s %s\\n" "$ID" "$VERSION_ID"; dpkg --print-architecture',
+    ]))
+  expect(distribution.exitCode, distribution.stderr).toBe(0)
+  expect(distribution.stdout.trim().split('\n')).toEqual(['debian 13', 'arm64'])
 
   const afterBoot = await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStatus())
   expect(afterBoot.running).toBe(true)
@@ -150,7 +156,7 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
 })
 
-test('kernel, Alpine and VFS overlap on cold start and work on offline reload', async ({ page, context, baseURL, browserName }) => {
+test('kernel, Debian and VFS overlap on cold start and work on offline reload', async ({ page, context, baseURL, browserName }) => {
   test.skip(browserName !== 'chromium', 'Measures an isolated persistent Chrome install')
   const { createServer, get } = await import('node:http')
   const { promise: release, resolve: resume } = Promise.withResolvers<void>()
@@ -166,7 +172,7 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     }
     const upstream = get(url, { headers: req.headers }, async response => {
       res.writeHead(response.statusCode!, response.headers)
-      const large = /\/(vfs-image\..+\.tar\.gz|unkernel\..+\.wasm|alpine-core\..+\.erofs)$/.test(path)
+      const large = /\/(vfs-image\..+\.tar\.gz|unkernel\..+\.wasm|guest-core\..+\.erofs)$/.test(path)
       let first = true
       for await (const bytes of response) {
         if (res.destroyed) break
@@ -202,7 +208,7 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     const exec = () => page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-s']))
     expect((await exec()).stdout.trim()).toBe('Linux')
     for (const [path, count] of counts) {
-      if (/\/(unkernel\.|alpine-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
+      if (/\/(unkernel\.|guest-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
       expect(path).not.toMatch(/\/(?:fonts|python(?:-packages)?|poppler-utils)\.[a-f0-9]{16}\./)
     }
     await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
@@ -305,18 +311,18 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     const exec = () => page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-s']))
     expect((await exec()).stdout.trim()).toBe('Linux')
 
-    // Zero R2 keys hit the app origin; vfs-image, alpine-core, and index.json all hit the CDN origin once.
+    // Zero R2 keys hit the app origin; vfs-image, guest-core, and index.json all hit the CDN origin once.
     for (const path of appRequests) {
       expect(r2Keys.has(path.replace(/^\/+/, '')), `app origin served R2 key ${path}`).toBe(false)
     }
     const vfsKey = [...cdnCounts.keys()].find(k => /^vfs-image\.[a-f0-9]{16}\.tar\.gz$/.test(k))
-    const alpineKey = [...cdnCounts.keys()].find(k => /^alpine-core\.[a-f0-9]{16}\.erofs$/.test(k))
+    const coreKey = [...cdnCounts.keys()].find(k => /^guest-core\.[a-f0-9]{16}\.erofs$/.test(k))
     const indexKey = [...cdnCounts.keys()].find(k => /^index\.[a-f0-9]{16}\.json$/.test(k))
     expect(vfsKey, 'vfs-image must load from CDN').toBeTruthy()
-    expect(alpineKey, 'alpine-core must load from CDN').toBeTruthy()
+    expect(coreKey, 'guest-core must load from CDN').toBeTruthy()
     expect(indexKey, 'index.json must load from CDN').toBeTruthy()
     expect(cdnCounts.get(vfsKey!)).toBe(1)
-    expect(cdnCounts.get(alpineKey!)).toBe(1)
+    expect(cdnCounts.get(coreKey!)).toBe(1)
     expect(cdnCounts.get(indexKey!)).toBe(1)
 
     // Online reload + offline reload both succeed using SW + Cache Storage against the cross-origin CDN URLs.
@@ -328,7 +334,7 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
     expect((await exec()).stdout.trim()).toBe('Linux')
     expect(cdnCounts.get(vfsKey!)).toBe(1)
-    expect(cdnCounts.get(alpineKey!)).toBe(1)
+    expect(cdnCounts.get(coreKey!)).toBe(1)
     expect(cdnCounts.get(indexKey!)).toBe(1)
   } finally {
     await context.setOffline(false)

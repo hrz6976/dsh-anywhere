@@ -45,7 +45,7 @@ worker precaches the rest for offline use. Host modules remain in the VFS for sy
 
 The harness and the Linux VM share `/workspaces` and `/root/.dsh`. The host Worker stores both volumes in OPFS and mounts them into the VM over 9p. The rest of the guest's `/root` lives on its private ext4 disk. The guest uses `/tmp`, and the host uses the shared, boot-cleared `/root/.dsh/cache/tmp`.
 
-Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Alpine. Python and its native packages install on first use. LibreOffice, FFmpeg, and ONNX Runtime Web (`onnx-run` and Python `import onnxruntime`) run in ephemeral browser Workers (ONNX uses WebGPU when available, otherwise Wasm SIMD) and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths.
+Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Debian 13. Use `apt-get` for system packages and Python 3.13 virtual environments for third-party wheels. Python and its native packages install on first use. LibreOffice, FFmpeg, and ONNX Runtime Web (`onnx-run` and Python `import onnxruntime`) run in ephemeral browser Workers (ONNX uses WebGPU when available, otherwise Wasm SIMD) and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths. Debian starts with its own guest root. The two shared volumes retain their contents across the switch.
 
 ### Known limitations
 
@@ -60,13 +60,13 @@ Both shared volumes support symbolic links and hard links. Git, Bash and the ter
 |---|---|
 | `Symbol.dispose is not defined` creating sessions on Safari/iOS without explicit resource management | `src/shared/polyfills.ts`, loaded first in page and Worker |
 | Composer/drag-and-drop uploads failed (`ATTACHMENT_WRITE_FAILED`): VFS rejected numeric `open()` flags, `fs.constants` lacked `O_EXCL` | `patchNumericOpenFlags` in `src/worker/node-patches.ts` |
-| Ripgrep, shell tools and Git require native commands | Alpine executes them through unkernel |
+| Ripgrep, shell tools and Git require native commands | Debian executes them through unkernel |
 | Terminal: `os.userInfo` missing, `node-pty` unimplemented, `@xterm/headless` not packed | `node-patches.ts`, `pty.ts`, extra packer `entries` |
 | Account sign-in crashed: `Buffer` lacked `base64url`, `crypto` lacked `timingSafeEqual` | `src/worker/node-patches.ts` |
 | Account sign-in: platform.deepseek.com has no CORS; OAuth needs a loopback redirect | relay + loopback callback rewrite + callback replay (`account-bridge.ts`, page and Worker) |
 | Installing plugins failed: bundles missing from the image | build packs every optional and connector bundle (except native-only Tencent Meeting) |
 | Browser platform settings and user overrides | Installed browser settings and shared user patches use separate Cordis layers |
-| Returning visitors kept a stale build | installed shell served from Cache Storage, with SW update checks; content-addressed VFS, Linux kernel and Alpine assets |
+| Returning visitors kept a stale build | installed shell served from Cache Storage, with SW update checks; content-addressed VFS, Linux kernel and Debian assets |
 | Floating "OPFS" pill covered the send button / plugin toggles and sat above dialogs | replaced by the native `browser-workspace` UI plugin |
 
 ## Develop
@@ -102,7 +102,7 @@ The LibreOffice prebuild comes from the pinned `vendor/dsh-libreoffice-kit` sour
 
 The `# guest-inputs` line in `prebuilds/SHA256SUMS` identifies the recipe. Its key hashes sorted input labels and values covering the guest source, build scripts, EROFS tool pins and patches, Zig version, npm kernel integrity, stripped kernel and checksum-pinned font sources. The checksum entries verify the LibreOffice files, guest files and package index. To verify the files independently, run `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 
-`npm run prebuilds:check` checks the current inputs and outputs without rebuilding. CI runs it before building. A local build regenerates the guest files when the input key changes. To refresh just those files, run `npm run prebuilds:update` with Zig 0.17.1. Add `-- --force` to replace a damaged file or update packages from Alpine and PyPI. These repositories resolve dependencies during a refresh, so a forced rebuild can produce different bytes for the same recipe. Commit the recipe and its generated files together.
+`npm run prebuilds:check` checks the current inputs and outputs without rebuilding. CI runs it before building. A local build regenerates the guest files when the input key changes. To refresh just those files, run `npm run prebuilds:update` with Zig 0.17.1. Add `-- --force` to replace a damaged file or refresh packages from Debian and PyPI. Package repositories resolve dependencies during a refresh, so a forced rebuild can produce different bytes for the same recipe. Commit the recipe and its generated files together.
 
 ## DeepSeek account sign-in and the same-origin edge relay
 

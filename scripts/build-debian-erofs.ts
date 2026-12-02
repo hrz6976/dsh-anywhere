@@ -1,16 +1,15 @@
 /**
- * Reproducible two-layer EROFS builder for `dsh-browser`:
+ * Debian guest filesystem builder for `dsh-browser`:
  *
- * 1. `alpine-core.erofs` (`LABEL=kwroot`, ~9–11 MiB):
- *    Stock Alpine 3.24 + core coding-agent CLI tools
+ * 1. `guest-core.erofs` (`LABEL=kwroot`):
+ *    Stock Debian 13 + core coding-agent CLI tools
  *    (`bash`, `ca-certificates`, `curl`, `git`, `jq`, `ripgrep`, `bubblewrap`, `unzip`, `zip`).
- *    Small enough for fast cold boot and well under Cloudflare Workers `[assets]` 25 MiB cap.
  *
- * 2. `python-extra.erofs` (`LABEL=dshpython`, build intermediate):
- *    Clean delta layer over `alpine-core` containing `python3`, `pip`, scientific/office wheels
+ * 2. A tar archive of the Python and PDF tools added to the core, containing
+ *    `python3`, `pip`, scientific/office wheels
  *    (`numpy`, `pandas`, `matplotlib`, `seaborn`, `openpyxl`, `python-docx`, `python-pptx`,
  *    `pypdf`, `pillow`, `lxml`, `requests`, etc.), and `poppler-utils` (`pdftotext`).
- *    pack-python.ts extracts this verified delta into separately downloadable guest packages.
+ *    pack-python.ts splits the archive into separately downloadable guest packages.
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -36,52 +35,12 @@ import { promisify } from 'node:util'
 import { ensureOfficeFonts } from './stage-office-fonts.ts'
 import { fontsConfXml } from '../src/worker/modules/office/runner.ts'
 
-export const MOUNT_PYTHON_LAYER_SNIPPET = [
-  'pydev=""',
-  'for b in /sys/class/block/wd*; do',
-  '  [ -e "$b" ] || continue',
-  '  d=/dev/${b##*/}',
-  '  if [ "$(dd if="$d" bs=8 skip=136 count=2 2>/dev/null | tr -d \'\\0\')" = "dshpython" ]; then',
-  '    pydev=$d',
-  '    break',
-  '  fi',
-  'done',
-  'if [ -n "$pydev" ] && ! mountpoint -q /run/dsh-python; then',
-  '  mkdir -p /run/dsh-python',
-  '  if mount -t erofs -o ro,cache_strategy=disabled "$pydev" /run/dsh-python 2>/dev/null || mount -t erofs -o ro "$pydev" /run/dsh-python; then',
-  '    if mountpoint -q /data; then',
-  '      py_id=$(dd if="$pydev" bs=16 skip=67 count=1 2>/dev/null | od -An -tx1 | tr -d " \\n")',
-  '      prev_id=$(cat /data/dsh-usr/.layer-id 2>/dev/null || echo "")',
-      '      if [ "$prev_id" != "$py_id" ]; then',
-      '        rm -rf /data/dsh-usr/upper /data/dsh-usr/work',
-      '        mkdir -p /data/dsh-usr/upper /data/dsh-usr/work',
-      '        printf "%s\\n" "$py_id" > /data/dsh-usr/.layer-id',
-      '      else',
-      '        rm -rf /data/dsh-usr/work',
-      '        mkdir -p /data/dsh-usr/upper /data/dsh-usr/work',
-      '      fi',
-  '      u_up=/data/dsh-usr/upper',
-  '      u_wk=/data/dsh-usr/work',
-  '    else',
-  '      mkdir -p /run/dsh-usr/upper /run/dsh-usr/work',
-  '      u_up=/run/dsh-usr/upper',
-  '      u_wk=/run/dsh-usr/work',
-  '    fi',
-  '    mount -t overlay overlay -o "lowerdir=/run/kw-lower/kw/layer/usr:/run/dsh-python/usr:/run/kw-lower/kw/distro/usr,upperdir=$u_up,workdir=$u_wk,redirect_dir=off,index=off,xino=off,metacopy=off" /usr',
-  '    if [ -d /run/dsh-python/etc/fonts ]; then',
-  '      mkdir -p /etc/fonts',
-  '      mountpoint -q /etc/fonts || mount --bind /run/dsh-python/etc/fonts /etc/fonts',
-  '    fi',
-  '  fi',
-  'fi',
-].join('\n')
-
 const execFileAsync = promisify(execFile)
 
-const BUILDER_VERSION = 'v4-guest-fonts'
-const ALPINE_COMMUNITY_REPO = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community'
+const BUILDER_VERSION = 'v1-debian'
+const APT_INSTALL = 'DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 install -y --no-install-recommends'
 
-export const CORE_APK_PACKAGES = [
+export const CORE_APT_PACKAGES = [
   'bash',
   'ca-certificates',
   'curl',
@@ -93,34 +52,19 @@ export const CORE_APK_PACKAGES = [
   'zip',
 ] as const
 
-export const PYTHON_EXTRA_APK_PACKAGES = [
+export const PYTHON_EXTRA_APT_PACKAGES = [
   'fontconfig',
   'poppler-utils',
   'python3',
-  'py3-pip',
-  'py3-requests',
-  'py3-lxml',
-  'py3-pillow',
-  'py3-openpyxl',
-  'py3-pypdf',
-  'py3-xlsxwriter',
-  'py3-numpy',
-  'py3-matplotlib',
-  'py3-pandas',
+  'python-is-python3',
+  'python3-pip',
+  'python3-venv',
 ] as const
 
-export const PYTHON_EXTRA_PIP_PACKAGES = [
-  'python-docx',
-  'python-pptx',
-  'seaborn',
-  'tabulate',
-  'markdown',
-  'toml',
-  'json5',
-  'python-dotenv',
-  'xmltodict',
-  'qrcode',
-  'pyjwt',
+const PYTHON_EXTRA_PIP_PACKAGES = [
+  'requests', 'lxml', 'pillow', 'openpyxl', 'pypdf', 'xlsxwriter',
+  'numpy', 'matplotlib', 'pandas', 'python-docx', 'python-pptx', 'seaborn',
+  'tabulate', 'markdown', 'toml', 'json5', 'python-dotenv', 'xmltodict', 'qrcode', 'pyjwt',
 ] as const
 
 const EROFS_LIB_FILES = [
@@ -597,8 +541,7 @@ function classifyCoreBucket(relPath: string): number {
     || relPath === 'bin/bash'
     || relPath === 'usr/bin/bwrap'
     || relPath.startsWith('etc/')
-    || relPath.startsWith('lib/ld-musl')
-    || relPath.startsWith('lib/libc.musl')
+    || /(?:^|\/)ld-linux-aarch64\.so|\/libc\.so/.test(relPath)
     || relPath.startsWith('usr/lib/libreadline')
     || relPath.startsWith('usr/lib/libncurses')
     || relPath.startsWith('usr/lib/libcap')
@@ -679,10 +622,10 @@ async function packTarToErofs(
   return imageBytes.byteLength
 }
 
-export interface BuildAlpineErofsOptions {
+export interface BuildDebianErofsOptions {
   projectRoot: string
   kernelWasmPath: string
-  stockAlpinePath: string
+  stockDebianPath: string
   imageDir?: string
   zigBin?: string
 }
@@ -696,7 +639,7 @@ export interface BuildLayeredErofsResult {
     cached: boolean
   }
   pythonExtra: {
-    erofsPath: string
+    tarPath: string
     hash: string
     imageId: string
     sizeBytes: number
@@ -704,15 +647,15 @@ export interface BuildLayeredErofsResult {
   }
 }
 
-export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): Promise<BuildLayeredErofsResult> {
+export async function ensureLayeredDebianErofs(opts: BuildDebianErofsOptions): Promise<BuildLayeredErofsResult> {
   const zigBin = opts.zigBin ?? process.env.ZIG ?? 'zig'
-  const stockSha = createHash('sha256').update(readFileSync(opts.stockAlpinePath)).digest('hex')
+  const stockSha = createHash('sha256').update(readFileSync(opts.stockDebianPath)).digest('hex')
 
   const coreHash = createHash('sha256')
     .update(JSON.stringify({
       version: BUILDER_VERSION,
       stockSha,
-      apk: CORE_APK_PACKAGES,
+      apt: CORE_APT_PACKAGES,
     }))
     .digest('hex')
     .slice(0, 12)
@@ -731,44 +674,44 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       version: BUILDER_VERSION,
       coreHash,
       fonts: fontHash.digest('hex'),
-      apk: PYTHON_EXTRA_APK_PACKAGES,
+      apt: PYTHON_EXTRA_APT_PACKAGES,
       pip: PYTHON_EXTRA_PIP_PACKAGES,
     }))
     .digest('hex')
     .slice(0, 12)
 
-  const coreImageId = `alpine-3.24-core-${coreHash}`
-  const pyImageId = `alpine-3.24-python-${pyHash}`
+  const coreImageId = `debian-13-core-${coreHash}`
+  const pyImageId = `debian-13-python-${pyHash}`
 
   const cacheDir = opts.imageDir ?? join(opts.projectRoot, 'node_modules/.cache/dsh-vm/images')
   mkdirSync(cacheDir, { recursive: true })
   const corePath = join(cacheDir, `${coreImageId}.erofs`)
-  const pyPath = join(cacheDir, `${pyImageId}.erofs`)
+  const pyPath = join(cacheDir, `${pyImageId}.tar`)
 
   const coreExists = existsSync(corePath)
   const pyExists = existsSync(pyPath)
   if (coreExists && pyExists) {
     return {
       core: { erofsPath: corePath, hash: coreHash, imageId: coreImageId, sizeBytes: readFileSync(corePath).byteLength, cached: true },
-      pythonExtra: { erofsPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: readFileSync(pyPath).byteLength, cached: true },
+      pythonExtra: { tarPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: readFileSync(pyPath).byteLength, cached: true },
     }
   }
 
   const tools = await ensureHostErofsTools(opts.projectRoot, zigBin)
-  const { createKernel, directBackend, NetStack, openDisk } = await import('unkernel/node')
+  const { createKernel, directBackend, NetStack } = await import('unkernel/node')
   const wasmBytes = readFileSync(opts.kernelWasmPath)
   const wasmModule = await WebAssembly.compile(wasmBytes)
 
-  // ── Stage 1: Build lean `alpine-core.erofs` (~10 MiB) ──────────────────────
+  // ── Stage 1: Build `guest-core.erofs` ──────────────────────
   let coreSizeBytes = coreExists ? readFileSync(corePath).byteLength : 0
   if (!coreExists) {
-    console.log(`      building lean core EROFS (${coreImageId}) inside unkernel...`)
+    console.log(`      building core EROFS (${coreImageId}) inside unkernel...`)
     const coreTar = join(cacheDir, `${coreImageId}.tar.tmp`)
     const coreTmp = `${corePath}.tmp`
     const vm = await createKernel({
       kernel: wasmModule,
       memoryMiB: 1024,
-      distro: opts.stockAlpinePath,
+      distro: opts.stockDebianPath,
       log: () => {},
       onOutput: () => {},
       net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
@@ -776,7 +719,9 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
     try {
       const prepCore = `
         set -euo pipefail
-        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${CORE_APK_PACKAGES.join(' ')}
+        sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources
+        apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update
+        ${APT_INSTALL} ${CORE_APT_PACKAGES.join(' ')}
         printf '%s\\n' '${coreImageId}' > /usr/lib/kw-image
 
         for dir in /bin /usr/bin /usr/local/bin; do
@@ -792,14 +737,15 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
         curl --version >/dev/null
 
         U=/run/kw-lower/kw/tmp/upper
-        rm -rf /var/cache/apk/* /root/.cache /var/log/*
+        apt-get clean
+        rm -rf /root/.cache /var/log/*
         rm -f "$U/etc/resolv.conf" "$U/etc/hosts" 2>/dev/null || true
-        rm -rf "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/var/cache/apk" "$U/root/.cache" 2>/dev/null || true
+        rm -rf "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/var/cache/apt" "$U/root/.cache" 2>/dev/null || true
 
         mkdir -p /tmp/export-core
         mount -t overlay overlay -o "ro,lowerdir=$U:/run/kw-lower/kw/distro" /tmp/export-core
       `
-      const r = await vm.exec('/bin/sh', ['-ec', prepCore], { user: 'root', timeout: 240_000 })
+      const r = await vm.exec('/bin/bash', ['-ec', prepCore], { user: 'root', timeout: 240_000 })
       if (r.exitCode !== 0) {
         throw new Error(`Core package setup failed (${String(r.exitCode)}):\n${r.stdout}\n${r.stderr}`)
       }
@@ -814,9 +760,9 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       console.log(`      clustered core tar (${String(coreNofragCount)} boot/CLI files hoisted to front)...`)
       coreSizeBytes = await packTarToErofs(tools, coreOrderedTar, coreTmp, {
         label: 'kwroot',
-        distroName: 'alpine',
+        distroName: 'debian',
         imageId: coreImageId,
-        prefetchMode: 'whole',
+        prefetchMode: 'auto',
         nofragFirstCount: coreNofragCount,
       })
       renameSync(coreTmp, corePath)
@@ -827,21 +773,32 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
     }
   }
 
-  // ── Stage 2: Build delta `python-extra.erofs` (`LABEL=dshpython`, prefetch=0) ──
+  // ── Stage 2: Export the Python and PDF tool delta ───────────────────────────
   let pySizeBytes = pyExists ? readFileSync(pyPath).byteLength : 0
   if (!pyExists) {
-    console.log(`      building delta Python/PDF layer EROFS (${pyImageId}) over ${coreImageId}...`)
-    const pyTar = join(cacheDir, `${pyImageId}.tar.tmp`)
+    console.log(`      building Python/PDF tool delta (${pyImageId}) over ${coreImageId}...`)
     const pyTmp = `${pyPath}.tmp`
     const vm = await createKernel({
       kernel: wasmModule,
-      memoryMiB: 1536,
+      memoryMiB: 4096,
       distro: corePath,
       log: () => {},
       onOutput: () => {},
       net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
     })
     try {
+      console.log('      installing Debian Python and PDF packages...')
+      const apt = await vm.exec('/bin/sh', ['-ec', `${APT_INSTALL} ${PYTHON_EXTRA_APT_PACKAGES.join(' ')}`], { user: 'root', timeout: 240_000 })
+      if (apt.exitCode !== 0) throw new Error(`Debian tool installation failed:\n${apt.stdout}\n${apt.stderr}`)
+
+      console.log('      installing Python wheels...')
+      const pip = await vm.exec('python3', [
+        '-m', 'pip', '--disable-pip-version-check', '--no-input', 'install', '--no-cache-dir',
+        '--no-compile', '--only-binary=:all:', '--target', '/usr/lib/python3/dist-packages', ...PYTHON_EXTRA_PIP_PACKAGES,
+      ], { user: 'root', timeout: 240_000 })
+      if (pip.exitCode !== 0) throw new Error(`Python wheel installation failed:\n${pip.stdout}\n${pip.stderr}`)
+
+      console.log('      staging fonts and checking Python and PDF tools...')
       for (const { file } of fontFaces) {
         const put = await vm.exec('sh', ['-ec', 'mkdir -p /usr/share/fonts/dsh && cat > "/usr/share/fonts/dsh/$1"', 'sh', file.slice(6)], {
           input: readFileSync(join(fontRoot, file)), user: 'root', timeout: 60_000,
@@ -850,10 +807,6 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       }
       const prepPy = `
         set -euo pipefail
-        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${PYTHON_EXTRA_APK_PACKAGES.join(' ')}
-        rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
-        pip3 install --no-cache-dir ${PYTHON_EXTRA_PIP_PACKAGES.join(' ')}
-
         cat > /etc/fonts/local.conf <<'FONTCONF'
 ${fontConfig}
 FONTCONF
@@ -863,15 +816,18 @@ FONTCONF
         touch -t 202311142213.20 /usr/share/fonts/dsh
         fc-cache -f
         test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'
-        for rc in /usr/lib/python3.*/site-packages/matplotlib/mpl-data/matplotlibrc; do
+        for rc in /usr/share/matplotlib/mpl-data/matplotlibrc /usr/lib/python3/dist-packages/matplotlib/mpl-data/matplotlibrc; do
+          test -f "$rc" || continue
           ${Object.entries(mplSettings).map(([key, value]) =>
             `sed -i 's/^#* *${key.replace('.', '[.]')}:.*$/${key}: ${value}/' "$rc"`).join('\n          ')}
         done
 
-        # Trim heavy test suites & sample data from site-packages
-        rm -rf /usr/lib/python3.*/site-packages/numpy/*/tests /usr/lib/python3.*/site-packages/numpy/tests \
-               /usr/lib/python3.*/site-packages/pandas/tests /usr/lib/python3.*/site-packages/matplotlib/tests \
-               /usr/lib/python3.*/site-packages/matplotlib/mpl-data/sample_data 2>/dev/null || true
+        # Keep source modules and discard regenerated bytecode and test data.
+        find /usr/lib/python3.13 /usr/lib/python3/dist-packages -name __pycache__ -type d -prune -exec rm -rf {} +
+        # Trim heavy test suites & sample data from dist-packages
+        rm -rf /usr/lib/python3/dist-packages/numpy/*/tests /usr/lib/python3/dist-packages/numpy/tests \
+               /usr/lib/python3/dist-packages/pandas/tests /usr/lib/python3/dist-packages/matplotlib/tests \
+               /usr/lib/python3/dist-packages/matplotlib/mpl-data/sample_data 2>/dev/null || true
 
         pdftotext -v 2>&1 | head -n 1 || true
         python3 -c "import numpy, pandas, matplotlib, seaborn, openpyxl, docx, pptx, pypdf, xlsxwriter, requests, tabulate, markdown, toml, json5, dotenv, xmltodict, qrcode, jwt; print('PY_IMPORTS_OK')"
@@ -879,119 +835,40 @@ FONTCONF
         # Prepare clean delta tree containing only /usr, /etc/fonts, and .layer-id
         U=/run/kw-lower/kw/tmp/upper
         mkdir -p "$U/usr/lib"
-        if [ -d "$U/lib" ]; then
-          for f in "$U/lib/"*; do
-            [ -e "$f" ] || [ -L "$f" ] || continue
-            base=$(basename "$f")
-            if [ "$base" != "apk" ] && [ "$base" != "modules" ] && [ "$base" != "firmware" ]; then
-              cp -a "$f" "$U/usr/lib/"
-            fi
-          done
-          rm -rf "$U/lib"
-        fi
         rm -rf "$U/var" "$U/tmp" "$U/run" "$U/proc" "$U/sys" "$U/dev" "$U/root" 2>/dev/null || true
         rm -f "$U/etc/resolv.conf" "$U/etc/hosts" 2>/dev/null || true
         # Strip any overlayfs character-device whiteouts so mkfs.erofs sees pure regular files/dirs/symlinks
         find "$U" -type c -delete 2>/dev/null || true
         printf '%s\\n' '${pyImageId}' > "$U/.layer-id"
       `
-      const r = await vm.exec('/bin/sh', ['-ec', prepPy], { user: 'root', timeout: 300_000 })
+      const r = await vm.exec('/bin/bash', ['-ec', prepPy], { user: 'root', timeout: 600_000 })
       if (r.exitCode !== 0) {
         throw new Error(`Python extra layer setup failed (${String(r.exitCode)}):\n${r.stdout}\n${r.stderr}`)
       }
-      await streamGuestTarToHost(vm as never, '/run/kw-lower/kw/tmp/upper', pyTar)
-    } finally {
-      await vm.stop()
-    }
-
-    try {
-      pySizeBytes = await packTarToErofs(tools, pyTar, pyTmp, {
-        label: 'dshpython',
-        distroName: 'dshpython',
-        imageId: pyImageId,
-        prefetchMode: 'none',
-        nofragFirstCount: 0,
-      })
-
-      // Boot-verify BOTH layers mounted together (+ bwrap confinement!) before publishing to cache
-      const pyDisk = await openDisk(pyTmp, { readOnly: true })
-      const checkVm = await createKernel({
-        kernel: wasmModule,
-        memoryMiB: 512,
-        distro: corePath,
-        disks: [pyDisk],
-        log: () => {},
-        onOutput: () => {},
-      })
-      try {
-        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}
-for dir in /bin /usr/bin /usr/local/bin; do
-  for cmd in ffmpeg ffprobe soffice libreoffice dsoffice; do test -x "$dir/$cmd"; done
-done
-test "$(fc-list -f '%{file}\\n' | grep -c '^/usr/share/fonts/dsh/')" -eq ${fontFaces.length}
-test "$(fc-match -f '%{family}' 'Microsoft YaHei')" = 'Noto Sans SC'`], {
-          user: 'root',
-          timeout: 30_000,
-        })
-        if (mountRes.exitCode !== 0) {
-          throw new Error(`Layered EROFS mount failed:\n${mountRes.stdout}\n${mountRes.stderr}`)
-        }
-        const pyRes = await checkVm.exec(
-          'bwrap',
-          [
-            '--ro-bind', '/', '/',
-            '--dev', '/dev',
-            '--proc', '/proc',
-            '--bind', '/tmp', '/tmp',
-            '--setenv', 'MPLCONFIGDIR', '/tmp/mpl',
-            '--',
-            'python3',
-            '-c',
-            'import numpy as np, pandas, matplotlib, seaborn, openpyxl, docx, pptx, pypdf; print("LAYER_BWRAP_OK", int(np.arange(5).sum()))',
-          ],
-          { user: 'root', timeout: 60_000 },
-        )
-        const roRes = await checkVm.exec(
-          'bwrap',
-          ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', 'touch', '/etc/nope'],
-          { user: 'root', timeout: 15_000 },
-        )
-        if (
-          pyRes.exitCode !== 0
-          || !pyRes.stdout.includes('LAYER_BWRAP_OK 10')
-          || roRes.exitCode === 0
-          || !roRes.stderr.includes('Read-only file system')
-        ) {
-          throw new Error(
-            `Layered EROFS boot verification failed:\npy=${pyRes.stdout}\n${pyRes.stderr}\nro=${roRes.stdout}\n${roRes.stderr}`,
-          )
-        }
-      } finally {
-        await checkVm.stop()
-        await (pyDisk as { close?: () => Promise<void> | void }).close?.()
-      }
-
+      console.log('      exporting Python and PDF files...')
+      await streamGuestTarToHost(vm as never, '/run/kw-lower/kw/tmp/upper', pyTmp)
+      pySizeBytes = statSync(pyTmp).size
       renameSync(pyTmp, pyPath)
     } finally {
-      rmSync(pyTar, { force: true })
+      await vm.stop()
       rmSync(pyTmp, { force: true })
     }
   }
 
   return {
     core: { erofsPath: corePath, hash: coreHash, imageId: coreImageId, sizeBytes: coreSizeBytes, cached: coreExists },
-    pythonExtra: { erofsPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: pySizeBytes, cached: pyExists },
+    pythonExtra: { tarPath: pyPath, hash: pyHash, imageId: pyImageId, sizeBytes: pySizeBytes, cached: pyExists },
   }
 }
 
-export async function ensureStockAlpineErofs(projectRoot: string, unkernelVersion: string): Promise<string> {
+export async function ensureStockDebianErofs(projectRoot: string, unkernelVersion: string): Promise<string> {
   const tag = `v${unkernelVersion.replace(/^[^0-9]*/, '')}`
   const cacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm', tag)
   mkdirSync(cacheDir, { recursive: true })
-  const alpineCache = join(cacheDir, 'alpine.erofs')
-  const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
-  await fetchVerified(url, alpineCache, 'b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af')
-  return alpineCache
+  const debianCache = join(cacheDir, 'debian.erofs')
+  const url = `https://github.com/pithings/unkernel/releases/download/${tag}/debian.erofs`
+  await fetchVerified(url, debianCache, '3287d779063081d036e1e616ef0b41c601736ad46ad778ad048644a26eaa7450')
+  return debianCache
 }
 
 export async function buildUpKernelWasm(projectRoot: string): Promise<{ upKernel: Uint8Array; rawByteLength: number }> {
@@ -1003,11 +880,11 @@ export async function buildUpKernelWasm(projectRoot: string): Promise<{ upKernel
   return { upKernel, rawByteLength: rawKernel.byteLength }
 }
 
-// Allow standalone invocation: `tsx scripts/build-alpine-erofs.ts`
+// Allow standalone invocation: `tsx scripts/build-debian-erofs.ts`
 if (import.meta.url === `file://${process.argv[1]}`) {
   const projectRoot = join(import.meta.dirname, '..')
   const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as { dependencies: { unkernel: string } }
-  const stockAlpinePath = await ensureStockAlpineErofs(projectRoot, pkg.dependencies.unkernel)
+  const stockDebianPath = await ensureStockDebianErofs(projectRoot, pkg.dependencies.unkernel)
   let kernelWasmPath = join(projectRoot, 'dist/vm/unkernel.wasm')
   if (!existsSync(kernelWasmPath)) {
     const kernelCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/kernel')
@@ -1017,7 +894,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     writeFileSync(kernelWasmPath, upKernel)
   }
   const t0 = performance.now()
-  const res = await ensureLayeredAlpineErofs({ projectRoot, kernelWasmPath, stockAlpinePath })
+  const res = await ensureLayeredDebianErofs({ projectRoot, kernelWasmPath, stockDebianPath })
   console.log(
     `Built layered EROFS in ${((performance.now() - t0) / 1000).toFixed(1)}s:\n`
     + `  core:   ${res.core.imageId} (${(res.core.sizeBytes / 1048576).toFixed(2)} MiB, cached=${String(res.core.cached)})\n`

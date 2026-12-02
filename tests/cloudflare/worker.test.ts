@@ -124,7 +124,7 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
 
     const manifest = await (await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')).json() as { core: string; index: string }
-    expect(manifest.core).toMatch(/^alpine-core\.[a-f0-9]{16}\.erofs$/)
+    expect(manifest.core).toMatch(/^guest-core\.[a-f0-9]{16}\.erofs$/)
     expect(manifest.index).toMatch(/^index\.[a-f0-9]{16}\.json$/)
 
     // R2 objects are served directly from the R2 custom domain and excluded from Workers Static Assets / Worker proxying.

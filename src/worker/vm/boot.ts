@@ -90,7 +90,7 @@ function halfBlockLines(pixels: readonly string[]): string[] {
 const [whale0, whale1, whale2, whale3] = halfBlockLines(WHALE)
 
 /**
- * Interactive bash setup, sourced by Alpine's `/etc/bash/bashrc` (it loads `/etc/bash/*.sh`):
+ * Interactive bash setup sourced by Debian's `/etc/bash.bashrc`:
  * a hostless prompt and, for the terminal's top-level shell, a whale banner with system info.
  * Disk is `df /workspaces`, whose statfs reports this origin's browser storage usage and quota
  * (`navigator.storage.estimate()`, see `vfs-9p.ts`); that covers workspaces and the Linux disk alike.
@@ -116,8 +116,9 @@ const INIT_SCRIPT = [
   '    [ -e "$dest" ] || [ -L "$dest" ] || ln -s /usr/bin/kwbox "$dest"',
   '  done',
   'done',
-  "cat > /etc/bash/dsh.sh <<'DSH_BASH_PROFILE'",
+  "cat > /etc/dsh-bashrc <<'DSH_BASH_PROFILE'",
   BASH_PROFILE + 'DSH_BASH_PROFILE',
+  "grep -qxF '. /etc/dsh-bashrc' /etc/bash.bashrc || printf '%s\\n' '. /etc/dsh-bashrc' >> /etc/bash.bashrc",
 ].join('\n')
 
 interface RunningVm {
@@ -160,7 +161,7 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
   return await cachedManifest
 }
 
-let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
+let assetLoad: Promise<{ kernel: Blob; core: Blob }> | undefined
 let reportAsset: (event: VmAssetProgress) => void = () => {}
 
 export function preloadVmAssets(report: (event: VmAssetProgress) => void) {
@@ -177,11 +178,11 @@ function prepareVmAssets() {
         throw error
       }
     }
-    const [kernel, alpine] = await Promise.all([
+    const [kernel, core] = await Promise.all([
       load('kernel', assetUrl(manifest.kernel), manifest.kernelBytes),
-      load('alpine', resolveDistrosUrl(manifest.core, self.location.href, manifest.distrosBase), manifest.coreBytes),
+      load('core', resolveDistrosUrl(manifest.core, self.location.href, manifest.distrosBase), manifest.coreBytes),
     ])
-    return { kernel, alpine }
+    return { kernel, core }
   }).catch((error: unknown) => { assetLoad = undefined; throw error })
   return assetLoad
 }
@@ -237,7 +238,7 @@ async function bootOnce(): Promise<RunningVm> {
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
   const assets = await prepareVmAssets()
-  const alpineUrl = URL.createObjectURL(assets.alpine)
+  const coreUrl = URL.createObjectURL(assets.core)
   let kernel!: WorkerKernel
   let lastRevision = disk.hostRevision
   let dropping: Promise<void> | undefined
@@ -260,7 +261,7 @@ async function bootOnce(): Promise<RunningVm> {
           memoryMiB,
           cpus: 1,
           kernel: new Response(assets.kernel),
-          distro: { kind: 'http', url: alpineUrl, readOnly: true },
+          distro: { kind: 'http', url: coreUrl, readOnly: true },
           disks: [
             { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
           ],
@@ -305,10 +306,10 @@ async function bootOnce(): Promise<RunningVm> {
       }
     }
   } catch (error) {
-    URL.revokeObjectURL(alpineUrl)
+    URL.revokeObjectURL(coreUrl)
     throw error
   }
-  void kernel.exited.finally(() => URL.revokeObjectURL(alpineUrl)).catch(() => {})
+  void kernel.exited.finally(() => URL.revokeObjectURL(coreUrl)).catch(() => {})
   const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + packageLaunchers(manifest.packages) + '\n' + onnxGuestInit()], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()

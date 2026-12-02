@@ -131,7 +131,7 @@ sw.addEventListener('fetch', (event) => {
   // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
   if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
-  // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
+  // Serve byte-range probes on cached `guest-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')
   if (rangeHeader !== null) {
     if (url.pathname.endsWith('.erofs')) {
@@ -145,7 +145,7 @@ sw.addEventListener('fetch', (event) => {
     return
   }
 
-  if (/\/(unkernel\.[a-f0-9]+\.wasm|alpine-core\.[a-f0-9]+\.erofs)$/.test(url.pathname)) return
+  if (/\/(unkernel\.[a-f0-9]+\.wasm|guest-core\.[a-f0-9]+\.erofs)$/.test(url.pathname)) return
 
   // Serve this controller's installed shell. Registration checks independently for a new build.
   if (req.mode === 'navigate') {

@@ -81,7 +81,7 @@ jobs:
           name: dist
           path: |
             dist
-            !dist/alpine-core.*.erofs
+            !dist/guest-core.*.erofs
             !dist/fonts.*.tar.gz
             !dist/libreoffice.*.tar.gz
             !dist/poppler-utils.*.tar.gz

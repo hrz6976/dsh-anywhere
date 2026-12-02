@@ -97,7 +97,7 @@ function extendModule(table: Record<string, StaticModuleFactory>, name: string, 
   table[`node:${name}`] = factory
 }
 
-/** The Worker's single user; `shell` points at the Alpine VM's interactive shell. */
+/** The Worker's single user; `shell` points at the Debian VM's interactive shell. */
 function userInfo(): { uid: number; gid: number; username: string; homedir: string; shell: string } {
   return { uid: 0, gid: 0, username: 'root', homedir: workerOs.homedir(), shell: '/bin/bash' }
 }

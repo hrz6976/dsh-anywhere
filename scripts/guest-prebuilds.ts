@@ -1,16 +1,16 @@
 // The core image and Python packs are portable. Only refresh needs the native EROFS toolchain.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ToolPackages } from '../src/shared/protocol.ts'
-import { buildUpKernelWasm, ensureHostErofsTools, ensureLayeredAlpineErofs, ensureStockAlpineErofs } from './build-alpine-erofs.ts'
+import { buildUpKernelWasm, ensureHostErofsTools, ensureLayeredDebianErofs, ensureStockDebianErofs } from './build-debian-erofs.ts'
 import { packPython, packageNames } from './pack-python.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const directory = join(root, 'prebuilds')
-const files = ['alpine-core.erofs', 'index.json', ...packageNames.map(name => name + '.tar.gz')]
+const files = ['guest-core.erofs', 'index.json', ...packageNames.map(name => name + '.tar.gz')]
 const officeFiles = ['libreoffice.tar.gz']
 
 export function objectKey(name: string, digest: string) {
@@ -27,7 +27,7 @@ async function recipeInputs(kernel: Uint8Array) {
   const tools = 'vendor/unkernel/guest/tools'
   const patches = tools + '/erofs-utils-patches'
   const sources = [
-    'scripts/build-alpine-erofs.ts', 'scripts/pack-python.ts', 'scripts/guest-prebuilds.ts',
+    'scripts/build-debian-erofs.ts', 'scripts/pack-python.ts', 'scripts/guest-prebuilds.ts',
     'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts',
     tools + '/pins.sh', ...readdirSync(join(root, patches)).filter(p => p.endsWith('.patch')).map(p => patches + '/' + p),
   ]
@@ -49,7 +49,7 @@ function checksums(digests: Record<string, string>, inputHash: string) {
     + '# guest-inputs ' + inputHash + '\n'
 }
 
-async function refresh(kernel: Uint8Array, inputHash: string) {
+async function refresh(kernel: Uint8Array, inputHash: string, force: boolean) {
   const zig = process.env.ZIG ?? 'zig'
   if (execFileSync(zig, ['version'], { encoding: 'utf8' }).trim() !== zigVersion) throw new Error('Guest refresh requires Zig ' + zigVersion)
   const tmp = mkdtempSync(join(directory, '.guest-'))
@@ -57,13 +57,13 @@ async function refresh(kernel: Uint8Array, inputHash: string) {
     const kernelWasmPath = join(tmp, 'kernel.wasm')
     writeFileSync(kernelWasmPath, kernel)
     const version = JSON.parse(readFileSync(join(root, 'node_modules/unkernel/package.json'), 'utf8')).version
-    const images = await ensureLayeredAlpineErofs({
-      projectRoot: root, imageDir: tmp, kernelWasmPath,
-      stockAlpinePath: await ensureStockAlpineErofs(root, version),
+    const images = await ensureLayeredDebianErofs({
+      projectRoot: root, imageDir: force ? tmp : undefined, kernelWasmPath,
+      stockDebianPath: await ensureStockDebianErofs(root, version),
     })
     const { fsck } = await ensureHostErofsTools(root, zig)
-    const launchers = packPython(fsck, images.core.erofsPath, images.pythonExtra.erofsPath, tmp)
-    renameSync(images.core.erofsPath, join(tmp, 'alpine-core.erofs'))
+    const launchers = packPython(fsck, images.core.erofsPath, images.pythonExtra.tarPath, tmp)
+    linkSync(images.core.erofsPath, join(tmp, 'guest-core.erofs'))
     const packages: ToolPackages = {}
     for (const name of packageNames) {
       const file = name + '.tar.gz'
@@ -95,7 +95,7 @@ export async function guestPrebuilds(kernel: Uint8Array, checkOnly: boolean, for
     return { inputHash, digests }
   }
   if (checkOnly) throw new Error('Missing prebuild for input SHA-256 ' + inputHash + '. Run npm run prebuilds:update.')
-  return { inputHash, digests: await refresh(kernel, inputHash) }
+  return { inputHash, digests: await refresh(kernel, inputHash, force) }
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {

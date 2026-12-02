@@ -4,8 +4,7 @@
  *   stale-version rejection, sandbox denial, directory listing, and a shared filesystem watch
  * - `LinuxSubprocessRuntime` (`ctx.subprocess`): `resolveExecutable`, `terminalEnvironment`,
  *   `spawn` (stdin/stdout/stderr + `terminate()`), and `spawnTerminal` (raw PTY + `resize` + exit)
- * - `LinuxSandboxProvider` (`ctx.sandbox`): fail-closed `SANDBOX_UNAVAILABLE` on stock Alpine (no bwrap)
- *   or full `bwrap` confinement when `bwrap` is installed
+ * - `LinuxSandboxProvider` (`ctx.sandbox`): full `bwrap` confinement in the packaged Debian guest
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
