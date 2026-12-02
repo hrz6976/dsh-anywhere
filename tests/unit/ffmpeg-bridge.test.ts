@@ -31,7 +31,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
   beforeAll(async () => {
     const { createKernel } = await import('unkernel/node')
     const manifest = JSON.parse(readFileSync(join(ROOT, 'dist/vm/distro-manifest.json'), 'utf8')) as DistroManifest
-    const corePath = resolve(join(ROOT, 'dist/dsh-browser'), manifest.core)
+    const corePath = resolve(join(ROOT, 'dist'), manifest.core)
     const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/dsh-browser', manifest.kernel)))
     const kernel = await createKernel({
       kernel: wasmModule,

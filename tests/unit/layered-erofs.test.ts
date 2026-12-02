@@ -7,7 +7,7 @@ import { dist, manifest, servePythonPackages } from './python-fixture.ts'
 
 it('runs core tools without Python, installs native packages on first use inside bwrap, and reuses them', async () => {
   const server = await servePythonPackages()
-  const core = resolve(dist, 'dsh-browser', manifest.core)
+  const core = resolve(dist, manifest.core)
   expect(statSync(core).size).toBeLessThan(15 * 1024 * 1024)
   const vm = await createKernel({
     worker: true, cpus: 1, distro: core,

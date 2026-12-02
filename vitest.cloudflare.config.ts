@@ -10,7 +10,6 @@ export default defineConfig({
             main: './src/edge/worker.js',
             miniflare: {
               compatibilityDate: '2026-11-01',
-              r2Buckets: ['DISTROS'],
               durableObjects: {
                 WISP: { className: 'WispContainer', useSQLite: true },
               },

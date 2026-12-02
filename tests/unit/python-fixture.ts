@@ -7,7 +7,7 @@ import type { DistroManifest, ToolPackages } from '../../src/shared/protocol.ts'
 export const dist = resolve(import.meta.dirname, '../../dist')
 const boot: DistroManifest = JSON.parse(readFileSync(resolve(dist, 'vm/distro-manifest.json'), 'utf8'))
 
-const packages: ToolPackages = JSON.parse(readFileSync(resolve(dist, 'dsh-browser', boot.index), 'utf8'))
+const packages: ToolPackages = JSON.parse(readFileSync(resolve(dist, boot.index), 'utf8'))
 export const manifest = { ...boot, packages }
 
 export async function servePythonPackages() {

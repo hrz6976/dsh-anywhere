@@ -17,11 +17,11 @@ import { createNodeBuiltins, REPLACED_PREFIXES } from '#dsh-runtime/node/builtin
 import { whenRequestListener } from '#dsh-runtime/node/builtin_modules/implemented/http.ts'
 import { installTimerGlobals } from '#dsh-runtime/node/globals/timers.ts'
 import { installCryptoGlobals } from '#dsh-runtime/node/globals/crypto.ts'
-import { type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse } from '../shared/protocol.ts'
+import { resolveDistrosUrl, type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse } from '../shared/protocol.ts'
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
-import { preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { getGuestSyncCallLog } from './vm/node-fs-router.ts'
 import { runVmFsProbe, runVmNodeFsProbe, runVmRuntimeProbe } from './vm/probes.ts'
 import {
@@ -139,11 +139,22 @@ function isControlHandshake(data: unknown): data is ControlHandshake {
     && (data as Partial<ControlHandshake>).port instanceof MessagePort
 }
 
+function resolveVfsImageUrl(image: string, distrosBase?: string): string {
+  if (!distrosBase) return image
+  const parsed = new URL(image, self.location.href)
+  const file = parsed.pathname.slice(parsed.pathname.lastIndexOf('/') + 1)
+  if (parsed.origin !== self.location.origin || !/^vfs-image\.[a-f0-9]{16}\.tar\.gz$/.test(file)) {
+    return image
+  }
+  return resolveDistrosUrl(file, self.location.href, distrosBase)
+}
+
 function startHost(image: string, overlays: string[]): void {
   void preloadVmAssets(event => controlPort?.postMessage(event)).catch(error => console.warn('Linux preload failed', error))
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
-  void mirrorReady().then((mirror) => {
+  void Promise.all([mirrorReady(), getBootManifest()]).then(([mirror, manifest]) => {
+    const imageUrl = resolveVfsImageUrl(image, manifest.distrosBase)
     let bytes = 0
     let lastReport = -Infinity
     reportBoot('download', 0)
@@ -152,7 +163,7 @@ function startHost(image: string, overlays: string[]): void {
       staticModulePrefixes: REPLACED_PREFIXES,
       requestListener: whenRequestListener,
       alsCausality,
-      image,
+      image: imageUrl,
       imageStream: new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
           bytes += chunk.byteLength

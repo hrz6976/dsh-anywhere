@@ -6,11 +6,23 @@
  */
 import { VM_ASSET_CACHE } from '../shared/protocol.ts'
 
+declare const __DSH_DISTROS_ORIGIN__: string | undefined
+
 type SwManifestEntry = string | { url: string; revision: string | null }
 
 const sw = globalThis as unknown as ServiceWorkerGlobalScope
 const MANIFEST: SwManifestEntry[] = (self as unknown as { __WB_MANIFEST: SwManifestEntry[] }).__WB_MANIFEST
 const REVISION_KEY = MANIFEST.map(e => typeof e === 'string' ? e : `${e.url}:${e.revision ?? ''}`).join('|')
+const DISTROS_ORIGIN = typeof __DSH_DISTROS_ORIGIN__ === 'string' ? __DSH_DISTROS_ORIGIN__ : ''
+const R2_PRECACHE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json)$/
+const R2_OFFLINE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json|lazy\/[a-f0-9]{64}\.tar\.gz)$/
+
+function isDistrosOrigin(origin: string): boolean {
+  if (DISTROS_ORIGIN !== '' && origin === DISTROS_ORIGIN) return true
+  // Allow loopback cross-origin CDN servers in local tests (e.g. 127.0.0.1:<cdnPort>).
+  return (sw.location.hostname === '127.0.0.1' || sw.location.hostname === 'localhost')
+    && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(origin)
+}
 
 function shortHash(input: string): string {
   let h = 2166136261
@@ -26,9 +38,24 @@ const CACHE_NAME = `dsh-browser-${shortHash(REVISION_KEY)}`
 sw.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME)
+    // Read distro-manifest.json first so immutable R2 precache entries resolve against distrosBase.
+    const manifestUrl = new URL('./vm/distro-manifest.json', sw.registration.scope)
+    let distrosBase = ''
+    const manifestRes = await fetch(manifestUrl, { cache: 'no-cache' })
+    if (!manifestRes.ok) throw new Error(`Precache failed for ${manifestUrl.pathname}: HTTP ${manifestRes.status}`)
+    await cache.put(manifestUrl, manifestRes.clone())
+    const manifest = await manifestRes.json() as { distrosBase?: string }
+    if (typeof manifest.distrosBase === 'string') distrosBase = manifest.distrosBase.replace(/\/+$/, '')
+
     // Fetch directly so .tar.gz archives keep raw application/gzip bytes without Content-Encoding.
     await Promise.all(MANIFEST.map(async entry => {
-      const url = new URL(typeof entry === 'string' ? entry : entry.url, sw.registration.scope)
+      const entryUrl = typeof entry === 'string' ? entry : entry.url
+      const localUrl = new URL(entryUrl, sw.registration.scope)
+      if (localUrl.href === manifestUrl.href) return
+      const key = entryUrl.replace(/^\.?\//, '')
+      const url = distrosBase !== '' && R2_PRECACHE_PATH.test(`/${key}`)
+        ? new URL(key, `${distrosBase}/`)
+        : localUrl
       try {
         const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })
         if (!res.ok) throw new Error(`Precache failed for ${url.pathname}: HTTP ${res.status}`)
@@ -78,8 +105,26 @@ sw.addEventListener('fetch', (event) => {
   const req = event.request
   if (req.method !== 'GET') return
   const url = new URL(req.url)
-  // Never intercept cross-origin requests (e.g. api.deepseek.com, R2 custom domain) or same-origin relay / OAuth callbacks.
-  if (url.origin !== sw.location.origin) return
+  const cacheFirst = async (): Promise<Response> => {
+    const cache = await caches.open(CACHE_NAME)
+    // R2 custom-domain CORS responses carry `Vary: Origin`; ignoreVary prevents false misses inside this single-origin SW.
+    const cached = await cache.match(req.url, { ignoreVary: true })
+    if (cached) return cached
+    try {
+      const res = await fetch(req)
+      if (res.ok) event.waitUntil(cache.put(req.url, res.clone()).catch(() => {}))
+      return res
+    } catch {
+      return new Response('Offline', { status: 503, statusText: 'Offline' })
+    }
+  }
+  // Cache-first for offline-essential R2 objects served directly from the R2 custom domain (0 Worker invocations).
+  if (url.origin !== sw.location.origin) {
+    if (isDistrosOrigin(url.origin) && R2_OFFLINE_PATH.test(url.pathname)) {
+      event.respondWith(cacheFirst())
+    }
+    return
+  }
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
   // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
@@ -122,18 +167,7 @@ sw.addEventListener('fetch', (event) => {
   }
 
   // Static shell, worker, VFS base image, and lazy archives: cache-first with runtime cache fill.
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME)
-    const cached = await cache.match(req.url)
-    if (cached) return cached
-    try {
-      const res = await fetch(req)
-      if (res.ok) event.waitUntil(cache.put(req.url, res.clone()).catch(() => {}))
-      return res
-    } catch {
-      return new Response('Offline', { status: 503, statusText: 'Offline' })
-    }
-  })())
+  event.respondWith(cacheFirst())
 })
 
 export {}

@@ -11,7 +11,7 @@ it('round-trips 160 MiB through the VM filesystem bridge', async () => {
   const kernel = await createKernel({
     worker: true, cpus: 1,
     kernel: await WebAssembly.compile(readFileSync(resolve(dist, 'dsh-browser', kernelPath))),
-    distro: resolve(dist, 'dsh-browser', core), memoryMiB: 768,
+    distro: resolve(dist, core), memoryMiB: 768,
     log: () => {}, onOutput: () => {},
   })
   try {

@@ -67,6 +67,9 @@ const workerPlugins = [
 ]
 
 const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
+const DISTROS_ORIGIN = /^https?:\/\//i.test(process.env.DSH_DISTROS_BASE ?? '')
+  ? new URL(process.env.DSH_DISTROS_BASE!).origin
+  : ''
 const define = {
   __DSH_RELAY__: JSON.stringify(RELAY),
 }
@@ -151,6 +154,7 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle: [/.*/], onlyBundle: false },
+    define: { __DSH_DISTROS_ORIGIN__: JSON.stringify(DISTROS_ORIGIN) },
     outputOptions: { codeSplitting: false, entryFileNames: 'sw.js' },
   },
   // 4. Native UI plugin client face (wrapped into upstream `__ModuleLoader__.load`)

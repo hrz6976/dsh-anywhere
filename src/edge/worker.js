@@ -75,51 +75,6 @@ export async function handleRelay(request, url = new URL(request.url), prefix = 
   return text('not found', 404)
 }
 
-function distroContentType(key) {
-  if (key.endsWith('.wasm')) return 'application/wasm'
-  if (key.endsWith('.js') || key.endsWith('.mjs') || key.endsWith('.cjs')) return 'text/javascript; charset=utf-8'
-  if (key.endsWith('.json')) return 'application/json; charset=utf-8'
-  if (key.endsWith('.tar.gz')) return 'application/gzip'
-  return 'application/octet-stream'
-}
-
-async function serveR2Distro(request, url, bucket) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return text('method not allowed', 405, { allow: 'GET, HEAD' })
-  }
-  const key = url.pathname.replace(/^\/+/, '')
-  if (key.includes('..')) {
-    return text('bad path', 400)
-  }
-  const hasRange = request.headers.has('range')
-  const obj = request.method === 'HEAD'
-    ? await bucket.head(key)
-    : await bucket.get(key, hasRange ? { range: request.headers } : undefined)
-  if (obj === null) return text('not found', 404)
-
-  const headers = new Headers()
-  headers.set('content-type', distroContentType(key))
-  headers.set('accept-ranges', 'bytes')
-  headers.set('cache-control', 'public, max-age=31536000, immutable')
-  if (obj.httpEtag) headers.set('etag', obj.httpEtag)
-
-  if (request.method === 'HEAD') {
-    headers.set('content-length', String(obj.size))
-    return new Response(null, { status: 200, headers })
-  }
-
-  if (hasRange && obj.range && typeof obj.range.offset === 'number' && typeof obj.range.length === 'number') {
-    const start = obj.range.offset
-    const end = start + obj.range.length - 1
-    headers.set('content-range', `bytes ${String(start)}-${String(end)}/${String(obj.size)}`)
-    headers.set('content-length', String(obj.range.length))
-    return new Response(obj.body, { status: 206, headers })
-  }
-
-  headers.set('content-length', String(obj.size))
-  return new Response(obj.body, { status: 200, headers })
-}
-
 /**
  * Single named Cloudflare Container Durable Object hosting `@mercuryworkshop/wisp-js/server`
  * (`container/wisp/Dockerfile`). Uses plain ES class DO interface so `src/edge/worker.js`
@@ -174,10 +129,6 @@ export default {
 
     if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/')) {
       return await handleRelay(request, url, '/_relay')
-    }
-
-    if ((/^\/[a-z-]+\.[a-f0-9]{16}\.(?:erofs|tar\.gz|wasm|js|cjs|json|data|metadata)$/.test(url.pathname) || url.pathname.startsWith('/lazy/')) && env?.DISTROS) {
-      return await serveR2Distro(request, url, env.DISTROS)
     }
 
     if (url.pathname === '/oauth/callback' && LOCAL_ORIGIN.test(url.origin)) {

@@ -100,19 +100,29 @@ let booting: Promise<RunningVm> | null = null
 let fsClient: GuestFsClient | null = null
 let fsClientStarting: Promise<GuestFsClient> | null = null
 type RuntimeManifest = DistroManifest & { packages: ToolPackages }
+let cachedBootManifest: Promise<DistroManifest> | null = null
 let cachedManifest: Promise<RuntimeManifest> | null = null
 
 function assetUrl(relativePath: string): string {
   return new URL(relativePath, self.location.href).href
 }
 
+export async function getBootManifest(): Promise<DistroManifest> {
+  if (cachedBootManifest !== null) return await cachedBootManifest
+  cachedBootManifest = (async () => {
+    const res = await fetch(assetUrl('../vm/distro-manifest.json'))
+    if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
+    return await res.json() as DistroManifest
+  })()
+  cachedBootManifest.catch(() => { cachedBootManifest = null })
+  return await cachedBootManifest
+}
+
 export async function getDistroManifest(): Promise<RuntimeManifest> {
   if (cachedManifest !== null) return await cachedManifest
   cachedManifest = (async () => {
-    const res = await fetch(assetUrl('../vm/distro-manifest.json'))
-    if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
-    const manifest = await res.json() as DistroManifest
-    const index = await fetch(assetUrl(manifest.index))
+    const manifest = await getBootManifest()
+    const index = await fetch(resolveDistrosUrl(manifest.index, self.location.href, manifest.distrosBase), { cache: 'force-cache' })
     if (!index.ok) throw new Error(`Failed to load package index (HTTP ${index.status})`)
     return { ...manifest, packages: await index.json() as ToolPackages }
   })()
@@ -129,17 +139,17 @@ export function preloadVmAssets(report: (event: VmAssetProgress) => void) {
 }
 
 function prepareVmAssets() {
-  assetLoad ??= getDistroManifest().then(async manifest => {
-    const load = async (asset: VmAssetProgress['asset'], path: string, size: number) => {
-      try { return await loadVmAsset(assetUrl(path), asset, size, reportAsset) }
+  assetLoad ??= getBootManifest().then(async manifest => {
+    const load = async (asset: VmAssetProgress['asset'], url: string, size: number) => {
+      try { return await loadVmAsset(url, asset, size, reportAsset) }
       catch (error) {
         reportAsset({ event: 'vm-asset', asset, state: 'failed', loaded: 0, total: size })
         throw error
       }
     }
     const [kernel, alpine] = await Promise.all([
-      load('kernel', manifest.kernel, manifest.kernelBytes),
-      load('alpine', manifest.core, manifest.coreBytes),
+      load('kernel', assetUrl(manifest.kernel), manifest.kernelBytes),
+      load('alpine', resolveDistrosUrl(manifest.core, self.location.href, manifest.distrosBase), manifest.coreBytes),
     ])
     return { kernel, alpine }
   }).catch((error: unknown) => { assetLoad = undefined; throw error })

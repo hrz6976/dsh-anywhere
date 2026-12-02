@@ -67,7 +67,7 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   // Verify HTTP 206 Range requests for the content-hashed core EROFS image succeed cleanly with SW active.
   const rangeCheck = await page.evaluate(async () => {
     const manifest = await (await fetch('/vm/distro-manifest.json')).json() as { core: string }
-    const coreUrl = new URL(manifest.core, `${location.origin}/dsh-browser/`).href
+    const coreUrl = new URL(manifest.core, `${location.origin}/`).href
     const r = await fetch(coreUrl, { headers: { Range: 'bytes=0-1023' } })
     const bytes = new Uint8Array(await r.arrayBuffer())
     const magic = new TextDecoder().decode(bytes.subarray(0, 8))
@@ -216,5 +216,123 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     await context.setOffline(false)
     server.closeAllConnections()
     await new Promise<void>(done => server.close(() => done()))
+  }
+})
+
+test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) and work on offline reload', async ({ page, context, baseURL, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Measures an isolated persistent Chrome install')
+  const { readFileSync } = await import('node:fs')
+  const { createServer, get } = await import('node:http')
+  const r2Keys = new Set(readFileSync(join(process.cwd(), 'dist/.assetsignore'), 'utf8').trim().split('\n'))
+  const appRequests: string[] = []
+  const cdnCounts = new Map<string, number>()
+
+  let appOrigin = ''
+  const cdnServer = createServer((req, res) => {
+    const url = new URL(req.url!, baseURL)
+    const key = url.pathname.replace(/^\/+/, '')
+    cdnCounts.set(key, (cdnCounts.get(key) ?? 0) + 1)
+    if (!r2Keys.has(key)) {
+      res.writeHead(404).end('not an R2 key')
+      return
+    }
+    const cors = {
+      'access-control-allow-origin': appOrigin,
+      'access-control-expose-headers': 'Content-Length,Content-Range,Accept-Ranges,ETag,Last-Modified,Content-Type',
+      'vary': 'Origin',
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...cors, 'access-control-allow-methods': 'GET, HEAD', 'access-control-allow-headers': 'range' }).end()
+      return
+    }
+    const upstream = get(url, { headers: { ...(req.headers.range ? { range: req.headers.range } : {}) } }, response => {
+      res.writeHead(response.statusCode!, { ...response.headers, ...cors })
+      response.pipe(res)
+    })
+    upstream.on('error', () => res.destroy())
+  })
+  cdnServer.listen(0, '127.0.0.1')
+  await once(cdnServer, 'listening')
+  const cdnAddr = cdnServer.address()
+  if (!cdnAddr || typeof cdnAddr === 'string') throw new Error('Missing CDN test server port')
+  const cdnOrigin = `http://127.0.0.1:${cdnAddr.port}`
+
+  const appServer = createServer((req, res) => {
+    const url = new URL(req.url!, baseURL)
+    const key = url.pathname.replace(/^\/+/, '')
+    appRequests.push(url.pathname)
+    // Simulate production Workers Static Assets: all R2 keys are excluded (.assetsignore) and never served here.
+    if (r2Keys.has(key)) {
+      res.writeHead(404).end('R2 asset must be fetched from distrosBase')
+      return
+    }
+    if (url.pathname === '/vm/distro-manifest.json') {
+      const upstream = get(url, response => {
+        const chunks: Buffer[] = []
+        response.on('data', (c: Buffer) => chunks.push(c))
+        response.on('end', () => {
+          const manifest = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+          manifest.distrosBase = cdnOrigin
+          const body = JSON.stringify(manifest)
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', 'content-length': String(Buffer.byteLength(body)) })
+          res.end(body)
+        })
+      })
+      upstream.on('error', () => res.destroy())
+      return
+    }
+    const upstream = get(url, { headers: req.headers }, response => {
+      res.writeHead(response.statusCode!, response.headers)
+      response.pipe(res)
+    })
+    upstream.on('error', () => res.destroy())
+  })
+  appServer.listen(0, '127.0.0.1')
+  await once(appServer, 'listening')
+  const appAddr = appServer.address()
+  if (!appAddr || typeof appAddr === 'string') throw new Error('Missing app test server port')
+  appOrigin = `http://127.0.0.1:${appAddr.port}`
+
+  try {
+    await page.goto(`${appOrigin}/`)
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+
+    const exec = () => page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-s']))
+    expect((await exec()).stdout.trim()).toBe('Linux')
+
+    // Zero R2 keys hit the app origin; vfs-image, alpine-core, and index.json all hit the CDN origin once.
+    for (const path of appRequests) {
+      expect(r2Keys.has(path.replace(/^\/+/, '')), `app origin served R2 key ${path}`).toBe(false)
+    }
+    const vfsKey = [...cdnCounts.keys()].find(k => /^vfs-image\.[a-f0-9]{16}\.tar\.gz$/.test(k))
+    const alpineKey = [...cdnCounts.keys()].find(k => /^alpine-core\.[a-f0-9]{16}\.erofs$/.test(k))
+    const indexKey = [...cdnCounts.keys()].find(k => /^index\.[a-f0-9]{16}\.json$/.test(k))
+    expect(vfsKey, 'vfs-image must load from CDN').toBeTruthy()
+    expect(alpineKey, 'alpine-core must load from CDN').toBeTruthy()
+    expect(indexKey, 'index.json must load from CDN').toBeTruthy()
+    expect(cdnCounts.get(vfsKey!)).toBe(1)
+    expect(cdnCounts.get(alpineKey!)).toBe(1)
+    expect(cdnCounts.get(indexKey!)).toBe(1)
+
+    // Online reload + offline reload both succeed using SW + Cache Storage against the cross-origin CDN URLs.
+    await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    await context.setOffline(true)
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    expect((await exec()).stdout.trim()).toBe('Linux')
+    expect(cdnCounts.get(vfsKey!)).toBe(1)
+    expect(cdnCounts.get(alpineKey!)).toBe(1)
+    expect(cdnCounts.get(indexKey!)).toBe(1)
+  } finally {
+    await context.setOffline(false)
+    appServer.closeAllConnections()
+    cdnServer.closeAllConnections()
+    await Promise.all([
+      new Promise<void>(done => appServer.close(() => done())),
+      new Promise<void>(done => cdnServer.close(() => done())),
+    ])
   }
 })
