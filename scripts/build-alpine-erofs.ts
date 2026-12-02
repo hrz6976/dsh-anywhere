@@ -85,8 +85,11 @@ export const CORE_APK_PACKAGES = [
   'bash',
   'ca-certificates',
   'curl',
+  'file',
   'git',
   'jq',
+  'less',
+  'patch',
   'ripgrep',
   'bubblewrap',
   'unzip',
@@ -785,7 +788,10 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
           done
         done
         bash --version >/dev/null
+        file --version >/dev/null
         git --version >/dev/null
+        less --version >/dev/null
+        patch --version >/dev/null
         rg --version >/dev/null
         bwrap --version >/dev/null
         jq --version >/dev/null

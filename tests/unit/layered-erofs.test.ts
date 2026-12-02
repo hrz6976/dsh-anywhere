@@ -28,7 +28,10 @@ it('runs core tools without Python, installs native packages on first use inside
         '--',
         'bash', '-ec',
         `
+        file --version >/dev/null
         git --version >/dev/null
+        less --version >/dev/null
+        patch --version >/dev/null
         rg --version >/dev/null
         jq -n '{ok:true}' | grep -q true
         curl --version >/dev/null

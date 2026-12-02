@@ -174,7 +174,10 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
 
     const toolsCheck = await execInVm('bash', ['-ec', `
       set -euo pipefail
+      file --version >/dev/null
       git --version >/dev/null
+      less --version >/dev/null
+      patch --version >/dev/null
       rg --version >/dev/null
       jq --version >/dev/null
       curl --version >/dev/null
