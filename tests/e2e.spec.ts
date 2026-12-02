@@ -376,13 +376,24 @@ test('settings', async ({ page, browserName }) => {
   if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
   await page.getByText('更多').last().click()
   await page.getByText('设置', { exact: true }).click()
-  await page.getByText('浏览器存储').first().waitFor()
-  for (const text of ['导入到工作区', '导出工作区', '清空浏览器数据']) {
-    await page.getByText(text).first().waitFor()
+  for (const text of ['上传工作区', '导出工作区', '浏览器数据']) {
+    await page.getByText(text, { exact: true }).first().waitFor()
   }
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: '下载', exact: true }).click()
-  expect((await download).suggestedFilename()).toBe('dsh-workspace.zip')
+  await page.getByRole('button', { name: '导出', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'default' }).click()
+  expect((await download).suggestedFilename()).toBe('default.zip')
+
+  const zip = await page.evaluate(async () => {
+    const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+    const { blob } = await api.exportWorkspaceZip('/workspaces/default')
+    return Array.from(new Uint8Array(await blob.arrayBuffer()))
+  })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '上传', exact: true }).click()
+  await (await chooser).setFiles({ name: 'uploaded.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
+  await page.getByText('已创建工作区 uploaded').waitFor()
+  expect(await readText(page, '/workspaces/uploaded/README.md')).toContain('/workspaces/default')
 })
 
 test('defaultWorkspace', async ({ page }) => {
@@ -506,7 +517,8 @@ test.describe('chrome-only', () => {
 
       // Configure a custom Wisp proxy URL in Settings → General → 网络 (without trailing slash to verify normalization).
       const netRegion = page.getByRole('region', { name: '网络' })
-      const wispInput = netRegion.getByLabel('Wisp 代理服务器')
+      await netRegion.getByRole('tab', { name: '自定义' }).click()
+      const wispInput = netRegion.getByRole('textbox', { name: 'Wisp 代理服务器' })
       await wispInput.waitFor()
       await wispInput.fill(customWispBase)
       await netRegion.getByRole('button', { name: '保存' }).click()
@@ -542,7 +554,7 @@ test.describe('chrome-only', () => {
       // Verify resetting custom Wisp proxy back to built-in default removes `/root/.dsh/network.json`.
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
-      await page.getByRole('button', { name: '恢复默认' }).click()
+      await page.getByRole('region', { name: '网络' }).getByRole('tab', { name: '默认' }).click()
       await page.getByText('已恢复默认 Wisp 代理节点').waitFor()
       expect(await readText(page, '/root/.dsh/network.json')).toBeNull()
     } finally {

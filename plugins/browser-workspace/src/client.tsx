@@ -3,19 +3,20 @@
  * through the upstream UI's own slots and primitives, so they look and behave like the rest of
  * Settings instead of floating over the app.
  *
- * - General → Data: browser storage status, import files/ZIP into the workspace, export it as ZIP,
- *   clear this browser's data.
+ * - General → Data: upload a ZIP as a new workspace, export a workspace as ZIP, clear this
+ *   browser's data.
+ * - General → Network: Wisp proxy server (default, local or custom).
  * - Overlay: when a sign-in redirect lands on a loopback address nothing listens on (GitHub Pages,
  *   Home Screen app), a native modal asks for that address and finishes the sign-in.
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
-interface VmStatus { support: { ok: boolean; problems: string[] }; running: boolean; backend: 'opfs' | null; bootMs: number | null }
+interface VmStatus { support: { ok: boolean; problems: string[] } }
 interface NetworkConfigStatus { customWispUrl: string | null; effectiveWispUrl: string; defaultWispUrl: string }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
@@ -24,62 +25,72 @@ interface BrowserApi {
   getNetworkConfig(): Promise<NetworkConfigStatus>
   setNetworkConfig(wispUrl: string | null): Promise<NetworkConfigStatus>
   resetStorage(): Promise<unknown>
+  readFile(path: string): Promise<Uint8Array | null>
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
   onEvent(listener: (event: SignInEvent) => void): () => void
 }
+/** The slice of upstream's `ctx.workspaces` (`@deepseek-ai/dsh-api-workspace-controller`) used here. */
+interface WorkspaceView { workspaceId: string; path: string; title: string }
+interface Workspaces {
+  list: { getSnapshot(): { items: readonly WorkspaceView[] }; subscribe(listener: () => void): () => void }
+  create(input: { path: string }): Promise<WorkspaceView>
+}
 
 const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: BrowserApi }).__DSH_BROWSER__
+
+const WISP_LOCAL_URL = 'ws://127.0.0.1:5001/'
+const WISP_LOCAL_COMMAND = 'npx -p @mercuryworkshop/wisp-js wisp-js-server'
 
 const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const T = zh
   ? {
-      storage: '浏览器存储', storageOpfs: '工作区、会话与设置保存在此浏览器的私有存储（OPFS）中，刷新或离线后仍在。',
-      usage: (files: number, size: string) => `${String(files)} 个文件 · ${size}`, persisted: '已申请持久化', notPersisted: '浏览器可能在空间不足时清理',
-      import: '导入到工作区', importDesc: '把文件或 ZIP 压缩包放入默认工作区（/workspaces/default）。也可在文件面板中右键任意文件夹上传。', importBtn: '选择',
-      imported: (n: number) => `已导入 ${String(n)} 个文件`,
-      export: '导出工作区', exportDesc: '把默认工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '下载',
-      reset: '清空浏览器数据', resetDesc: '删除此浏览器中保存的工作区文件、会话、设置与密钥，然后重新加载。', resetBtn: '清空…',
+      reset: '浏览器数据', resetDesc: '工作区、会话、设置与密钥都保存在此浏览器中', resetBtn: '清空',
+      usage: (size: string) => `已用 ${size}`, notPersisted: '空间不足时可能被浏览器清理',
+      import: '上传工作区', importDesc: '把 ZIP 压缩包解压为新的工作区。也可在文件面板中右键任意文件夹上传文件。', importBtn: '上传',
+      imported: (name: string) => `已创建工作区 ${name}`,
+      export: '导出工作区', exportDesc: '把一个工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '导出', noWorkspaces: '没有可导出的工作区',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
       menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
-      vmRunning: 'Linux 沙箱运行中', vmStandby: 'Linux 沙箱待机', vmUnsupported: '浏览器不支持 Linux 沙箱（需 WebAssembly JSPI）',
       jspiTitle: '当前浏览器不支持内置 Linux 沙箱',
       jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
       gotIt: '知道了',
       networkGroup: '网络',
       wispTitle: 'Wisp 代理服务器',
-      wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发（留空使用默认节点）。也可本机运行 npx -p @mercuryworkshop/wisp-js wisp-js-server 后填 ws://127.0.0.1:5001/。',
+      wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发。',
+      wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
+      wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
       wispSave: '保存',
-      wispReset: '恢复默认',
       wispSaved: '已保存 Wisp 代理地址',
+      wispLocalDone: '已切换到本地 Wisp 代理',
       wispResetDone: '已恢复默认 Wisp 代理节点',
     }
   : {
-      storage: 'Browser storage', storageOpfs: 'Workspace files, sessions and settings live in this browser’s private storage (OPFS) and survive reloads and going offline.',
-      usage: (files: number, size: string) => `${String(files)} files · ${size}`, persisted: 'persistence granted', notPersisted: 'may be evicted under storage pressure',
-      import: 'Import into workspace', importDesc: 'Copy files or a ZIP archive into the default workspace (/workspaces/default). You can also right-click any folder in the Files panel.', importBtn: 'Choose',
-      imported: (n: number) => `Imported ${String(n)} file(s)`,
-      export: 'Export workspace', exportDesc: 'Download the default workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Download',
-      reset: 'Clear browser data', resetDesc: 'Delete the workspace files, sessions, settings and keys saved in this browser, then reload.', resetBtn: 'Clear…',
+      reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
+      usage: (size: string) => `${size} used`, notPersisted: 'may be evicted when storage runs low',
+      import: 'Upload workspace', importDesc: 'Unpack a ZIP archive into a new workspace. You can also right-click any folder in the Files panel to upload files.', importBtn: 'Upload',
+      imported: (name: string) => `Created workspace ${name}`,
+      export: 'Export workspace', exportDesc: 'Download a workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Export', noWorkspaces: 'No workspaces to export',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
       menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
-      vmRunning: 'Linux VM running', vmStandby: 'Linux VM standby', vmUnsupported: 'Linux VM unsupported (WebAssembly JSPI required)',
       jspiTitle: 'Browser does not support the Linux sandbox',
       jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
       gotIt: 'Got it',
       networkGroup: 'Network',
       wispTitle: 'Wisp proxy server',
-      wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy (leave blank for default). To run locally: npx -p @mercuryworkshop/wisp-js wisp-js-server, then use ws://127.0.0.1:5001/.',
+      wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy.',
+      wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
+      wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
       wispSave: 'Save',
-      wispReset: 'Reset',
       wispSaved: 'Saved Wisp proxy URL',
+      wispLocalDone: 'Switched to the local Wisp proxy',
       wispResetDone: 'Restored built-in Wisp proxy',
     }
 
@@ -121,48 +132,10 @@ function useAction() {
 // ── General → Data rows ─────────────────────────────────────────────────────
 const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
-function StorageRow() {
-  const [status, setStatus] = useState<StorageStatus | null>(null)
-  const [vm, setVm] = useState<VmStatus | null>(null)
-  useEffect(() => {
-    const refresh = (): void => {
-      void api()?.storageStatus().then(setStatus, () => {})
-      void api()?.vmStatus().then(setVm, () => {})
-    }
-    refresh()
-    window.addEventListener(STORAGE_CHANGED, refresh)
-    return () => { window.removeEventListener(STORAGE_CHANGED, refresh) }
-  }, [])
-  const vmText = vm === null ? '' : !vm.support.ok ? T.vmUnsupported : vm.running ? T.vmRunning : T.vmStandby
-  const detail = status === null ? '…'
-    : [T.storageOpfs,
-        vmText,
-        status.usage ? T.usage(status.usage.files, formatBytes(status.usage.bytes)) : '',
-        status.persisted !== null ? (status.persisted ? T.persisted : T.notPersisted) : '',
-      ].filter(Boolean).join(' · ')
-  return <Row heading={`${T.storage} · OPFS`} description={detail} />
-}
-
-function ImportRow() {
-  const input = useRef<HTMLInputElement>(null)
-  const { message, busy, run } = useAction()
-  return (
-    <Row heading={T.import} description={T.importDesc} message={message}>
-      <input ref={input} type="file" multiple hidden onChange={(event) => {
-        const files = Array.from(event.currentTarget.files ?? [])
-        event.currentTarget.value = ''
-        if (files.length > 0) {
-          run(async () => {
-            const { imported } = await api()!.importIntoWorkspace(files)
-            window.dispatchEvent(new Event(STORAGE_CHANGED))
-            return T.imported(imported)
-          })
-        }
-      }} />
-      <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}>{busy ? T.working : T.importBtn}</Button>
-    </Row>
-  )
-}
+/** Set in `apply`; rows only render after the plugin is applied. */
+let workspaces: Workspaces
+const subscribeWorkspaces = (listener: () => void): () => void => workspaces.list.subscribe(listener)
+const workspaceSnapshot = () => workspaces.list.getSnapshot()
 
 function downloadBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob)
@@ -174,36 +147,89 @@ function downloadBlob(blob: Blob, name: string): void {
 }
 
 /** Ask for files with a transient input (menus have no persistent DOM to host one). */
-function pickFiles(): Promise<File[]> {
+function pickFiles(options: { accept?: string; multiple?: boolean } = { multiple: true }): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.multiple = true
+    input.multiple = options.multiple ?? false
+    if (options.accept) input.accept = options.accept
     input.addEventListener('change', () => { resolve(Array.from(input.files ?? [])) }, { once: true })
     input.addEventListener('cancel', () => { resolve([]) }, { once: true })
     input.click()
   })
 }
 
-function ExportRow() {
+/** Unpack a ZIP into a fresh `/workspaces/<name>` and register it as an upstream Workspace. */
+async function uploadWorkspace(zip: File): Promise<WorkspaceView> {
+  const base = zip.name.replace(/\.zip$/i, '').replace(/[/\\\0]/g, '_').trim() || 'workspace'
+  const taken = async (name: string): Promise<boolean> =>
+    workspaceSnapshot().items.some(w => w.title === name)
+    // `readFile` resolves null only for a missing path; a directory rejects.
+    || await api()!.readFile(`/workspaces/${name}`).then(bytes => bytes !== null, () => true)
+  let name = base
+  for (let n = 2; await taken(name); n++) name = `${base}-${String(n)}`
+  await api()!.importIntoWorkspace([zip], `/workspaces/${name}`)
+  return await workspaces.create({ path: `/workspaces/${name}` })
+}
+
+function ImportRow() {
   const { message, busy, run } = useAction()
   return (
-    <Row heading={T.export} description={T.exportDesc} message={message}>
+    <Row heading={T.import} description={T.importDesc} message={message}>
       <Button variant="outline" disabled={busy} onClick={() => {
-        run(async () => {
-          const { blob } = await api()!.exportWorkspaceZip()
-          downloadBlob(blob, 'dsh-workspace.zip')
+        void pickFiles({ accept: '.zip,application/zip' }).then(([zip]) => {
+          if (zip === undefined) return
+          run(async () => {
+            const workspace = await uploadWorkspace(zip)
+            window.dispatchEvent(new Event(STORAGE_CHANGED))
+            return T.imported(workspace.title)
+          })
         })
-      }}>{busy ? T.working : T.exportBtn}</Button>
+      }}>{busy ? T.working : T.importBtn}</Button>
     </Row>
   )
 }
 
-function ResetRow() {
+function ExportRow() {
   const [open, setOpen] = useState(false)
   const { message, busy, run } = useAction()
+  const items = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot).items.filter(w => inBrowserStorage(w.path))
   return (
-    <Row heading={T.reset} description={T.resetDesc} message={message}>
+    <Row heading={T.export} description={T.exportDesc} message={message}>
+      <Menu open={open} onClose={() => { setOpen(false) }} portal align="end"
+        items={items.length > 0
+          ? items.map(w => ({ id: w.workspaceId, label: w.title }))
+          : [{ id: '', label: T.noWorkspaces, disabled: true }]}
+        onSelect={(id) => {
+          setOpen(false)
+          const workspace = items.find(w => w.workspaceId === id)
+          if (workspace === undefined) return
+          run(async () => { downloadBlob((await api()!.exportWorkspaceZip(workspace.path)).blob, `${workspace.title}.zip`) })
+        }}
+        anchor={<Button variant="outline" disabled={busy} aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(!open) }}>
+          {busy ? T.working : T.exportBtn}
+        </Button>} />
+    </Row>
+  )
+}
+
+function BrowserDataRow() {
+  const [status, setStatus] = useState<StorageStatus | null>(null)
+  const [open, setOpen] = useState(false)
+  const { message, busy, run } = useAction()
+  useEffect(() => {
+    const refresh = (): void => { void api()?.storageStatus().then(setStatus, () => {}) }
+    refresh()
+    window.addEventListener(STORAGE_CHANGED, refresh)
+    return () => { window.removeEventListener(STORAGE_CHANGED, refresh) }
+  }, [])
+  const detail = [
+    T.resetDesc,
+    status?.usage ? T.usage(formatBytes(status.usage.bytes)) : '',
+    status?.persisted === false ? T.notPersisted : '',
+  ].filter(Boolean).join(' · ')
+  return (
+    <Row heading={T.reset} description={detail} message={message}>
       <Button variant="outline" onClick={() => { setOpen(true) }} style={{ color: 'var(--dsw-alias-state-error-primary)' }}>{T.resetBtn}</Button>
       <Modal open={open} onClose={() => { setOpen(false) }} title={T.resetTitle} closeLabel={T.close} tone="warning" description={T.resetBody}
         footer={<>
@@ -215,75 +241,63 @@ function ResetRow() {
 }
 
 function DataRows() {
-  return <><StorageRow /><ImportRow /><ExportRow /><ResetRow /></>
+  return <><ImportRow /><ExportRow /><BrowserDataRow /></>
 }
 
-// ── General → Network row (custom Wisp proxy server) ────────────────────────
+// ── General → Network row (Wisp proxy server) ───────────────────────────────
+type WispMode = 'default' | 'local' | 'custom'
+const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
+
 function WispProxyRow() {
   const [net, setNet] = useState<NetworkConfigStatus | null>(null)
+  const [mode, setMode] = useState<WispMode>('default')
   const [draft, setDraft] = useState('')
   const { message, busy, run } = useAction()
 
-  useEffect(() => {
-    void api()?.getNetworkConfig().then((status) => {
-      setNet(status)
-      setDraft(status.customWispUrl ?? '')
-    }, () => {})
-  }, [])
+  const show = (status: NetworkConfigStatus): void => {
+    setNet(status)
+    setMode(wispMode(status.customWispUrl))
+    setDraft(wispMode(status.customWispUrl) === 'custom' ? status.customWispUrl ?? '' : '')
+  }
+  useEffect(() => { void api()?.getNetworkConfig().then(show, () => {}) }, [])
 
-  const currentSaved = net?.customWispUrl ?? ''
-  const dirty = net !== null && draft.trim() !== currentSaved
-
-  const save = (nextValue: string | null, okText: string): void => {
+  const save = (url: string | null, okText: string): void => {
     run(async () => {
-      const updated = await api()!.setNetworkConfig(nextValue)
-      setNet(updated)
-      setDraft(updated.customWispUrl ?? '')
+      try { show(await api()!.setNetworkConfig(url)) }
+      catch (error) { if (net !== null) show(net); throw error }
       return okText
     })
   }
+  const saved = net?.customWispUrl ?? null
+  const trimmed = draft.trim()
+  const dirty = trimmed !== '' && trimmed !== saved
+  const saveDraft = (): void => { if (dirty && !busy) save(trimmed, T.wispSaved) }
 
   return (
     <Row heading={T.wispTitle} description={T.wispDesc} message={message} last>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', maxWidth: 460 }}>
-        <Input
-          type="url"
-          inputMode="url"
-          aria-label={T.wispTitle}
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          value={draft}
-          placeholder={net?.defaultWispUrl || 'wss://wisp.example.com/'}
-          onChange={(e) => { setDraft(e.currentTarget.value) }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && dirty && !busy) {
-              const trimmed = draft.trim()
-              save(trimmed === '' ? null : trimmed, trimmed === '' ? T.wispResetDone : T.wispSaved)
-            }
-          }}
-          style={{ flex: 1, minWidth: 180 }}
-        />
-        <Button
-          variant="outline"
-          disabled={busy || !dirty}
-          onClick={() => {
-            const trimmed = draft.trim()
-            save(trimmed === '' ? null : trimmed, trimmed === '' ? T.wispResetDone : T.wispSaved)
-          }}
-        >
-          {busy ? T.working : T.wispSave}
-        </Button>
-        {net?.customWispUrl ? (
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => { save(null, T.wispResetDone) }}
-          >
-            {T.wispReset}
-          </Button>
-        ) : null}
-      </div>
+      <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || net === null}
+        options={[{ value: 'default', label: T.wispDefault }, { value: 'local', label: T.wispLocal }, { value: 'custom', label: T.wispCustom }]}
+        onChange={(next) => {
+          setMode(next)
+          if (next === 'default' && saved !== null) save(null, T.wispResetDone)
+          else if (next === 'local' && saved !== WISP_LOCAL_URL) save(WISP_LOCAL_URL, T.wispLocalDone)
+        }} />
+      {mode === 'default' ? null : (
+        <div id={`dsh-browser-wisp-${mode}-panel`} role="tabpanel" aria-labelledby={`dsh-browser-wisp-${mode}`} style={{ flex: '1 1 100%' }}>
+          {mode === 'local'
+            ? <div style={desc}>{T.wispLocalHint}</div>
+            : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: 460 }}>
+                <Input type="url" inputMode="url" aria-label={T.wispTitle} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  value={draft} placeholder="wss://wisp.example.com/"
+                  onChange={(e) => { setDraft(e.currentTarget.value) }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') saveDraft() }}
+                  style={{ flex: 1, minWidth: 180 }} />
+                <Button variant="outline" disabled={busy || !dirty} onClick={saveDraft}>{busy ? T.working : T.wispSave}</Button>
+              </div>
+            )}
+        </div>
+      )}
     </Row>
   )
 }
@@ -400,7 +414,7 @@ function absoluteDirectory(sessions: Sessions, target: DirectoryTarget): string 
 
 const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/dsh\/home)(?:\/|$)/.test(dir)
 
-export const inject = ['slots', 'contextMenus', 'sessions']
+export const inject = ['slots', 'contextMenus', 'sessions', 'workspaces']
 
 function UnsupportedBrowserModal() {
   const [problems, setProblems] = useState<string[] | null>(null)
@@ -447,6 +461,7 @@ export function apply(ctx: Context): void {
   })
 
   const { contextMenus, sessions } = ctx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
+  workspaces = (ctx as unknown as { workspaces: Workspaces }).workspaces
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   effect(() => contextMenus.register({
     id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
