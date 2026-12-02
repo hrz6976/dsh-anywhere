@@ -182,6 +182,15 @@ async function readManifest(root: FileSystemDirectoryHandle, name: string): Prom
   }
 }
 
+/**
+ * Chromium never settles a pending `createSyncAccessHandle()` whose file handle is garbage-collected,
+ * and minifiers turn `(await dir.getFileHandle(name)).createSyncAccessHandle()` into exactly that
+ * temporary, so the file handle stays reachable until the call settles.
+ */
+async function openSyncHandle(file: FileSystemFileHandle): Promise<FileSystemSyncAccessHandle> {
+  return await file.createSyncAccessHandle().finally(() => file)
+}
+
 async function remove(dir: FileSystemDirectoryHandle, name: string, recursive = false): Promise<void> {
   try { await dir.removeEntry(name, { recursive }) }
   catch (error) { if (!missing(error)) throw error }
@@ -381,8 +390,7 @@ export class OpfsVfs implements Vfs {
       }
       this.opened.add(node)
       node.opening = (async () => {
-        const file = await this.blobs.getFileHandle(String(node.ino), { create: node.buffered !== undefined })
-        const handle = await file.createSyncAccessHandle()
+        const handle = await openSyncHandle(await this.blobs.getFileHandle(String(node.ino), { create: node.buffered !== undefined }))
         try {
           if (this.disposed) fail('EBADF', STORE)
           if (node.buffered) {
@@ -781,8 +789,7 @@ export class OpfsVfs implements Vfs {
       const slot = manifest.sequence % 2
       const data = JSON.stringify(manifest)
       const bytes = encoder.encode(JSON.stringify({ hash: checksum(encoder.encode(data)), data }))
-      const file = await this.root.getFileHandle(SLOTS[slot], { create: true })
-      const handle = await file.createSyncAccessHandle()
+      const handle = await openSyncHandle(await this.root.getFileHandle(SLOTS[slot], { create: true }))
       try {
         handle.truncate(0)
         this.writeAll(handle, 0, bytes)

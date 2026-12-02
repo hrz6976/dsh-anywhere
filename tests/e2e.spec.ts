@@ -113,6 +113,10 @@ async function mockModel(page: Page, script: MockBlock[][]): Promise<ToolResult[
 }
 
 async function onboard(page: Page): Promise<void> {
+  // A loaded machine can open the preview notice after the first click below gives up; dismiss it whenever it blocks.
+  await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async dialog => {
+    await dialog.getByRole('button', { name: '继续' }).click()
+  })
   await page.goto('/')
   await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
   const addKey = page.getByRole('button', { name: '添加 API Key' })
