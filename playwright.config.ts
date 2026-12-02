@@ -42,9 +42,12 @@ export default defineConfig({
       },
     },
     {
-      // Playwright's WebKit shares OPFS across temporary profiles: one test at a time.
+      // Playwright's WebKit shares OPFS across temporary profiles: one test at a time per runner,
+      // while `fullyParallel` + `grepInvert` let CI shard the WebKit tests evenly across runners.
       name: 'webkit',
+      fullyParallel: true,
       workers: 1,
+      grepInvert: /chrome-only/,
       use: {
         ...devices['iPhone 13'],
       },

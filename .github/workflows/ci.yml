@@ -73,23 +73,29 @@ jobs:
       - run: npm run build
         env:
           DSH_DISTROS_BASE: https://cdn.dsh.1919114.xyz
-      - run: npm run test:unit
-      - run: npm run test:cloudflare
 
+      # Large immutable prebuilds and npm WASM payloads are already present in git/node_modules
+      # on every runner and are re-linked by `scripts/link-dist-assets.mjs` after download.
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: dist
-          path: dist
+          path: |
+            dist
+            !dist/alpine-core.*.erofs
+            !dist/fonts.*.tar.gz
+            !dist/libreoffice.*.tar.gz
+            !dist/poppler-utils.*.tar.gz
+            !dist/python.*.tar.gz
+            !dist/python-packages.*.tar.gz
+            !dist/ffmpeg-core.*.wasm
+            !dist/ort-wasm-simd-threaded.*.jspi.wasm
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
 
-  e2e:
+  test:
     needs: build
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [chrome, webkit]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -104,12 +110,87 @@ jobs:
         with:
           name: dist
           path: dist
-      - run: npx playwright install --with-deps ${{ matrix.project }}
-      - run: npx playwright test --project ${{ matrix.project }}
+      - run: node scripts/link-dist-assets.mjs
+      - run: npm run test:unit
+      - run: npm run test:cloudflare
+
+  e2e:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: chrome
+            shard: 1
+            shards: 4
+          - project: chrome
+            shard: 2
+            shards: 4
+          - project: chrome
+            shard: 3
+            shards: 4
+          - project: chrome
+            shard: 4
+            shards: 4
+          - project: webkit
+            shard: 1
+            shards: 3
+          - project: webkit
+            shard: 2
+            shards: 3
+          - project: webkit
+            shard: 3
+            shards: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: dist
+          path: dist
+      - run: node scripts/link-dist-assets.mjs
+
+      - name: Ensure Chrome
+        if: matrix.project == 'chrome'
+        run: command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
+
+      - name: Playwright version
+        if: matrix.project == 'webkit'
+        id: pw
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore WebKit browser cache
+        if: matrix.project == 'webkit'
+        id: webkit-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
+          path: ~/.cache/ms-playwright
+      - name: Install WebKit browser
+        if: matrix.project == 'webkit' && steps.webkit-cache.outputs.cache-hit != 'true'
+        run: npx playwright install webkit
+      - name: Save WebKit browser cache
+        if: matrix.project == 'webkit' && matrix.shard == 1 && steps.webkit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
+          path: ~/.cache/ms-playwright
+      - name: Install WebKit OS dependencies
+        if: matrix.project == 'webkit'
+        run: npx playwright install-deps webkit
+
+      - run: npx playwright test --project ${{ matrix.project }} --shard=${{ matrix.shard }}/${{ matrix.shards }}
       - if: failure()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: playwright-report-${{ matrix.project }}
+          name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}-of-${{ matrix.shards }}
           path: |
             playwright-report
             test-results
@@ -117,7 +198,7 @@ jobs:
 
   deploy:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [build, e2e]
+    needs: [build, test, e2e]
     runs-on: ubuntu-24.04
     environment:
       name: production
@@ -138,6 +219,7 @@ jobs:
         with:
           name: dist
           path: dist
+      - run: node scripts/link-dist-assets.mjs
       - run: npm run deploy -- ${{ github.event_name == 'push' && '--containers-rollout=none' || '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

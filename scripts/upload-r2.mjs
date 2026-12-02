@@ -8,15 +8,24 @@ const types = {
   json: 'application/json', gz: 'application/gzip',
 }
 const keys = readFileSync('dist/.assetsignore', 'utf8').trim().split('\n')
-for (const key of keys) {
-  const file = 'dist/' + key
-  const size = statSync(file).size
-  // A unique probe URL keeps cached 404 responses away from the release URL.
-  const probe = new URL(key, 'https://cdn.dsh.1919114.xyz')
-  probe.searchParams.set('check', String(Date.now()))
-  const response = await fetch(probe, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } })
-  if (response.ok && response.headers.get('content-length') === String(size)) continue
-  if (!response.ok && response.status !== 404) throw new Error(`Checking ${key}: HTTP ${response.status}`)
+const missing = []
+const concurrency = 16
+for (let i = 0; i < keys.length; i += concurrency) {
+  const batch = keys.slice(i, i + concurrency)
+  const results = await Promise.all(batch.map(async (key) => {
+    const file = 'dist/' + key
+    const size = statSync(file).size
+    // A unique probe URL keeps cached 404 responses away from the release URL.
+    const probe = new URL(key, 'https://cdn.dsh.1919114.xyz')
+    probe.searchParams.set('check', String(Date.now()))
+    const response = await fetch(probe, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } })
+    if (response.ok && response.headers.get('content-length') === String(size)) return null
+    if (!response.ok && response.status !== 404) throw new Error(`Checking ${key}: HTTP ${response.status}`)
+    return { key, file }
+  }))
+  for (const item of results) if (item !== null) missing.push(item)
+}
+for (const { key, file } of missing) {
   execFileSync('wrangler', ['r2', 'object', 'put', 'dsh-browser-distros/' + key,
     '--file', file, '--content-type', types[key.split('.').at(-1)] ?? 'application/octet-stream',
     '--cache-control', 'public, max-age=31536000, immutable', '--remote'], { stdio: 'inherit' })
