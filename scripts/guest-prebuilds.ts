@@ -11,8 +11,7 @@ import { packPython, packageNames } from './pack-python.ts'
 const root = resolve(import.meta.dirname, '..')
 const directory = join(root, 'prebuilds')
 const files = ['alpine-core.erofs', 'index.json', ...packageNames.map(name => name + '.tar.gz')]
-const officeAssets = { loader: 'libreoffice.cjs', wasm: 'libreoffice.wasm', data: 'libreoffice.data', metadata: 'libreoffice-data.metadata' }
-const officeFiles = [...Object.values(officeAssets), 'libreoffice.json']
+const officeFiles = ['libreoffice.tar.gz']
 
 export function objectKey(name: string, digest: string) {
   return name.replace('.', '.' + digest.slice(0, 16) + '.')
@@ -74,15 +73,9 @@ async function refresh(kernel: Uint8Array, inputHash: string) {
       packages[name] = { ...launchers[name], url: objectKey(file, digest), bytes: bytes.length, sha256: digest }
     }
     writeFileSync(join(tmp, 'index.json'), JSON.stringify(packages) + '\n')
-    const engineHashes = hashes(directory, Object.values(officeAssets))
-    const office = JSON.parse(readFileSync(join(directory, 'libreoffice.json'), 'utf8'))
-    for (const [field, file] of Object.entries(officeAssets)) office.engine[field] = objectKey(file, engineHashes[file])
-    delete office.engine.fonts
-    office.engine.fontArchive = { url: packages.fonts.url, sha256: packages.fonts.sha256 }
-    writeFileSync(join(tmp, 'libreoffice.json'), JSON.stringify(office, null, 2) + '\n')
-    const digests = { ...engineHashes, ...hashes(tmp, [...files, 'libreoffice.json']) }
+    const digests = { ...hashes(directory, officeFiles), ...hashes(tmp, files) }
     writeFileSync(join(tmp, sumsFile), checksums(digests, inputHash))
-    for (const file of [...files, 'libreoffice.json', sumsFile]) renameSync(join(tmp, file), join(directory, file))
+    for (const file of [...files, sumsFile]) renameSync(join(tmp, file), join(directory, file))
     return digests
   } finally {
     rmSync(tmp, { recursive: true, force: true })

@@ -76,7 +76,8 @@ export interface DistroManifest {
     readonly wasm: string
   }
   readonly libreoffice: {
-    readonly manifest: string
+    readonly archive: string
+    readonly version: string
   }
 }
 

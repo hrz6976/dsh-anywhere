@@ -9,9 +9,10 @@
  */
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { linkSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, linkSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createGunzip } from 'node:zlib'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { injectManifest } from 'workbox-build'
 
@@ -189,6 +190,43 @@ async function packLinuxVmAssets() {
     wasm: ffmpegAsset('@ffmpeg/core/wasm', 'ffmpeg-core.wasm'),
   }
 
+  // Read `version` from the first tar entry (`libreoffice.json`) without decompressing the full 126 MiB WASM.
+  const libreofficeVersion = await new Promise<string>((resolveVersion, rejectVersion) => {
+    const src = createReadStream(join(PROJECT_ROOT, 'prebuilds', 'libreoffice.tar.gz'))
+    const gz = createGunzip()
+    const chunks: Buffer[] = []
+    let total = 0
+    let targetSize = -1
+    const finish = (err?: Error) => {
+      src.destroy()
+      gz.destroy()
+      if (err) rejectVersion(err)
+    }
+    gz.on('error', finish)
+    src.on('error', finish)
+    gz.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
+      total += chunk.length
+      if (targetSize === -1 && total >= 512) {
+        const header = Buffer.concat(chunks, total)
+        const name = header.subarray(0, 100).toString('ascii').replace(/\0.*$/, '')
+        if (name !== 'libreoffice.json') {
+          finish(new Error(`Expected libreoffice.json as first entry of libreoffice.tar.gz, got "${name}"`))
+          return
+        }
+        targetSize = Number.parseInt(header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim(), 8)
+      }
+      if (targetSize >= 0 && total >= 512 + targetSize) {
+        const buf = Buffer.concat(chunks, total)
+        const meta = JSON.parse(buf.subarray(512, 512 + targetSize).toString('utf8')) as { version?: string }
+        finish()
+        resolveVersion(meta.version ?? '0.1.3-st')
+      }
+    })
+    gz.on('end', () => finish(new Error('Unexpected EOF reading libreoffice.json from libreoffice.tar.gz')))
+    src.pipe(gz)
+  })
+
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
     `${JSON.stringify({
@@ -198,7 +236,7 @@ async function packLinuxVmAssets() {
       core: coreFileName,
       index: keys['index.json'],
       ffmpeg,
-      libreoffice: { manifest: keys['libreoffice.json'] },
+      libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )

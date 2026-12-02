@@ -3,13 +3,12 @@
  *
  * Engine selection inside the disposable `office-worker.js` sub-Worker:
  * 1. Single-threaded `dsh-libreoffice-kit` WASM (`USE_PTHREADS=0`, zero `SharedArrayBuffer`,
- *    `128–153 MiB` linear heap on Calc/Impress) when `manifestUrl` serves `prebuilds.json`:
+ *    `128–153 MiB` linear heap on Calc/Impress) when `libreoffice.<hash>.tar.gz` is available:
  *    full LibreOffice Writer, Calc (`recalculate`), Impress, and PDFium `renderImages`.
  * 2. Pure-TS `reamkit` fallback when WASM assets are not deployed: zero-download conversion
  *    of `.doc`/`.docx`/`.ppt`/`.pptx`/`.xls`/`.xlsx` to `pdf`/`html`/`md`/`svg`/`docx`/`xlsx`.
  */
-import { parseTar } from '../../../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts'
-import { gunzipSync, zlibSync } from 'fflate'
+import { zlibSync } from 'fflate'
 import {
   DownloadProgressTracker,
   readResponseBytes,
@@ -69,14 +68,21 @@ export interface RenderedImageMeta {
   readonly byteLength: number
 }
 
+export interface OfficeWasmSource {
+  readonly archiveUrl: string
+  readonly version: string
+  readonly fontArchiveUrl: string
+  readonly fontArchiveSha256: string
+}
+
 export type OfficeJobRequest =
   | {
     readonly op: 'discover'
-    readonly manifestUrl: string
+    readonly source: OfficeWasmSource | null
   }
   | {
     readonly op: 'convert'
-    readonly manifestUrl: string
+    readonly source: OfficeWasmSource | null
     readonly bytes: Uint8Array
     readonly extension: string
     readonly format: string
@@ -88,7 +94,7 @@ export type OfficeJobRequest =
   }
   | {
     readonly op: 'renderImages'
-    readonly manifestUrl: string
+    readonly source: OfficeWasmSource | null
     readonly bytes: Uint8Array
     readonly extension: string
     readonly pages?: 'all' | readonly number[]
@@ -141,7 +147,6 @@ interface PrebuildManifest {
     readonly loader: string
     readonly wasm: string
     readonly data: string
-    readonly fontArchive: { url: string; sha256: string }
     readonly fontFaces: readonly PrebuildFontFace[]
   }
 }
@@ -175,9 +180,7 @@ interface LoadedFontAsset {
 interface LoadedWasmAssets {
   readonly version: string
   readonly programDirectory: string
-  readonly metadata: string
-  readonly assetsDirUrl: string
-  readonly assetsDirFsPath: string | null
+  readonly metadataLocation: string
   readonly factory: LokFactory
   readonly wasmModule: WebAssembly.Module
   readonly dataBuffer: ArrayBuffer
@@ -239,6 +242,121 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
 
+function decodeTarAscii(buf: Uint8Array, start: number, length: number): string {
+  let end = start
+  const limit = start + length
+  while (end < limit && buf[end] !== 0) end += 1
+  return new TextDecoder().decode(buf.subarray(start, end))
+}
+
+async function extractTarStream(stream: ReadableStream<Uint8Array>): Promise<Map<string, Uint8Array>> {
+  const entries = new Map<string, Uint8Array>()
+  const headerBuf = new Uint8Array(512)
+  let headerFill = 0
+  let currentFile: Uint8Array | null = null
+  let fileOffset = 0
+  let padRemaining = 0
+  let done = false
+
+  const reader = stream.getReader()
+  try {
+    while (!done) {
+      const { done: eof, value: chunk } = await reader.read()
+      if (eof) break
+      let pos = 0
+      while (pos < chunk.byteLength && !done) {
+        if (currentFile !== null) {
+          const take = Math.min(currentFile.byteLength - fileOffset, chunk.byteLength - pos)
+          currentFile.set(chunk.subarray(pos, pos + take), fileOffset)
+          fileOffset += take
+          pos += take
+          if (fileOffset === currentFile.byteLength) currentFile = null
+        } else if (padRemaining > 0) {
+          const skip = Math.min(padRemaining, chunk.byteLength - pos)
+          padRemaining -= skip
+          pos += skip
+        } else {
+          const take = Math.min(512 - headerFill, chunk.byteLength - pos)
+          headerBuf.set(chunk.subarray(pos, pos + take), headerFill)
+          headerFill += take
+          pos += take
+          if (headerFill < 512) break
+          headerFill = 0
+          let allZero = true
+          for (let i = 0; i < 512; i += 1) {
+            if (headerBuf[i] !== 0) { allZero = false; break }
+          }
+          if (allZero) {
+            done = true
+            break
+          }
+          const rawName = decodeTarAscii(headerBuf, 0, 100)
+          const prefix = decodeTarAscii(headerBuf, 345, 155)
+          const name = (prefix ? `${prefix}/${rawName}` : rawName).replace(/^\.?\//, '')
+          const size = Number.parseInt(decodeTarAscii(headerBuf, 124, 12).trim() || '0', 8)
+          const typeFlag = headerBuf[156]!
+          padRemaining = (512 - (size % 512)) % 512
+          if (typeFlag === 0 || typeFlag === 48) {
+            const buf = new Uint8Array(size)
+            entries.set(name, buf)
+            if (size > 0) {
+              currentFile = buf
+              fileOffset = 0
+            }
+          } else {
+            padRemaining += size
+          }
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+  return entries
+}
+
+async function readTarGzArchive(url: string, tracker?: DownloadProgressTracker): Promise<Map<string, Uint8Array> | null> {
+  if (url.startsWith('file://')) {
+    const { createReadStream } = await import('node:fs')
+    const { Readable } = await import('node:stream')
+    const { fileURLToPath } = await import('node:url')
+    try {
+      const compressed = Readable.toWeb(createReadStream(fileURLToPath(url))) as ReadableStream<Uint8Array>
+      const decompressed = compressed.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+      return await extractTarStream(decompressed)
+    } catch {
+      return null
+    }
+  }
+  try {
+    const res = await fetch(url, { cache: 'force-cache' })
+    if (!res.ok || !res.body) {
+      tracker?.addTotal(null)
+      return null
+    }
+    const headerLen = res.headers.get('content-length')
+    const contentLength = headerLen !== null && /^\d+$/.test(headerLen.trim()) ? Number(headerLen.trim()) : null
+    tracker?.addTotal(contentLength)
+    const metered = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        tracker?.addLoaded(chunk.byteLength)
+        controller.enqueue(chunk)
+      },
+    }))
+    const decompressed = metered.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+    return await extractTarStream(decompressed)
+  } catch {
+    tracker?.addTotal(null)
+    return null
+  }
+}
+
+function resolveAssetUrl(baseUrl: string, rel: string): string {
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  return new URL(rel.replace(/^\/+/, ''), normalizedBase).href
+}
+
 async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Promise<Uint8Array | null> {
   if (url.startsWith('file://')) {
     const { readFile } = await import('node:fs/promises')
@@ -250,7 +368,7 @@ async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Pro
     }
   }
   try {
-    const res = await fetch(url, { cache: 'force-cache' })
+    const res = await fetch(url)
     if (!res.ok) {
       tracker?.addTotal(null)
       return null
@@ -262,97 +380,114 @@ async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Pro
   }
 }
 
-async function evaluateCjsLoader(codeText: string, loaderUrl: string): Promise<LokFactory> {
+async function evaluateCjsLoader(codeText: string, loaderName: string): Promise<LokFactory> {
   const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
-  if (!isBrowserWorker && loaderUrl.startsWith('file://')) {
-    const { createRequire } = await import('node:module')
-    const { fileURLToPath } = await import('node:url')
-    const req = createRequire(import.meta.url)
-    return req(fileURLToPath(loaderUrl)) as LokFactory
-  }
+  const nodeRequire = !isBrowserWorker
+    ? (await import('node:module')).createRequire(import.meta.url)
+    : undefined
   const mod = { exports: {} as unknown }
-  const fn = new Function('module', 'exports', '__filename', '__dirname', codeText) as (
+  const fn = new Function('module', 'exports', 'require', '__filename', '__dirname', codeText) as (
     m: { exports: unknown },
     e: unknown,
+    r: unknown,
     f: string,
     d: string,
   ) => void
-  const dir = loaderUrl.slice(0, Math.max(0, loaderUrl.lastIndexOf('/')))
-  fn(mod, mod.exports, loaderUrl, dir)
+  fn(mod, mod.exports, nodeRequire, loaderName, '.')
   if (typeof mod.exports !== 'function') {
-    throw new Error(`soffice loader at ${loaderUrl} did not export a factory function`)
+    throw new Error(`soffice loader ${loaderName} did not export a factory function`)
   }
   return mod.exports as LokFactory
 }
 
-let cachedManifestUrl: string | null = null
+let cachedSourceKey: string | null = null
 let cachedAssetsPromise: Promise<LoadedWasmAssets | null> | null = null
 
-async function probeWasmManifest(manifestUrl: string): Promise<{ url: string; manifest: PrebuildManifest } | null> {
-  if (!manifestUrl) return null
-  const raw = await readUrlBytes(manifestUrl)
-  if (raw === null) return null
+async function probeWasmSource(source: OfficeWasmSource | null): Promise<string | null> {
+  if (!source?.archiveUrl) return null
+  if (source.archiveUrl.startsWith('file://')) {
+    const { existsSync } = await import('node:fs')
+    const { fileURLToPath } = await import('node:url')
+    return existsSync(fileURLToPath(source.archiveUrl)) ? source.version : null
+  }
   try {
-    const manifest = JSON.parse(new TextDecoder().decode(raw)) as PrebuildManifest
-    if (manifest.status !== 'built' || manifest.engine?.kind !== 'wasm') return null
-    return { url: manifestUrl, manifest }
+    const res = await fetch(source.archiveUrl, { method: 'HEAD', cache: 'force-cache' })
+    return res.ok ? source.version : null
   } catch {
     return null
   }
 }
 
-async function loadWasmAssets(manifestUrl: string, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
-  if (cachedAssetsPromise !== null && cachedManifestUrl === manifestUrl) return await cachedAssetsPromise
-  cachedManifestUrl = manifestUrl
+async function loadWasmAssets(source: OfficeWasmSource | null, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
+  if (!source?.archiveUrl) return null
+  const key = `${source.archiveUrl}|${source.fontArchiveUrl}`
+  if (cachedAssetsPromise !== null && cachedSourceKey === key) return await cachedAssetsPromise
+  cachedSourceKey = key
   cachedAssetsPromise = (async () => {
-    const probed = await probeWasmManifest(manifestUrl)
-    if (probed === null) return null
-    const eng = probed.manifest.engine!
-    const loaderUrl = new URL(eng.loader, manifestUrl).href
-    const wasmUrl = new URL(eng.wasm, manifestUrl).href
-    const dataUrl = new URL(eng.data, manifestUrl).href
-    const tracker = manifestUrl.startsWith('file://')
+    const tracker = source.archiveUrl.startsWith('file://')
       ? undefined
       : new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, {
-        expectedResponses: 4,
+        expectedResponses: 2,
       })
     tracker?.start()
-    const [loaderBytes, wasmBytes, dataBytes, fontArchive] = await Promise.all([
-      readUrlBytes(loaderUrl, tracker),
-      readUrlBytes(wasmUrl, tracker),
-      readUrlBytes(dataUrl, tracker),
-      readUrlBytes(new URL(eng.fontArchive.url, manifestUrl).href, tracker),
+    const [archive, fontArchive] = await Promise.all([
+      readTarGzArchive(source.archiveUrl, tracker),
+      readUrlBytes(source.fontArchiveUrl, tracker),
     ])
-    if (loaderBytes === null || wasmBytes === null || dataBytes === null) return null
+    if (archive === null) return null
+
+    const rawManifest = archive.get('libreoffice.json')
+    if (!rawManifest) return null
+    let manifest: PrebuildManifest
+    try {
+      manifest = JSON.parse(new TextDecoder().decode(rawManifest)) as PrebuildManifest
+    } catch {
+      return null
+    }
+    if (manifest.status !== 'built' || manifest.engine?.kind !== 'wasm') return null
+    const eng = manifest.engine
+    const loaderBytes = archive.get(eng.loader)
+    const wasmBytes = archive.get(eng.wasm)
+    const dataBytes = archive.get(eng.data)
+    const metadataBytes = archive.get(eng.metadata)
+    if (!loaderBytes || !wasmBytes || !dataBytes || !metadataBytes) return null
 
     tracker?.initializing()
     const [factory, wasmModule] = await Promise.all([
-      evaluateCjsLoader(new TextDecoder().decode(loaderBytes), loaderUrl),
+      evaluateCjsLoader(new TextDecoder().decode(loaderBytes), eng.loader),
       WebAssembly.compile(wasmBytes as Uint8Array<ArrayBuffer>),
     ])
 
-    if (!fontArchive || await sha256Hex(fontArchive) !== eng.fontArchive.sha256) {
+    if (!fontArchive || await sha256Hex(fontArchive) !== source.fontArchiveSha256) {
       throw new OfficeWorkerError('unavailable', 'Shared font archive is missing or has an invalid checksum.')
     }
-    const entries = new Map(parseTar(gunzipSync(fontArchive)).map(entry => [entry.name, entry.bytes]))
+    const fontStream = new Blob([fontArchive as Uint8Array<ArrayBuffer>]).stream()
+      .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+    const fontEntries = await extractTarStream(fontStream)
     const fonts = eng.fontFaces.map(({ file, family }) => {
       const name = file.slice(file.lastIndexOf('/') + 1)
-      const bytes = entries.get('usr/share/fonts/dsh/' + name)
+      const bytes = fontEntries.get('usr/share/fonts/dsh/' + name)
       if (!bytes?.length) throw new OfficeWorkerError('unavailable', 'Missing shared font: ' + name)
       return { name, family, bytes }
     })
 
-    const assetsDirUrl = new URL('.', loaderUrl).href
-    const assetsDirFsPath = assetsDirUrl.startsWith('file://')
-      ? (await import('node:url')).fileURLToPath(assetsDirUrl)
-      : null
+    const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
+    let metadataLocation: string
+    if (isBrowserWorker) {
+      metadataLocation = URL.createObjectURL(new Blob([metadataBytes as Uint8Array<ArrayBuffer>], { type: 'application/json' }))
+    } else {
+      const { writeFile } = await import('node:fs/promises')
+      const { tmpdir } = await import('node:os')
+      const { join } = await import('node:path')
+      metadataLocation = join(tmpdir(), `dsh-libreoffice-data-${String(process.pid)}.metadata`)
+      await writeFile(metadataLocation, metadataBytes)
+    }
+
     const dataBuffer = dataBytes.buffer.slice(dataBytes.byteOffset, dataBytes.byteOffset + dataBytes.byteLength) as ArrayBuffer
     return {
-      version: probed.manifest.version ?? '0.1.3-st',
+      version: manifest.version ?? source.version,
       programDirectory: eng.programDirectory ?? '/instdir/program',
-      metadata: eng.metadata,
-      assetsDirUrl,
-      assetsDirFsPath,
+      metadataLocation,
       factory,
       wasmModule,
       dataBuffer,
@@ -360,9 +495,9 @@ async function loadWasmAssets(manifestUrl: string, onProgress?: ProgressCallback
     }
   })()
   cachedAssetsPromise.catch(() => {
-    if (cachedManifestUrl === manifestUrl) {
+    if (cachedSourceKey === key) {
       cachedAssetsPromise = null
-      cachedManifestUrl = null
+      cachedSourceKey = null
     }
   })
   return await cachedAssetsPromise
@@ -381,6 +516,23 @@ interface LokFontMatchRequest {
 
 function normalizeFontKey(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/[\s_\-'"()]/g, '')
+}
+
+function inferFontFamilyFromFileName(file: string): string {
+  const base = file.slice(file.lastIndexOf('/') + 1).toLowerCase()
+  if (base.startsWith('carlito')) return 'Carlito'
+  if (base.startsWith('caladea')) return 'Caladea'
+  if (base.startsWith('liberationsansnarrow')) return 'Liberation Sans Narrow'
+  if (base.startsWith('liberationsans')) return 'Liberation Sans'
+  if (base.startsWith('liberationserif')) return 'Liberation Serif'
+  if (base.startsWith('liberationmono')) return 'Liberation Mono'
+  if (base.startsWith('opens___')) return 'OpenSymbol'
+  if (base.startsWith('notosanssc')) return 'Noto Sans SC'
+  if (base.startsWith('notoserifsc')) return 'Noto Serif SC'
+  if (base.startsWith('lxgwwenkai')) return 'LXGW WenKai'
+  if (base.startsWith('dejavusansmono')) return 'DejaVu Sans Mono'
+  if (base.startsWith('dejavuserif')) return 'DejaVu Serif'
+  return 'DejaVu Sans'
 }
 
 const FONT_SUBSTITUTION_PAIRS: ReadonlyArray<readonly [readonly string[], string]> = [
@@ -642,11 +794,8 @@ async function withLokSession<T>(
       },
       getPreloadedPackage: () => assets.dataBuffer,
       locateFile(name: string) {
-        const clean = name === 'soffice.data.js.metadata' ? assets.metadata : name.replace(/^\/+/, '')
-        if (assets.assetsDirFsPath !== null) {
-          return `${assets.assetsDirFsPath.replace(/\/+$/, '')}/${clean}`
-        }
-        return new URL(clean, assets.assetsDirUrl).href
+        if (name === 'soffice.data.js.metadata') return assets.metadataLocation
+        return name
       },
       dshResolveSystemFontFaces(req: LokFontMatchRequest) {
         return resolveFontFaces(req)
@@ -1214,12 +1363,12 @@ export async function runOfficeJob(
   onProgress?: ProgressCallback,
 ): Promise<OfficeJobResponse> {
   if (req.op === 'discover') {
-    const probed = await probeWasmManifest(req.manifestUrl)
-    if (probed !== null) {
+    const version = await probeWasmSource(req.source)
+    if (version !== null) {
       return {
         op: 'discover',
         backend: 'wasm',
-        version: probed.manifest.version ?? '0.1.3-st',
+        version,
         wasmAvailable: true,
       }
     }
@@ -1233,7 +1382,7 @@ export async function runOfficeJob(
 
   const maxOutputBytes = req.maxOutputBytes ?? 128 * 1024 * 1024
   const timeoutMs = req.timeoutMs ?? 120_000
-  const assets = await loadWasmAssets(req.manifestUrl, onProgress)
+  const assets = await loadWasmAssets(req.source, onProgress)
 
   if (req.op === 'renderImages') {
     if (assets === null) {

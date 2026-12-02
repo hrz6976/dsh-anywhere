@@ -128,7 +128,7 @@ sw.addEventListener('fetch', (event) => {
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
   // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
-  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice(?:-data)?|ffmpeg-core)\.[a-f0-9]{16}\./.test(url.pathname)) return
+  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
   // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')

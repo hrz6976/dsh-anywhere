@@ -6,7 +6,7 @@
  * `soffice` WASM is deployed (falling back automatically to `reamkit` inside the sub-Worker otherwise).
  */
 import { isGuestPath, readRoutedFileBytes, writeRoutedFileBytes } from '../../vm/node-fs-router.ts'
-import { resolveOfficeManifestUrl, runOfficeWorker } from './index.ts'
+import { resolveOfficeSource, runOfficeWorker } from './index.ts'
 import {
   CONVERSION_FORMATS,
   IMAGE_FORMATS,
@@ -72,8 +72,8 @@ function extOf(path: string): string {
 }
 
 export async function discoverRuntime(): Promise<{ backend: 'wasm'; version: string }> {
-  const manifestUrl = await resolveOfficeManifestUrl()
-  const res = await runOfficeWorker({ op: 'discover', manifestUrl })
+  const source = await resolveOfficeSource()
+  const res = await runOfficeWorker({ op: 'discover', source })
   return { backend: 'wasm', version: res.version }
 }
 
@@ -99,9 +99,9 @@ export async function createConverter(options: ConverterOptions = {}) {
     if (operation === 'recalculate' && (!['xls', 'xlsx', 'ods'].includes(extension) || !['xlsx', 'ods'].includes(format))) {
       throw new OfficeWorkerError('unsupported-format', 'Recalculation requires XLS, XLSX, or ODS input and XLSX or ODS output.')
     }
-    const [input, manifestUrl] = await Promise.all([
+    const [input, source] = await Promise.all([
       readRoutedFileBytes(req.inputPath),
-      resolveOfficeManifestUrl(),
+      resolveOfficeSource(),
     ])
     if (input.byteLength === 0) {
       throw new OfficeWorkerError('invalid-document', 'Document must be a nonempty regular file.')
@@ -113,7 +113,7 @@ export async function createConverter(options: ConverterOptions = {}) {
     const res = await runOfficeWorker(
       {
         op: 'convert',
-        manifestUrl,
+        source,
         bytes: input,
         extension,
         format,
@@ -148,9 +148,9 @@ export async function createConverter(options: ConverterOptions = {}) {
       if (!(IMAGE_FORMATS as readonly string[]).includes(extension)) {
         throw new OfficeWorkerError('unsupported-format', `Unsupported image input: ${extension}.`)
       }
-      const [input, manifestUrl] = await Promise.all([
+      const [input, source] = await Promise.all([
         readRoutedFileBytes(req.inputPath),
-        resolveOfficeManifestUrl(),
+        resolveOfficeSource(),
       ])
       if (input.byteLength === 0) {
         throw new OfficeWorkerError('invalid-document', 'Document must be a nonempty regular file.')
@@ -161,7 +161,7 @@ export async function createConverter(options: ConverterOptions = {}) {
       const res = await runOfficeWorker(
         {
           op: 'renderImages',
-          manifestUrl,
+          source,
           bytes: input,
           extension,
           ...(req.pages !== undefined ? { pages: req.pages } : {}),

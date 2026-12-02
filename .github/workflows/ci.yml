@@ -22,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          lfs: true
           submodules: true
           persist-credentials: false
 

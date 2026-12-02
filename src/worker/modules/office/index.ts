@@ -13,16 +13,24 @@ import {
   type OfficeErrorCode,
   type OfficeJobRequest,
   type OfficeJobResponse,
+  type OfficeWasmSource,
 } from './runner.ts'
 
-export async function resolveOfficeManifestUrl(): Promise<string> {
+export async function resolveOfficeSource(): Promise<OfficeWasmSource | null> {
   const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
-  if (!isBrowserWorker) return ''
+  if (!isBrowserWorker) return null
   try {
     const manifest = await getDistroManifest()
-    return resolveDistrosUrl(manifest.libreoffice.manifest, self.location.href, manifest.distrosBase)
+    const fonts = manifest.packages.fonts
+    if (!manifest.libreoffice?.archive || !fonts) return null
+    return {
+      archiveUrl: resolveDistrosUrl(manifest.libreoffice.archive, self.location.href, manifest.distrosBase),
+      version: manifest.libreoffice.version,
+      fontArchiveUrl: resolveDistrosUrl(fonts.url, self.location.href, manifest.distrosBase),
+      fontArchiveSha256: fonts.sha256,
+    }
   } catch {
-    return ''
+    return null
   }
 }
 
@@ -54,12 +62,12 @@ export const isOfficeWorkerAlive = (): boolean => pool.isAlive()
 
 export function createOfficeCommands(opts: {
   readonly getFsClient: () => Promise<GuestFsClient>
-  readonly getManifestUrl?: () => Promise<string> | string
+  readonly getSource?: () => Promise<OfficeWasmSource | null> | OfficeWasmSource | null
   readonly workerEntryUrl?: string
 }): CommandsOption {
   return buildOfficeCommands({
     getFsClient: opts.getFsClient,
-    getManifestUrl: opts.getManifestUrl ?? resolveOfficeManifestUrl,
+    getSource: opts.getSource ?? resolveOfficeSource,
     runWorker: runOfficeWorker,
     ...(opts.workerEntryUrl !== undefined ? { workerEntryUrl: opts.workerEntryUrl } : {}),
   })

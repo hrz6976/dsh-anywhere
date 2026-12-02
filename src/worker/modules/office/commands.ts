@@ -19,11 +19,12 @@ import {
   type OfficeErrorCode,
   type OfficeJobRequest,
   type OfficeJobResponse,
+  type OfficeWasmSource,
 } from './runner.ts'
 
 export interface OfficeCommandsOptions {
   readonly getFsClient: () => Promise<GuestFsClient>
-  readonly getManifestUrl: () => Promise<string> | string
+  readonly getSource: () => Promise<OfficeWasmSource | null> | OfficeWasmSource | null
   readonly runWorker: <R extends OfficeJobRequest>(req: R, opts?: EphemeralRunOptions) => Promise<Extract<OfficeJobResponse, { op: R['op'] }>>
   readonly workerEntryUrl?: string
 }
@@ -55,7 +56,7 @@ function parseDsOfficeFlags(args: readonly string[]): { positionals: string[]; f
 }
 
 async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
-  const manifestUrl = await opts.getManifestUrl()
+  const source = await opts.getSource()
   const progress = createStderrProgressWriter(ctx.stderr)
   const workerOpts: EphemeralRunOptions = {
     transferInput: true,
@@ -74,7 +75,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     }
 
     if (command === 'capabilities') {
-      const disc = await opts.runWorker({ op: 'discover', manifestUrl }, workerOpts)
+      const disc = await opts.runWorker({ op: 'discover', source }, workerOpts)
       const payload = {
         runtime: { backend: disc.backend, version: disc.version },
         conversions: CONVERSION_FORMATS,
@@ -133,7 +134,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
       const res = await opts.runWorker(
         {
           op: 'renderImages',
-          manifestUrl,
+          source,
           bytes,
           extension,
           ...(pages !== undefined ? { pages } : {}),
@@ -187,7 +188,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     const res = await opts.runWorker(
       {
         op: 'convert',
-        manifestUrl,
+        source,
         bytes,
         extension,
         format,
@@ -218,7 +219,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
 }
 
 async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
-  const manifestUrl = await opts.getManifestUrl()
+  const source = await opts.getSource()
   const progress = createStderrProgressWriter(ctx.stderr)
   const workerOpts: EphemeralRunOptions = {
     transferInput: true,
@@ -229,7 +230,7 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
 
   const args = ctx.args
   if (args.includes('--version') || args.includes('-v')) {
-    const disc = await opts.runWorker({ op: 'discover', manifestUrl }, workerOpts)
+    const disc = await opts.runWorker({ op: 'discover', source }, workerOpts)
     await writeStreamBytes(ctx.stdout, encoder.encode(`LibreOffice 26.8.0.3 (${disc.backend} ${disc.version})\n`))
     return 0
   }
@@ -296,7 +297,7 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
       const res = await opts.runWorker(
         {
           op: 'convert',
-          manifestUrl,
+          source,
           bytes,
           extension,
           format: convertTo,
