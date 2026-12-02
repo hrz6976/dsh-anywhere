@@ -79,6 +79,9 @@ export interface DistroManifest {
     readonly archive: string
     readonly version: string
   }
+  readonly onnx: {
+    readonly wasm: string
+  }
 }
 
 declare const __DSH_RELAY__: string | undefined

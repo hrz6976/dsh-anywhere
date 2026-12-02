@@ -124,6 +124,21 @@ export default defineConfig([
     deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
     outputOptions: { codeSplitting: false },
   },
+  // 1d. Ephemeral ONNX Runtime Web sub-Worker (spawned lazily on first `onnx-run` / Python `onnxruntime` call)
+  {
+    entry: { 'onnx-worker': 'src/worker/modules/onnx/worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { codeSplitting: false },
+  },
   // 2. Pre-Cordis page bootstrap
   {
     entry: { bootstrap: 'src/page/bootstrap.ts' },

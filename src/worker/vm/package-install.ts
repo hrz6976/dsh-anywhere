@@ -31,6 +31,7 @@ export function packageLaunchers(packages: ToolPackages): string {
     '  [ -d /run/dsh-tools/fonts ] || /run/kw/bin/dsh-prepare fonts ;;',
     'esac',
     'export PYTHONHOME=/usr',
+    'export PYTHONPATH="/run/dsh-tools/site${PYTHONPATH:+:$PYTHONPATH}"',
     'exec "/run/dsh-tools/$pkg/usr/bin/$cmd" "$@"',
   ].join('\n')
   lines.push("printf '%s\n' " + quote(script) + ' > ' + launcher, 'chmod 755 ' + launcher)

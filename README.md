@@ -45,7 +45,7 @@ worker precaches the rest for offline use. Host modules remain in the VFS for sy
 
 The harness and the Linux VM share `/workspaces` and `/root/.dsh`. The host Worker stores both volumes in OPFS and mounts them into the VM over 9p. The rest of the guest's `/root` lives on its private ext4 disk. The guest uses `/tmp`, and the host uses the shared, boot-cleared `/root/.dsh/cache/tmp`.
 
-Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Alpine. Python and its native packages install on first use. LibreOffice and FFmpeg run in browser Workers and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths.
+Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Alpine. Python and its native packages install on first use. LibreOffice, FFmpeg, and ONNX Runtime Web (`onnx-run` and Python `import onnxruntime`) run in ephemeral browser Workers (ONNX uses WebGPU when available, otherwise Wasm SIMD) and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths.
 
 ### Known limitations
 

@@ -17,6 +17,7 @@ import {
 import { resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
+import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
@@ -278,6 +279,11 @@ async function bootOnce(): Promise<RunningVm> {
               fs: disk.promises,
               dropCaches,
             }),
+            ...createOnnxCommands({
+              fs: disk.promises,
+              dropCaches,
+              getWasmUrl: () => resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase),
+            }),
           },
           ...(net !== undefined ? { net } : {}),
           log: (line) => { console.info(`[unkernel] ${line}`) },
@@ -303,7 +309,7 @@ async function bootOnce(): Promise<RunningVm> {
     throw error
   }
   void kernel.exited.finally(() => URL.revokeObjectURL(alpineUrl)).catch(() => {})
-  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + packageLaunchers(manifest.packages)], { user: 'root' })
+  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + packageLaunchers(manifest.packages) + '\n' + onnxGuestInit()], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()
     throw new Error(`dsh-browser: Linux VM guest mount init failed (code=${String(init.exitCode)}): ${init.stderr}`)
@@ -368,7 +374,7 @@ export async function stopLinuxVm(): Promise<void> {
   if (pending !== null) {
     try { await pending } catch { /* boot already failed */ }
   }
-  await Promise.all([terminateFfmpegWorker(), terminateOfficeWorker()])
+  await Promise.all([terminateFfmpegWorker(), terminateOfficeWorker(), terminateOnnxWorker()])
   const current = active
   if (current === null) return
   active = null

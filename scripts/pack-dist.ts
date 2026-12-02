@@ -184,13 +184,16 @@ async function packLinuxVmAssets() {
     [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
   const coreFileName = keys['alpine-core.erofs']
   const coreBytes = statSync(join(DIST_DIR, coreFileName)).size
-  function ffmpegAsset(specifier: string, name: string) {
+  function packageAsset(specifier: string, name: string) {
     const file = fileURLToPath(import.meta.resolve(specifier))
     return publish(file, name, createHash('sha256').update(readFileSync(file)).digest('hex'))
   }
   const ffmpeg = {
-    coreJs: ffmpegAsset('@ffmpeg/core', 'ffmpeg-core.js'),
-    wasm: ffmpegAsset('@ffmpeg/core/wasm', 'ffmpeg-core.wasm'),
+    coreJs: packageAsset('@ffmpeg/core', 'ffmpeg-core.js'),
+    wasm: packageAsset('@ffmpeg/core/wasm', 'ffmpeg-core.wasm'),
+  }
+  const onnx = {
+    wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
   }
 
   // Read `version` from the first tar entry (`libreoffice.json`) without decompressing the full 126 MiB WASM.
@@ -240,6 +243,7 @@ async function packLinuxVmAssets() {
       index: keys['index.json'],
       ffmpeg,
       libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
+      onnx,
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
@@ -262,6 +266,7 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(outAssetDir, 'worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'onnx-worker.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')
   .slice(0, 12)
