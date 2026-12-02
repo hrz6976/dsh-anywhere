@@ -260,7 +260,8 @@ describe('Modular Ephemeral ONNX Runtime Web bridge', () => {
       [
         '-ec',
         `cp /workspaces/default/add.onnx /tmp/local-add.onnx && python3 -c '
-import numpy as np, onnxruntime as ort
+import importlib.metadata as m, numpy as np, onnxruntime as ort
+assert m.version("onnxruntime") == ort.__version__
 assert "CPUExecutionProvider" in ort.get_available_providers()
 sess = ort.InferenceSession("/tmp/local-add.onnx")
 assert [i.name for i in sess.get_inputs()] == ["X", "Y"]

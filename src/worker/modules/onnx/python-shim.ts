@@ -4,6 +4,8 @@
  * `onnxruntime-web` (WebGPU + Wasm SIMD) sub-Worker via `onnx-run`.
  */
 
+const ONNXRUNTIME_VERSION = '1.31.1'
+
 export const ONNXRUNTIME_SHIM_PY = `"""onnxruntime compatibility shim backed by dsh-browser's host onnxruntime-web (WebGPU + Wasm)."""
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-__version__ = "1.31.1-web"
+__version__ = "${ONNXRUNTIME_VERSION}"
 
 _SHARED_TMP = "/root/.dsh/cache/tmp"
 _SHARED_ROOTS = ("/workspaces", "/root/.dsh")
@@ -229,13 +231,23 @@ class InferenceSession:
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
+const ONNXRUNTIME_METADATA = [
+  'Metadata-Version: 2.1',
+  'Name: onnxruntime',
+  `Version: ${ONNXRUNTIME_VERSION}`,
+  'Summary: dsh-browser onnxruntime-web compatibility shim',
+  '',
+].join('\n')
+
 /**
- * Shell snippet run during VM init to install the pure-Python `onnxruntime` shim into
- * `/run/dsh-tools/site/onnxruntime/__init__.py`.
+ * Shell snippet run during VM init to install the pure-Python `onnxruntime` shim and its
+ * `.dist-info` metadata into `/run/dsh-tools/site/`.
  */
 export function onnxGuestInit(): string {
+  const distInfo = `/run/dsh-tools/site/onnxruntime-${ONNXRUNTIME_VERSION}.dist-info`
   return [
-    'mkdir -p /run/dsh-tools/site/onnxruntime',
+    `mkdir -p /run/dsh-tools/site/onnxruntime ${quote(distInfo)}`,
     `printf '%s' ${quote(ONNXRUNTIME_SHIM_PY)} > /run/dsh-tools/site/onnxruntime/__init__.py`,
+    `printf '%s' ${quote(ONNXRUNTIME_METADATA)} > ${quote(`${distInfo}/METADATA`)}`,
   ].join('\n')
 }
