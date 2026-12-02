@@ -292,7 +292,8 @@ const React = requireFromPrimitives('react') as { createElement: (type: unknown,
 const { renderToStaticMarkup } = requireFromPrimitives('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string }
 Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the classic `React.createElement` runtime.
 const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
-html = html.replace('<body>', '<body>' + bootScreen
+const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'utf8')
+html = html.replace('<body>', '<body>' + appShell + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
   .replace('IMAGE_URL', `./${imageName}`)
   .replace('STARTUP_BYTES', String(packResult.image.byteLength + linuxBytes))

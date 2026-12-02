@@ -1,0 +1,14 @@
+<div id="status-edge" aria-hidden="true"></div>
+<style>
+  /* iOS 26+ Home Screen apps blur the strip under the status bar unless WebKit's top-centre hit test finds a fixed,
+     near-full-width box with a background; the status bar then takes that box's background-color. This strip declares
+     the colour of the surface at the top and paints nothing: it is clipped to its (absent) text. A colour under 0.75
+     alpha is blended over the page background, so the mask colour reproduces a dimmed page. */
+  #status-edge { position:fixed; inset:0 0 auto; height:11px; z-index:2147483647; pointer-events:none; background-color:var(--dsw-alias-bg-base,#fff); -webkit-background-clip:text; background-clip:text }
+  body:has([aria-modal=true]) #status-edge { background-color:var(--dsw-alias-bg-mask-1) }
+  body:has([data-shortcut-modal=sidebar][aria-modal=true]) #status-edge { background-color:var(--dsw-specific-sidebar-fill) }
+  /* Narrow Settings is a full-viewport panel rather than a masked card (ui-settings-general SettingsRoot). */
+  @media (max-width:767px) { body:has([data-shortcut-modal=settings][aria-modal=true]) #status-edge { background-color:var(--dsw-alias-bg-layer-2) } }
+  /* The shell never scrolls the document by touch: no rubber band exposing the page edge, no grey tap flash. */
+  html { overscroll-behavior:none; -webkit-tap-highlight-color:transparent }
+</style>

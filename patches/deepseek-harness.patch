@@ -50,6 +50,48 @@ index b587f982bf..f5e9213ef8 100644
        <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
          {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
            phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
+diff --git a/packages/client/ui-layout/src/client/AppFrame.module.css b/packages/client/ui-layout/src/client/AppFrame.module.css
+index 9eabceee90..fb2948fefb 100644
+--- a/packages/client/ui-layout/src/client/AppFrame.module.css
++++ b/packages/client/ui-layout/src/client/AppFrame.module.css
+@@ -6,6 +6,12 @@
+   box-sizing: border-box;
+   overflow: hidden;
+   background: var(--dsw-alias-bg-base);
++  /* Under `viewport-fit=cover` the tracks stay inside the display cutout and
++     home-indicator insets. Vertical insets are padding, so the drawer and its
++     mask still reach the screen edges; horizontal insets are margins, so the
++     measured frame width stays the width the column solve divides. */
++  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
++  margin-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+ }
+ 
+ /* Only discrete collapse/expand and fold changes ease the tracks (the TSX holds
+@@ -236,6 +242,7 @@
+   z-index: 15;
+   display: flex;
+   align-items: center;
++  margin-top: env(safe-area-inset-top, 0px);
+   -webkit-app-region: no-drag;
+ }
+ 
+@@ -317,6 +324,7 @@
+   inset: 0 auto 0 0;
+   z-index: 71;
+   box-sizing: border-box;
++  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
+   border-right: none;
+   transform: translateX(0);
+   visibility: visible;
+@@ -390,7 +398,7 @@
+ 
+ .overlayLayer {
+   position: absolute;
+-  inset: 0;
++  inset: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+   z-index: 20;
+   pointer-events: none;
+ }
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
 index 223eb44cc4..d3d53069b7 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
