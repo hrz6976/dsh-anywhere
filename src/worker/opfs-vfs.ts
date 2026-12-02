@@ -153,15 +153,22 @@ function preloadPath(path: string): boolean {
     && !path.startsWith(DSH_HOME + '/cache/')
 }
 
+/**
+ * On reload the previous page's Worker still holds the lock until the browser finishes tearing it
+ * down, which can take seconds on a loaded machine, so wait for it before blaming another tab.
+ */
+const STORE_LOCK_WAIT_MS = 15_000
+
 async function lockStore(): Promise<() => Promise<void>> {
   const acquired = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
-  const request = navigator.locks.request(STORE, { ifAvailable: true }, async lock => {
-    if (!lock) throw new Error('dsh-browser: Close the other tab using this browser workspace and reload.')
+  const request = navigator.locks.request(STORE, { signal: AbortSignal.timeout(STORE_LOCK_WAIT_MS) }, async () => {
     acquired.resolve()
     await released.promise
   })
-  void request.catch(acquired.reject)
+  void request.catch((error: unknown) => acquired.reject(error instanceof DOMException && error.name === 'TimeoutError'
+    ? new Error('dsh-browser: Close the other tab using this browser workspace and reload.', { cause: error })
+    : error))
   await acquired.promise
   return async () => { released.resolve(); await request }
 }

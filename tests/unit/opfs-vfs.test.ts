@@ -82,8 +82,9 @@ class FakeOpfs {
     vi.stubGlobal('navigator', {
       storage: { getDirectory: async () => this.root },
       locks: {
-        request: async (_key: string, _options: unknown, cb: (lock: object | null) => Promise<void>) => {
-          if (this.locked) return await cb(null)
+        // A held lock behaves as if the caller's wait timed out.
+        request: async (_key: string, _options: unknown, cb: (lock: object) => Promise<void>) => {
+          if (this.locked) throw new DOMException('lock wait timed out', 'TimeoutError')
           this.locked = true
           try { await cb({}) }
           finally { this.locked = false }
