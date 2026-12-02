@@ -263,6 +263,7 @@ const outAssetDir = join(DIST_DIR, 'dsh-browser')
 const buildDigest = createHash('sha256')
   .update(readFileSync(imageOut))
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
+  .update(readFileSync(join(DIST_DIR, 'vm/epoxy.wasm')))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))
@@ -351,7 +352,7 @@ const { count, size, warnings } = await injectManifest({
     { url: versioned('./dsh-browser/worker.js'), revision: null },
     { url: `./${imageName}`, revision: null },
     { url: `./${indexKey}`, revision: null },
-    { url: './vm/distro-manifest.json', revision: buildDigest },
+    { url: versioned('./vm/distro-manifest.json'), revision: null },
   ],
   maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
 })

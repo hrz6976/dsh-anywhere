@@ -506,7 +506,7 @@ export function setNetworkConfigState(
 export function installWispFallbackFetch(): SmartFetchController {
   const nativeFetch = globalThis.fetch.bind(globalThis)
   const selfOrigin = self.location.origin
-  const wasmUrl = new URL('../vm/epoxy.wasm', self.location.href).href
+  const wasmUrl = new URL(`../vm/epoxy.wasm${self.location.search}`, self.location.href).href
   const controller = createSmartFetch({
     nativeFetch,
     selfOrigin,

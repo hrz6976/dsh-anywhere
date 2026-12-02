@@ -39,7 +39,8 @@ sw.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME)
     // Read distro-manifest.json first so immutable R2 precache entries resolve against distrosBase.
-    const manifestUrl = new URL('./vm/distro-manifest.json', sw.registration.scope)
+    const manifestEntry = MANIFEST.find(e => new URL(typeof e === 'string' ? e : e.url, sw.registration.scope).pathname.endsWith('/vm/distro-manifest.json'))
+    const manifestUrl = new URL(typeof manifestEntry === 'string' ? manifestEntry : manifestEntry?.url ?? './vm/distro-manifest.json', sw.registration.scope)
     let distrosBase = ''
     const manifestRes = await fetch(manifestUrl, { cache: 'no-cache' })
     if (!manifestRes.ok) throw new Error(`Precache failed for ${manifestUrl.pathname}: HTTP ${manifestRes.status}`)
@@ -128,7 +129,7 @@ sw.addEventListener('fetch', (event) => {
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
   // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
-  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core)\.[a-f0-9]{16}\./.test(url.pathname)) return
+  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
   // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')

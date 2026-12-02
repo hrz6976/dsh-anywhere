@@ -140,7 +140,7 @@ function assetUrl(relativePath: string): string {
 export async function getBootManifest(): Promise<DistroManifest> {
   if (cachedBootManifest !== null) return await cachedBootManifest
   cachedBootManifest = (async () => {
-    const res = await fetch(assetUrl('../vm/distro-manifest.json'))
+    const res = await fetch(assetUrl(`../vm/distro-manifest.json${self.location.search}`))
     if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
     return await res.json() as DistroManifest
   })()

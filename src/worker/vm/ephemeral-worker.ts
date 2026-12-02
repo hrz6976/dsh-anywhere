@@ -106,7 +106,7 @@ export function createEphemeralWorkerPool<Req, Res>(
       && typeof Worker === 'function'
 
     if (isBrowserWorker) {
-      const url = workerEntryUrl ?? new URL(poolOpts.browserScriptRelUrl, self.location.href).href
+      const url = workerEntryUrl ?? new URL(`${poolOpts.browserScriptRelUrl}${self.location.search}`, self.location.href).href
       const w = new Worker(url, { type: 'module', name: poolOpts.name })
       const state: ActiveWorker<Req, Res> = {
         handle: {
