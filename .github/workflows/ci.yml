@@ -19,6 +19,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      playwright: ${{ steps.playwright.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -67,6 +69,8 @@ jobs:
             !vendor/deepseek-harness/.git
 
       - run: npm ci
+      - id: playwright
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - run: npm run prebuilds:check
       - run: npm run typecheck
@@ -117,6 +121,10 @@ jobs:
   e2e:
     needs: build
     runs-on: ubuntu-24.04
+    # WebKit runs in Playwright's image, which ships the browser and its OS libraries: `install-deps`
+    # pulls ~140 MB from the runner's apt mirror and regularly stalls for 15+ minutes. Chrome stays
+    # on the host (empty container), which already has Google Chrome.
+    container: ${{ matrix.project == 'webkit' && format('mcr.microsoft.com/playwright:v{0}-noble', needs.build.outputs.playwright) || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -161,30 +169,6 @@ jobs:
       - name: Ensure Chrome
         if: matrix.project == 'chrome'
         run: command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
-
-      - name: Playwright version
-        if: matrix.project == 'webkit'
-        id: pw
-        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
-      - name: Restore WebKit browser cache
-        if: matrix.project == 'webkit'
-        id: webkit-cache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
-          path: ~/.cache/ms-playwright
-      - name: Install WebKit browser
-        if: matrix.project == 'webkit' && steps.webkit-cache.outputs.cache-hit != 'true'
-        run: npx playwright install webkit
-      - name: Save WebKit browser cache
-        if: matrix.project == 'webkit' && matrix.shard == 1 && steps.webkit-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
-        with:
-          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
-          path: ~/.cache/ms-playwright
-      - name: Install WebKit OS dependencies
-        if: matrix.project == 'webkit'
-        run: npx playwright install-deps webkit
 
       - run: npx playwright test --project ${{ matrix.project }} --shard=${{ matrix.shard }}/${{ matrix.shards }}
       - if: failure()
