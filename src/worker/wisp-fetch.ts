@@ -1,3 +1,4 @@
+import { DSH_HOME } from './opfs-vfs.ts'
 /**
  * Adaptive `fetch` transport for `dsh-host`:
  *
@@ -18,8 +19,7 @@ import { normalizeCustomWispUrl, resolveWispUrl, type NetworkConfigStatus } from
 
 export type OriginRouteMode = 'direct' | 'wisp'
 
-const NETWORK_CONFIG_FILE = 'home/network.json'
-const DEFAULT_VFS_ROOT = '/dsh'
+const NETWORK_CONFIG_FILE = DSH_HOME + '/network.json'
 
 export interface NetworkConfigVfs {
   existsSync(path: string): boolean
@@ -433,10 +433,6 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
 let activeController: SmartFetchController | null = null
 let customWispUrlState: string | null = null
 
-function configFilePath(root = DEFAULT_VFS_ROOT): string {
-  return `${root.replace(/\/+$/, '')}/${NETWORK_CONFIG_FILE}`
-}
-
 function defaultWorkerWispUrl(): string {
   return typeof self !== 'undefined' && typeof self.location?.origin === 'string'
     ? resolveWispUrl(self.location.origin)
@@ -457,10 +453,10 @@ export function getNetworkConfigStatus(): NetworkConfigStatus {
   }
 }
 
-/** Hydrate persisted custom Wisp proxy URL from `/dsh/home/network.json` before Cordis boots. */
-export function loadNetworkConfigState(vfs: NetworkConfigVfs, root = DEFAULT_VFS_ROOT): void {
+/** Hydrate persisted custom Wisp proxy URL from `/root/.dsh/network.json` before Cordis boots. */
+export function loadNetworkConfigState(vfs: NetworkConfigVfs): void {
   customWispUrlState = null
-  const path = configFilePath(root)
+  const path = NETWORK_CONFIG_FILE
   if (vfs.existsSync(path)) {
     try {
       const raw = vfs.readFileSync(path)
@@ -482,16 +478,15 @@ export function resetNetworkConfigState(): void {
   activeController?.setWispUrl(getEffectiveWispUrl())
 }
 
-/** Save or clear the custom Wisp proxy URL in `/dsh/home/network.json` and hot-swap active `fetch`. */
+/** Save or clear the custom Wisp proxy URL in `/root/.dsh/network.json` and hot-swap active `fetch`. */
 export function setNetworkConfigState(
   vfs: NetworkConfigVfs,
   rawWispUrl: string | null | undefined,
-  root = DEFAULT_VFS_ROOT,
 ): { status: NetworkConfigStatus; changed: boolean } {
   const normalized = normalizeCustomWispUrl(rawWispUrl)
   const prevEffective = getEffectiveWispUrl()
   customWispUrlState = normalized
-  const path = configFilePath(root)
+  const path = NETWORK_CONFIG_FILE
   if (normalized === null) {
     if (vfs.existsSync(path)) {
       try { vfs.unlinkSync(path) } catch { /* ignore */ }

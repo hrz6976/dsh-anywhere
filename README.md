@@ -41,24 +41,18 @@ Client plugins' published images and fonts live under `plugins/<package>/assets/
 startup archive. The browser requests them when the UI references them. After UI mount the service
 worker precaches the rest for offline use. Host modules remain in the VFS for synchronous imports.
 
-## Shell
+## Linux VM
 
-Every process the harness starts (the agent's `bash` tool, glob/grep's `rg`, the terminal panel) runs on
-[just-bash](https://github.com/vercel-labs/just-bash) in the host Worker (`src/worker/shell/`):
-`node:child_process` unwraps the sandbox's `landlock-run --ro … --rw … -- <argv>` and hands the script to
-just-bash with a `SandboxFileSystem` built from those grants — reads under ro∪rw, writes under rw, EACCES
-otherwise (which the sandbox plugin turns into its escalation prompt). Extensions are just-bash custom
-commands:
+The harness and the Linux VM share `/workspaces` and `/root/.dsh`. The host Worker stores both volumes in OPFS and mounts them into the VM over 9p. The rest of the guest's `/root` lives on its private ext4 disk. The guest uses `/tmp`, and the host uses the shared, boot-cleared `/root/.dsh/cache/tmp`.
 
-- `git` — isomorphic-git, through the sandbox fs; network via `<RELAY>/git`.
-- `python3` / `python` / `pip` run native Alpine Python inside the Linux guest. Interpreter startup
-  fetches the standard library. Importing bundled third-party modules or running pip fetches the package set.
-- `pdftotext` runs native Poppler and installs its PDF tools and fonts on demand.
-- `zip` / `unzip` / `gzip` / `gunzip` — built on `fflate`, through the sandbox fs (`tar` not yet added).
+Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Alpine. Python and its native packages install on first use. LibreOffice and FFmpeg run in browser Workers and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths.
 
-`curl` reaches anything the browser's CORS allows (just-bash's DNS-based private-IP guard is off: a browser
-cannot resolve DNS). The terminal's `node-pty` is a line-disciplined shim over the same shell. just-bash's own
-`js-exec`/`sqlite3` are Node-only and unavailable; `node` is not provided.
+### Known limitations
+
+- The single-vCPU VM can delay each 9p request by about 20 ms while another guest process uses the CPU. In the spike, Git clone and status on 9p exceeded 45 s beside a CPU-bound job, compared with 357 ms on ext4.
+- Shared mounts do not support writable shared mmap. Keep SQLite WAL, LMDB and writable NumPy memory maps on guest ext4.
+- The VM can follow symlinks to its private filesystem. Host file tools treat those targets as missing, and ZIP exports omit symlinks.
+- Existing browser profiles need a one-time site-data reset for the new layout. Export workspaces you want to keep before clearing site data.
 
 ## Browser-specific fixes on top of upstream
 
@@ -66,13 +60,12 @@ cannot resolve DNS). The terminal's `node-pty` is a line-disciplined shim over t
 |---|---|
 | `Symbol.dispose is not defined` creating sessions on Safari/iOS without explicit resource management | `src/shared/polyfills.ts`, loaded first in page and Worker |
 | Composer/drag-and-drop uploads failed (`ATTACHMENT_WRITE_FAILED`): VFS rejected numeric `open()` flags, `fs.constants` lacked `O_EXCL` | `patchNumericOpenFlags` in `src/worker/node-patches.ts` |
-| `glob`/`grep` tools: "ripgrep provider failure" — no `rg` in the Worker; shell had no loops | just-bash runs all shell work (its `rg`, bash syntax, coreutils, jq, curl) |
+| Ripgrep, shell tools and Git require native commands | Alpine executes them through unkernel |
 | Terminal: `os.userInfo` missing, `node-pty` unimplemented, `@xterm/headless` not packed | `node-patches.ts`, `pty.ts`, extra packer `entries` |
-| No git | `git` custom command on isomorphic-git, confined by the same sandbox fs |
 | Account sign-in crashed: `Buffer` lacked `base64url`, `crypto` lacked `timingSafeEqual` | `src/worker/node-patches.ts` |
 | Account sign-in: platform.deepseek.com has no CORS; OAuth needs a loopback redirect | relay + loopback callback rewrite + callback replay (`account-bridge.ts`, page and Worker) |
 | Installing plugins failed: bundles missing from the image | build packs every optional and connector bundle (except native-only Tencent Meeting) |
-| Settings edits lost on reload (`home/cordis.patch.yml` was not mirrored) | mirrored; restored only if it still carries the browser platform rows |
+| Browser platform settings and user overrides | Installed browser settings and shared user patches use separate Cordis layers |
 | Returning visitors kept a stale build | installed shell served from Cache Storage, with SW update checks; content-addressed VFS, Linux kernel and Alpine assets |
 | Floating "OPFS" pill covered the send button / plugin toggles and sat above dialogs | replaced by the native `browser-workspace` UI plugin |
 

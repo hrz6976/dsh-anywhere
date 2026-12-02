@@ -3,16 +3,46 @@
  * helpers used by host-bridged command modules (`ffmpeg`, `office`, etc.).
  */
 import type { HostCommandContext } from 'unkernel/web'
+import type { Vfs } from '#dsh-runtime/storage/types.ts'
+import { DSH_HOME, WORKSPACES, volume } from '../opfs-vfs.ts'
 
-const DEFAULT_WRITABLE_PREFIXES = [
-  '/workspaces',
-  '/tmp',
-  '/var/tmp',
-  '/data/home',
-  '/root',
-] as const
+const DEFAULT_WRITABLE_PREFIXES = [WORKSPACES, DSH_HOME]
 
-const READONLY_ATTACHMENT_PREFIX = '/dsh/home/attachments'
+export type SharedFileIO = Pick<Vfs['promises'], 'stat' | 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm'>
+
+export class OutsideSharedPathError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} is not on a shared path; copy it under /workspaces/ first`)
+  }
+}
+
+export function assertSharedPath(path: string): void {
+  if (!volume(path)) throw new OutsideSharedPathError(path)
+}
+
+export async function reportOutsideSharedPath(command: string, context: HostCommandContext, error: OutsideSharedPathError): Promise<number> {
+  await writeStreamBytes(context.stderr, new TextEncoder().encode(`${command}: ${error.message}\n`))
+  return 1
+}
+
+export async function statIfExists(fs: SharedFileIO, path: string) {
+  try { return await fs.stat(path) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+export async function writeSharedFile(fs: SharedFileIO, path: string, data: Uint8Array, options?: { mode?: number; mkdirp?: boolean }): Promise<void> {
+  if (options?.mkdirp) await fs.mkdir(parentGuestDir(path), { recursive: true })
+  const temp = `${path}.${crypto.randomUUID()}.tmp`
+  try {
+    await fs.writeFile(temp, data, { flag: 'wx', mode: options?.mode })
+    await fs.rename(temp, path)
+  } finally {
+    await fs.rm(temp, { force: true })
+  }
+}
 
 export function resolveGuestPath(cwd: string, rawPath: string): string {
   const base = rawPath.startsWith('/') ? rawPath : `${(cwd || '/').replace(/\/+$/, '')}/${rawPath}`
@@ -46,10 +76,8 @@ export function stemOfPath(absPath: string): string {
 }
 
 export function assertWritableGuestPath(absPath: string, env: Readonly<Record<string, string>>): void {
+  assertSharedPath(absPath)
   if (env.DSH_SANDBOX_MODE === 'read-only') {
-    throw new Error(`EROFS: Read-only file system: '${absPath}'`)
-  }
-  if (absPath === READONLY_ATTACHMENT_PREFIX || absPath.startsWith(`${READONLY_ATTACHMENT_PREFIX}/`)) {
     throw new Error(`EROFS: Read-only file system: '${absPath}'`)
   }
   const allowed: string[] = env.DSH_SANDBOX_ROOTS

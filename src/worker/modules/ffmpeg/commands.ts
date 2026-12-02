@@ -3,9 +3,8 @@
  */
 import type { CommandsOption, HostCommandContext } from 'unkernel/web'
 import type { EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
-import type { GuestFsClient } from '../../vm/fs-client.ts'
 import {
-  assertWritableGuestPath,
+  assertSharedPath, assertWritableGuestPath, OutsideSharedPathError, reportOutsideSharedPath, statIfExists, writeSharedFile, type SharedFileIO,
   createStderrProgressWriter,
   parentGuestDir,
   readStdinBytes,
@@ -15,7 +14,8 @@ import {
 import type { FfmpegRunRequest, FfmpegRunResponse, StagedFile } from './runner.ts'
 
 export interface FfmpegCommandsOptions {
-  readonly getFsClient: () => Promise<GuestFsClient>
+  readonly fs: SharedFileIO
+  readonly dropCaches: () => Promise<void>
   readonly getWasmUrls: () => Promise<{ readonly coreJsUrl: string; readonly wasmUrl: string }> | { readonly coreJsUrl: string; readonly wasmUrl: string }
   readonly runWorker: (req: FfmpegRunRequest, opts?: EphemeralRunOptions) => Promise<FfmpegRunResponse>
   readonly workerEntryUrl?: string
@@ -42,7 +42,7 @@ function candidatePathFromArg(tok: string): string | null {
 }
 
 async function stageInputs(
-  fs: GuestFsClient,
+  fs: SharedFileIO,
   cwd: string,
   tool: 'ffmpeg' | 'ffprobe',
   args: readonly string[],
@@ -59,10 +59,14 @@ async function stageInputs(
     if (raw === null) continue
     const abs = resolveGuestPath(cwd, raw)
     const isInput = prev === '-i' || /^-(?:filter_script(?::.*)?|filter_complex_script|attach)$/.test(prev ?? '')
-    const stat = await fs.stat(abs).catch(() => null)
-    if (stat?.type === 'file') {
+    const probeInput = tool === 'ffprobe' && prev !== '-o' && (/[/.]/.test(raw) || prev === undefined)
+    const outputArg = i === args.length - 1 && (tool === 'ffmpeg' || prev === '-o') && !isInput
+    if (isInput && format === 'lavfi') { format = ''; continue }
+    if (isInput || outputArg || probeInput) assertSharedPath(abs)
+    const stat = await statIfExists(fs, abs)
+    if (stat?.isFile()) {
       if (isInput || (tool === 'ffprobe' && prev !== '-o')) {
-        if (!fileMap.has(abs)) fileMap.set(abs, (await fs.read(abs)).bytes)
+        if (!fileMap.has(abs)) fileMap.set(abs, await fs.readFile(abs) as Uint8Array)
         if (prev === '-i' && format === 'concat') {
           const manifest = new TextDecoder().decode(fileMap.get(abs))
           for (const line of manifest.split(/\r?\n/)) {
@@ -70,16 +74,17 @@ async function stageInputs(
             if (!match) continue
             const name = match[1]!.replace(/'([^']*)'|\\(.)/g, (_, quoted, escaped) => quoted ?? escaped)
             const path = resolveGuestPath(parentGuestDir(abs), name)
-            if (!fileMap.has(path)) fileMap.set(path, (await fs.read(path)).bytes)
+            assertSharedPath(path)
+            if (!fileMap.has(path)) fileMap.set(path, await fs.readFile(path) as Uint8Array)
           }
         }
       } else {
         // Preserve FFmpeg's overwrite checks without reading the previous output.
         placeholders.add(abs)
       }
-    } else if (stat?.type === 'directory') {
+    } else if (stat?.isDirectory()) {
       dirSet.add(abs)
-    } else if ((await fs.stat(parentGuestDir(abs)).catch(() => null))?.type === 'directory') {
+    } else if ((await statIfExists(fs, parentGuestDir(abs)))?.isDirectory()) {
       dirSet.add(parentGuestDir(abs))
     }
     if (prev === '-i') format = ''
@@ -99,12 +104,13 @@ async function handleFfmpeg(
   ctx: HostCommandContext,
   opts: FfmpegCommandsOptions,
 ): Promise<number> {
-  const [fs, urls] = await Promise.all([opts.getFsClient(), opts.getWasmUrls()])
+  const { fs } = opts
   const cwd = resolveGuestPath('/', ctx.cwd || '/')
   const needsStdin = !ctx.isTTY.stdin && argsReadStdin(tool, ctx.args)
-  const [stdin, staged] = await Promise.all([
+  const [stdin, staged, urls] = await Promise.all([
     needsStdin ? readStdinBytes(ctx) : Promise.resolve(new Uint8Array(0)),
     stageInputs(fs, cwd, tool, ctx.args),
+    opts.getWasmUrls(),
   ])
 
   const effectiveArgs = tool === 'ffmpeg'
@@ -139,10 +145,9 @@ async function handleFfmpeg(
     await progress.flush()
   }
 
-  for (const out of res.outputs) {
-    assertWritableGuestPath(out.path, ctx.env)
-    await fs.writeAtomic(out.path, out.data, { mkdirp: true })
-  }
+  for (const out of res.outputs) assertWritableGuestPath(out.path, ctx.env)
+  for (const out of res.outputs) await writeSharedFile(fs, out.path, out.data, { mkdirp: true })
+  await opts.dropCaches()
 
   await Promise.all([
     writeStreamBytes(ctx.stdout, res.stdout),
@@ -152,8 +157,12 @@ async function handleFfmpeg(
 }
 
 export function buildFfmpegCommands(opts: FfmpegCommandsOptions): CommandsOption {
-  return {
-    ffmpeg: ctx => handleFfmpeg('ffmpeg', ctx, opts),
-    ffprobe: ctx => handleFfmpeg('ffprobe', ctx, opts),
+  const run = async (tool: 'ffmpeg' | 'ffprobe', ctx: HostCommandContext): Promise<number> => {
+    try { return await handleFfmpeg(tool, ctx, opts) }
+    catch (error) {
+      if (error instanceof OutsideSharedPathError) return await reportOutsideSharedPath(tool, ctx, error)
+      throw error
+    }
   }
+  return { ffmpeg: ctx => run('ffmpeg', ctx), ffprobe: ctx => run('ffprobe', ctx) }
 }

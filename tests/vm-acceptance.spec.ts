@@ -1,7 +1,7 @@
 /**
  * Layer 1 Acceptance Test #1 (per `010206-gpt-reviewed-filesystem-boundary.md`):
  *
- * Full UI session against a real Git workspace on guest ext4 (`/workspaces/default`):
+ * Full UI session against a real Git workspace on the shared OPFS mount (`/workspaces/default`):
  * 1. Seeds a Git repo with a committed file (`a.txt`), a second committed file (`b.txt`), and a
  *    pre-staged file (`staged.txt`) in the Git index.
  * 2. Runs a real agent turn that:
@@ -11,9 +11,7 @@
  * 3. Runs a second turn where `bash` mutates `a.txt` behind the model's back and verifies `ctx.fs`
  *    rejects a stale edit or requires fresh observation.
  * 4. Verifies `git diff --cached` still contains `staged.txt` intact (turn-end `workspace-changes`
- *    diff uses a private temporary index under `/tmp/dsh-guest` and never corrupts `.git/index`).
- * 5. Audits `vmSyncCallLog()` and asserts zero unexpected synchronous `fs.*Sync` calls touched
- *    guest roots (`/workspaces`, `/dsh/home/attachments`, `/tmp/dsh-guest`).
+ *    diff uses a private temporary index under `/root/.dsh/cache/tmp` and never corrupts `.git/index`).
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,7 +25,6 @@ interface AcceptanceWindow {
       stdout: string
       stderr: string
     }>
-    vmSyncCallLog(): Promise<{ calls: Array<{ op: string; path: string; caller: string }> }>
     vmStop(): Promise<{ stopped: boolean }>
     readFile(path: string): Promise<Uint8Array | null>
   }
@@ -124,7 +121,7 @@ async function send(page: Page, text: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-test('Layer 1 Acceptance #1: Git ext4 workspace, mixed ctx.fs + bash edits, index preservation, and zero guest sync calls', async ({ page, browserName }) => {
+test('Layer 1 Acceptance #1: Git workspace, mixed ctx.fs + bash edits, and index preservation', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
   test.setTimeout(120_000)
 
@@ -140,7 +137,7 @@ test('Layer 1 Acceptance #1: Git ext4 workspace, mixed ctx.fs + bash edits, inde
     ],
     // Turn 1 step 3: mutate a.txt via bash, then verify subsequent read sees bash's mutation
     [
-      { type: 'tool_use', id: 'sh2', name: 'bash', input: { description: 'external mutate a.txt', command: 'printf "external-line\\n" >> /workspaces/default/a.txt' } },
+      { type: 'tool_use', id: 'sh2', name: 'bash', input: { description: 'read the host edit and mutate a.txt', command: 'grep -q ALPHA_EDITED /workspaces/default/a.txt && printf "external-line\\n" >> /workspaces/default/a.txt' } },
     ],
     [
       { type: 'tool_use', id: 'r3', name: 'read', input: { file_path: '/workspaces/default/a.txt' } },
@@ -183,6 +180,7 @@ test('Layer 1 Acceptance #1: Git ext4 workspace, mixed ctx.fs + bash edits, inde
   expect(byId.get('r2')?.error).toBe(false)
   expect(byId.get('r2')?.text).toContain('from-bash')
   expect(byId.get('sh2')?.error).toBe(false)
+  expect(byId.get('sh2')?.error).toBe(false)
   expect(byId.get('r3')?.error).toBe(false)
   expect(byId.get('r3')?.text).toContain('ALPHA_EDITED')
   expect(byId.get('r3')?.text).toContain('external-line')
@@ -192,7 +190,7 @@ test('Layer 1 Acceptance #1: Git ext4 workspace, mixed ctx.fs + bash edits, inde
   await page.getByRole('button', { name: '查看 a.txt 的改动' }).waitFor({ timeout: 10_000 })
   await page.getByRole('button', { name: '查看 b.txt 的改动' }).waitFor({ timeout: 10_000 })
 
-  // Verify final ext4 file contents
+  // Verify final shared file contents
   const aText = await page.evaluate(async () => {
     const b = await (globalThis as unknown as AcceptanceWindow).__DSH_BROWSER__.readFile('/workspaces/default/a.txt')
     return b ? new TextDecoder().decode(b) : null
@@ -212,18 +210,6 @@ test('Layer 1 Acceptance #1: Git ext4 workspace, mixed ctx.fs + bash edits, inde
   expect(statusOut).toContain('A  staged.txt')
   expect(statusOut).toContain(' M a.txt')
   expect(statusOut).toContain(' M b.txt')
-
-  // Audit synchronous fs.*Sync calls on guest roots during the entire live session.
-  // Only `packages/boot/hmr`'s throwaway `dsh-hmr-clock-*` mtime probe touches `os.tmpdir()` synchronously;
-  // zero sync calls may ever touch `/workspaces`, `/dsh/home/attachments`, or any other guest path.
-  const syncLog = await page.evaluate(() =>
-    (globalThis as unknown as AcceptanceWindow).__DSH_BROWSER__.vmSyncCallLog(),
-  )
-  const unexpectedSyncCalls = syncLog.calls.filter(c => !c.path.startsWith('/tmp/dsh-guest/dsh-hmr-clock-'))
-  expect(
-    unexpectedSyncCalls,
-    `Unexpected fs.*Sync calls on guest roots: ${JSON.stringify(unexpectedSyncCalls)}`,
-  ).toEqual([])
 
   await page.evaluate(() => (globalThis as unknown as AcceptanceWindow).__DSH_BROWSER__.vmStop())
 })

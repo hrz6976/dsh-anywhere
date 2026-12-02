@@ -78,10 +78,7 @@ export function createBrowserApi(ctrl: ControlClient) {
       ...opts,
     }),
     vmStop: () => ctrl.call<{ stopped: boolean }>('vmStop'),
-    vmFsProbe: () => ctrl.call<Record<string, unknown>>('vmFsProbe'),
-    vmNodeFsProbe: () => ctrl.call<Record<string, unknown>>('vmNodeFsProbe'),
     vmRuntimeProbe: () => ctrl.call<Record<string, unknown>>('vmRuntimeProbe'),
-    vmSyncCallLog: () => ctrl.call<{ calls: Array<{ op: string; path: string; caller: string }> }>('vmSyncCallLog'),
   }
 }
 

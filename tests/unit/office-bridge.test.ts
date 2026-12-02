@@ -20,7 +20,7 @@ import {
 import type { OfficeWasmSource } from '../../src/worker/modules/office/runner.ts'
 import { packageCommands, packageLaunchers } from '../../src/worker/vm/package-install.ts'
 import { manifest, servePythonPackages } from './python-fixture.ts'
-import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
+import { shareVmWorkspace } from './shared-vm-fixture.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const OFFICE_WASM_SOURCE: OfficeWasmSource = {
@@ -33,24 +33,25 @@ const OFFICE_WASM_SOURCE: OfficeWasmSource = {
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
   let packages: Awaited<ReturnType<typeof servePythonPackages>>
-  let fsClient: GuestFsClient | null = null
+  let shared: Awaited<ReturnType<typeof shareVmWorkspace>>
 
   beforeAll(async () => {
     const { createKernel } = await import('unkernel/node')
     const corePath = resolve(join(ROOT, 'dist'), manifest.core)
     packages = await servePythonPackages()
     const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/dsh-browser', manifest.kernel)))
+    shared = await shareVmWorkspace()
     const kernel = await createKernel({
+      mounts: shared.mounts,
       kernel: wasmModule,
       cpus: 1,
       memoryMiB: 1024,
       distro: corePath,
 
       commands: { ...packageCommands(manifest.packages, packages.url, (): Pick<WorkerKernel, 'exec'> => kernel), ...createOfficeCommands({
-        getFsClient: async () => {
-          if (fsClient !== null) return fsClient
-          fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
-          return fsClient
+        fs: shared.fs,
+        dropCaches: async () => {
+          await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
         },
         getSource: () => OFFICE_WASM_SOURCE,
       }) },
@@ -59,7 +60,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
     })
     const init = await kernel.exec(
       'sh',
-      ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${packageLaunchers(manifest.packages)}\nmkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest`],
+      ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${packageLaunchers(manifest.packages)}`],
       { user: 'root' },
     )
     expect(init.exitCode, init.stderr).toBe(0)
@@ -68,8 +69,8 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
 
   afterAll(async () => {
     await terminateOfficeWorker()
-    if (fsClient !== null) await fsClient.close()
-    await vm.stop()
+    await vm?.stop()
+    await shared?.close()
     await packages.close()
   })
 
@@ -108,8 +109,8 @@ doc.save("/workspaces/default/report.docx")
     const convJson = JSON.parse(conv.stdout) as { outputPath: string }
     expect(convJson.outputPath).toBe('/workspaces/default/report.pdf')
 
-    const pdfHead = await fsClient!.read('/workspaces/default/report.pdf', { offset: 0, length: 5 })
-    expect(new TextDecoder().decode(pdfHead.bytes)).toBe('%PDF-')
+    const pdfHead = (await shared.fs.readFile('/workspaces/default/report.pdf') as Uint8Array).subarray(0, 5)
+    expect(new TextDecoder().decode(pdfHead)).toBe('%PDF-')
 
     // Extract text from generated PDF via Poppler's `pdftotext`
     const txt = await vm.exec('pdftotext', ['/workspaces/default/report.pdf', '-'], { user: 'root' })
@@ -123,10 +124,10 @@ doc.save("/workspaces/default/report.docx")
       { user: 'root', cwd: '/workspaces/default' },
     )
     expect(soffice.exitCode, soffice.stderr).toBe(0)
-    const sofficePdf = await fsClient!.read('/workspaces/default/out/report.pdf', { offset: 0, length: 5 })
-    expect(new TextDecoder().decode(sofficePdf.bytes)).toBe('%PDF-')
+    const sofficePdf = (await shared.fs.readFile('/workspaces/default/out/report.pdf') as Uint8Array).subarray(0, 5)
+    expect(new TextDecoder().decode(sofficePdf)).toBe('%PDF-')
 
-    // 5. Rejects writes to `/dsh/home/attachments` (`EROFS`) and falls back to `reamkit` when WASM source is null
+    // 5. Rejects writes to `/root/.dsh/attachments` (`EROFS`) and falls back to `reamkit` when WASM source is null
     const reamFallback = await runOfficeWorker(
       { op: 'discover', source: null },
       { idleMs: 120 },
@@ -136,11 +137,11 @@ doc.save("/workspaces/default/report.docx")
 
     const denied = await vm.exec(
       'dsoffice',
-      ['convert', '--input', 'report.docx', '--output', '/dsh/home/attachments/nope.pdf'],
+      ['convert', '--input', 'report.docx', '--output', '/tmp/nope.pdf'],
       { user: 'root', cwd: '/workspaces/default' },
     )
     expect(denied.exitCode).toBe(1)
-    expect(denied.stderr).toContain('EROFS')
+    expect(denied.stderr).toBe('dsoffice: /tmp/nope.pdf is not on a shared path; copy it under /workspaces/ first\n')
 
     // 6. Auto-terminates Office Worker after idleMs
     await runOfficeWorker({ op: 'discover', source: OFFICE_WASM_SOURCE }, { idleMs: 120 })
@@ -200,8 +201,8 @@ print("RECALC_VAL", wb["Budget"]["A3"].value)
     const renderManifest = JSON.parse(rendered.stdout) as { pageCount: number; images: Array<{ path: string; width: number }> }
     expect(renderManifest.pageCount).toBeGreaterThanOrEqual(1)
     expect(renderManifest.images[0]!.width).toBeGreaterThan(100)
-    const pngMagic = await fsClient!.read(renderManifest.images[0]!.path, { offset: 0, length: 8 })
-    expect(Array.from(pngMagic.bytes)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const pngMagic = (await shared.fs.readFile(renderManifest.images[0]!.path) as Uint8Array).subarray(0, 8)
+    expect(Array.from(pngMagic)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   })
 
   it('maps Calibri/Times/微软雅黑/宋体/楷体 to metric-compatible & CJK fonts in PDF and renders Chinese glyphs to PNG', async () => {

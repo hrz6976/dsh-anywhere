@@ -1,7 +1,7 @@
 /**
  * Layer 0.3b E2E verification for the packed `@dsh-browser/linux-runtime` Cordis plugin:
- * - `LinuxFileSystem` (`ctx.fs`): writeText, editText, patchText (with `@deepseek-ai/dsh-fs-patch`),
- *   stale-version rejection, guest `openat2` sandbox denial, single-RPC `listDir`, and `inotify` `watch()`
+ * - `SandboxedFileSystem` (`ctx.fs`): writeText, editText, patchText (with `@deepseek-ai/dsh-fs-patch`),
+ *   stale-version rejection, sandbox denial, directory listing, and a shared filesystem watch
  * - `LinuxSubprocessRuntime` (`ctx.subprocess`): `resolveExecutable`, `terminalEnvironment`,
  *   `spawn` (stdin/stdout/stderr + `terminate()`), and `spawnTerminal` (raw PTY + `resize` + exit)
  * - `LinuxSandboxProvider` (`ctx.sandbox`): fail-closed `SANDBOX_UNAVAILABLE` on stock Alpine (no bwrap)

@@ -2,13 +2,15 @@
  * `LinuxSubprocessRuntime` (`ctx.subprocess`): Cordis SubprocessRuntime backed by `unkernel` `kwtty`.
  *
  * - `spawn()`: synchronous handle return wrapping `kernel.spawn(..., { pty: false })` pipes,
- *   bounded tail-keep output collection with guest spill files under `/tmp/dsh-guest`, and
+ *   bounded tail-keep output collection with guest spill files under `/root/.dsh/cache/tmp`, and
  *   SIGTERM → graceMs → SIGKILL cancellation.
  * - `spawnTerminal()`: raw PTY over `kwtty` (`detachable: true`) with `unkernel.dev`-grade
  *   smoothness: 64 KiB pre-open input buffer, always-drain output loop yielding every 16 ms or
  *   256 KiB, and direct `resize()` / `SIGWINCH` forwarding.
  */
 import { Buffer } from 'node:buffer'
+import { appendFile, mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { PassThrough, Readable, Writable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
@@ -28,7 +30,7 @@ import type {
   SubprocessTerminalHandle,
   SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import { GUEST_ROOTS, execInVm, getGuestFsClient, getLinuxVm } from '@dsh-browser/vm-bridge'
+import { execInVm, getLinuxVm } from '@dsh-browser/vm-bridge'
 import type { Pty, Subprocess as UnkernelSubprocess } from 'unkernel/web'
 
 const SIGNAL_BY_NUM: Readonly<Record<number, NodeJS.Signals>> = {
@@ -43,7 +45,7 @@ const SIGNAL_BY_NUM: Readonly<Record<number, NodeJS.Signals>> = {
   20: 'SIGTSTP',
 }
 
-const DEFAULT_PATH = '/run/kw/bin:/data/home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+const DEFAULT_PATH = '/run/kw/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 const PTY_PREOPEN_MAX = 65536
 const PTY_YIELD_MS = 16
 const PTY_YIELD_BYTES = 256 * 1024
@@ -55,12 +57,12 @@ function signalName(num: number): NodeJS.Signals {
 function buildGuestEnv(overrides?: NodeJS.ProcessEnv): Record<string, string> {
   const base = scrubbedParentEnv()
   const out: Record<string, string> = {
-    HOME: '/data/home',
+    HOME: '/root',
     PATH: DEFAULT_PATH,
     TERM: 'xterm-256color',
     LANG: 'C.UTF-8',
-    TMPDIR: GUEST_ROOTS.tmp,
-    MPLCONFIGDIR: `${GUEST_ROOTS.tmp}/matplotlib`,
+    TMPDIR: '/tmp',
+    MPLCONFIGDIR: '/tmp/matplotlib',
   }
   for (const [k, v] of Object.entries(base)) {
     if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && k !== 'TMPDIR') out[k] = v
@@ -115,12 +117,11 @@ class TailCollector implements SubprocessOutputReader {
       const slice = copy.byteLength <= remaining ? copy : copy.subarray(0, remaining)
       this.spillBytes += slice.byteLength
       this.spillChain = this.spillChain.then(async () => {
-        const fs = await getGuestFsClient()
         if (this.spillPath === undefined) {
-          const dir = await fs.mkdtemp(`${GUEST_ROOTS.tmp}/${this.spillPrefix}-`)
+          const dir = await mkdtemp(`${tmpdir()}/${this.spillPrefix}-`)
           this.spillPath = `${dir}/output.log`
         }
-        await fs.append(this.spillPath, slice)
+        await appendFile(this.spillPath, slice)
       }).catch(() => { this.spillFailed = true })
     }
   }

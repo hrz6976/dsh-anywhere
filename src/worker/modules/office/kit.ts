@@ -5,7 +5,8 @@
  * while supporting full `render`, `convert`, `recalculate`, and `renderImages` when single-threaded
  * `soffice` WASM is deployed (falling back automatically to `reamkit` inside the sub-Worker otherwise).
  */
-import { isGuestPath, readRoutedFileBytes, writeRoutedFileBytes } from '../../vm/node-fs-router.ts'
+import { requireActiveVfs } from '#dsh-runtime/storage/active.ts'
+import { writeSharedFile } from '../../vm/guest-paths.ts'
 import { resolveOfficeSource, runOfficeWorker } from './index.ts'
 import {
   CONVERSION_FORMATS,
@@ -100,7 +101,7 @@ export async function createConverter(options: ConverterOptions = {}) {
       throw new OfficeWorkerError('unsupported-format', 'Recalculation requires XLS, XLSX, or ODS input and XLSX or ODS output.')
     }
     const [input, source] = await Promise.all([
-      readRoutedFileBytes(req.inputPath),
+      requireActiveVfs().promises.readFile(req.inputPath) as Promise<Uint8Array>,
       resolveOfficeSource(),
     ])
     if (input.byteLength === 0) {
@@ -123,10 +124,10 @@ export async function createConverter(options: ConverterOptions = {}) {
         maxOutputBytes,
         timeoutMs,
       },
-      { signal, transferInput: isGuestPath(req.inputPath) },
+      { signal, transferInput: true },
     )
     signal?.throwIfAborted()
-    await writeRoutedFileBytes(req.outputPath, res.output)
+    await writeSharedFile(requireActiveVfs().promises, req.outputPath, res.output, { mkdirp: true })
     return { backend: 'wasm', missingFonts: res.missingFonts }
   }
 
@@ -149,7 +150,7 @@ export async function createConverter(options: ConverterOptions = {}) {
         throw new OfficeWorkerError('unsupported-format', `Unsupported image input: ${extension}.`)
       }
       const [input, source] = await Promise.all([
-        readRoutedFileBytes(req.inputPath),
+        requireActiveVfs().promises.readFile(req.inputPath) as Promise<Uint8Array>,
         resolveOfficeSource(),
       ])
       if (input.byteLength === 0) {
@@ -174,14 +175,14 @@ export async function createConverter(options: ConverterOptions = {}) {
           maxOutputBytes,
           timeoutMs,
         },
-        { signal, transferInput: isGuestPath(req.inputPath) },
+        { signal, transferInput: true },
       )
       signal?.throwIfAborted()
       const outBase = req.outputDir.replace(/\/+$/, '')
       const images: RenderedImage[] = []
       for (const item of res.images) {
         const filePath = `${outBase}/${item.meta.fileName}`
-        await writeRoutedFileBytes(filePath, item.png, 0o600)
+        await writeSharedFile(requireActiveVfs().promises, filePath, item.png, { mode: 0o600, mkdirp: true })
         const { fileName: _fn, ...rest } = item.meta
         images.push({ ...rest, path: filePath })
       }
@@ -197,7 +198,7 @@ export async function createConverter(options: ConverterOptions = {}) {
         images,
         missingFonts: res.missingFonts,
       }
-      await writeRoutedFileBytes(`${outBase}/manifest.json`, encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`), 0o600)
+      await writeSharedFile(requireActiveVfs().promises, `${outBase}/manifest.json`, encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`), { mode: 0o600, mkdirp: true })
       return manifest
     },
     async close() {

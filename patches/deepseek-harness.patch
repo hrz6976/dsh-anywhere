@@ -1,3 +1,43 @@
+diff --git a/packages/client/file-upload/src/http-route.ts b/packages/client/file-upload/src/http-route.ts
+index b03c4b9562..dedd28bd9e 100644
+--- a/packages/client/file-upload/src/http-route.ts
++++ b/packages/client/file-upload/src/http-route.ts
+@@ -37,7 +37,7 @@ export async function handleFileUploadHttp(service: FileUploads, request: Reques
+   const imageMediaType = url.searchParams.get('mediaType') ?? undefined
+   const upload = {
+     sessionId: brandString<SessionId>(sessionId),
+-    data: requestBodyChunks(request.body),
++    data: requestBodyChunks(request.body, imageMediaType === undefined),
+     signal: request.signal,
+     ...(name === undefined ? {} : { name }),
+   }
+@@ -71,8 +71,25 @@ export async function handleFileUploadHttp(service: FileUploads, request: Reques
+   })
+ }
+ 
+-async function* requestBodyChunks(body: ReadableStream<Uint8Array> | null): AsyncIterable<Uint8Array> {
++async function* requestBodyChunks(body: ReadableStream<Uint8Array> | null, reuseBuffer: boolean): AsyncIterable<Uint8Array> {
+   if (body === null) return
++  if (reuseBuffer) {
++    let reader: ReadableStreamBYOBReader | undefined
++    try { reader = body.getReader({ mode: 'byob' }) }
++    catch (error) { if (!(error instanceof TypeError)) throw error }
++    if (reader !== undefined) {
++      // The file store hashes and writes each chunk before requesting the next one.
++      let buffer = new ArrayBuffer(256 * 1024)
++      try {
++        for (;;) {
++          const { done, value } = await reader.read(new Uint8Array(buffer))
++          if (done) return
++          buffer = value.buffer as ArrayBuffer
++          yield value
++        }
++      } finally { reader.releaseLock() }
++    }
++  }
+   const reader = body.getReader()
+   try {
+     while (true) {
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
 index b587f982bf..f5e9213ef8 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
@@ -75,10 +115,10 @@ index c064fb294c..56a0269939 100644
      return false
    }
 diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
-index da54248946..52c1c647cc 100644
+index da54248946..508b257bf2 100644
 --- a/packages/experimental/webworker-packer/src/pack.ts
 +++ b/packages/experimental/webworker-packer/src/pack.ts
-@@ -104,6 +104,8 @@ export interface PackOptions {
+@@ -104,12 +104,15 @@ export interface PackOptions {
    readonly workspaces: ReadonlyMap<string, string>
    /** Directory Node-style dependency resolution walks up from for the roster. */
    readonly resolveFrom: string
@@ -87,7 +127,14 @@ index da54248946..52c1c647cc 100644
    /** Config trees to copy in beside the composition. */
    readonly configTrees?: readonly ConfigTree[]
    /** Empty directories to create; defaults to `home/`, `workspace/`, `tmp/`. */
-@@ -572,8 +574,15 @@ function materialize(
+   readonly emptyDirectories?: readonly string[]
+   /** Patch rows written to {@link HOME_PATCH_PATH}, which the image's app-boot reads as the home layer. */
+   readonly homePatch?: readonly PatchOptions[]
++  readonly platformPatch?: readonly PatchOptions[]
+   /**
+    * Patch rows written to {@link profilePatchPath} for {@link profile}: the editable profile layer the image's app-boot
+    * reads after the bundle layers and before the home layer.
+@@ -572,8 +575,15 @@ function materialize(
        // minus the workspace exclude table (no sources, no dist: the page
        // serves its own assets).
        const published = Array.isArray(manifest.files) ? publishedFilter(manifest.files) : undefined
@@ -105,6 +152,16 @@ index da54248946..52c1c647cc 100644
      } else {
        collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
      }
+@@ -722,6 +732,9 @@ export function packVfsImage(options: PackOptions): PackResult {
+     }
+     files[`node_modules/${installation.name}/package.json`] = readFileSync(installation.manifest)
+   }
++  if (options.platformPatch !== undefined) {
++    files['config/browser-platform.patch.yml'] = encoder.encode(stringifyEntryYaml(options.platformPatch))
++  }
+   if (options.homePatch !== undefined && options.homePatch.length > 0) {
+     files[HOME_PATCH_PATH] = encoder.encode(stringifyEntryYaml(options.homePatch))
+   }
 diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
 index 788120c22d..b0d760d608 100644
 --- a/packages/experimental/webworker-runtime/src/index.ts
@@ -117,15 +174,484 @@ index 788120c22d..b0d760d608 100644
 +  type VfsFileHandle, type VfsMutation, type VfsMutationListener, type VfsMutationSink,
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
+index 15473542d4..1aba735faf 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
+@@ -8,9 +8,7 @@ import { sha256, sha512 } from '@noble/hashes/sha2.js'
+ import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
+ import { Buffer } from 'buffer'
+ 
+-type Hasher = (input: Uint8Array) => Uint8Array
+-
+-const HASHERS: Record<string, Hasher> = {
++const HASHERS: Partial<Record<string, typeof sha1 | typeof sha256 | typeof sha512>> = {
+   sha1,
+   sha256,
+   sha512,
+@@ -37,25 +35,19 @@ export interface Hash {
+  * @returns the streaming hash face.
+  */
+ export function createHash(algorithm: string): Hash {
+-  const hasher = HASHERS[algorithm.toLowerCase().replace('-', '')]
++  const name = algorithm.toLowerCase().replace('-', '')
++  const hasher = Object.hasOwn(HASHERS, name) ? HASHERS[name] : undefined
+   if (hasher === undefined) {
+     throw new Error(`web-preview: node:crypto.createHash("${algorithm}") is not available in the worker host`)
+   }
+-  const chunks: Uint8Array[] = []
++  const state = hasher.create()
+   const hash: Hash = {
+     update(data) {
+-      chunks.push(toBytes(data))
++      state.update(toBytes(data))
+       return hash
+     },
+     digest(encoding?: 'hex' | 'base64') {
+-      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+-      const joined = new Uint8Array(total)
+-      let at = 0
+-      for (const chunk of chunks) {
+-        joined.set(chunk, at)
+-        at += chunk.byteLength
+-      }
+-      const digest = Buffer.from(hasher(joined))
++      const digest = Buffer.from(state.digest())
+       return (encoding === undefined ? digest : digest.toString(encoding)) as Buffer & string
+     },
+   }
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
+index 60230e2651..e5fe14fa7d 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
+@@ -150,7 +150,26 @@ export const __esModule = true
+  * statics (`once`, `on`, `getEventListeners`, `errorMonitor`) that no worker
+  * caller registers through.
+  */
+-type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter'>> & Record<'EventEmitter', unknown>
++type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter' | 'once'>> & Record<'EventEmitter' | 'once', unknown>
++
++/** Wait for the named event or reject on error/cancellation. */
++export function once(emitter: Pick<EventEmitter, 'on' | 'off'>, event: string, options?: { signal?: AbortSignal }): Promise<unknown[]> {
++  const signal = options?.signal
++  return new Promise((resolve, reject) => {
++    const cleanup = (): void => {
++      emitter.off(event, ready)
++      emitter.off('error', failed)
++      signal?.removeEventListener('abort', aborted)
++    }
++    const ready = (...args: unknown[]): void => { cleanup(); resolve(args) }
++    const failed = (error: unknown): void => { cleanup(); reject(error) }
++    const aborted = (): void => { failed(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError')) }
++    if (signal?.aborted) { aborted(); return }
++    emitter.on(event, ready)
++    if (event !== 'error') emitter.on('error', failed)
++    signal?.addEventListener('abort', aborted, { once: true })
++  })
++}
+ 
+ /** CommonJS default export: the members `require()` hands a caller of this module. */
+-export default { EventEmitter } satisfies NodeFace
++export default { EventEmitter, once } satisfies NodeFace
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
+index 1bf8ed270b..2622e5df7e 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
+@@ -18,6 +18,13 @@ import {
+ 
+ const vfs = (): Vfs => requireActiveVfs()
+ 
++async function prepared<T>(path: string, flags: string, operation: () => T): Promise<T> {
++  const store = vfs()
++  if (store.prepare !== undefined) return await store.prepare(path, flags, operation)
++  await store.whenReadable(path)
++  return operation()
++}
++
+ export { FSWatcher, StatWatcher, unwatchFile, watch, watchFile }
+ 
+ type PathArg = string | URL | Uint8Array
+@@ -51,18 +58,18 @@ export class Dirent {
+   readonly name: string
+   /** Directory this entry was listed from. */
+   readonly parentPath: string
+-  private readonly file: boolean
++  private readonly kind: 'file' | 'dir' | 'symlink'
+ 
+   /**
+    * Build one directory entry.
+    * @param name - entry name.
+    * @param parentPath - directory holding it.
+-   * @param file - whether the entry is a regular file.
++   * @param kind - entry kind.
+    */
+-  constructor(name: string, parentPath: string, file: boolean) {
++  constructor(name: string, parentPath: string, kind: 'file' | 'dir' | 'symlink') {
+     this.name = name
+     this.parentPath = parentPath
+-    this.file = file
++    this.kind = kind
+   }
+ 
+   /**
+@@ -70,7 +77,7 @@ export class Dirent {
+    * @returns Whether the entry is a regular file.
+    */
+   isFile(): boolean {
+-    return this.file
++    return this.kind === 'file'
+   }
+ 
+   /**
+@@ -78,15 +85,14 @@ export class Dirent {
+    * @returns Whether the entry is a directory.
+    */
+   isDirectory(): boolean {
+-    return !this.file
++    return this.kind === 'dir'
+   }
+ 
+   /**
+-   * Symlink test, answered from the image's own shape.
+-   * @returns False — the image is materialized without symlinks.
++   * @returns Whether the entry is a symbolic link.
+    */
+   isSymbolicLink(): boolean {
+-    return false
++    return this.kind === 'symlink'
+   }
+ }
+ 
+@@ -199,11 +205,11 @@ export function chmodSync(path: PathArg, mode: number | string): void {
+  * @returns the stats, in the plain or BigInt shape.
+  */
+ export function lstatSync(path: PathArg, options?: VfsStatOptions): VfsStats | VfsBigIntStats {
+-  return statSync(path, options)
++  return vfs().lstatSync?.(asPath(path), options) ?? statSync(path, options)
+ }
+ 
+ /**
+- * Read link stats through Node's callback form; this symlink-free VFS delegates to stat.
++ * Read link stats through Node's callback form.
+  * @param path - Path to stat.
+  * @param optionsOrCallback - Stat options or the completion callback.
+  * @param maybeCallback - Completion callback when options are present.
+@@ -213,7 +219,14 @@ export function lstat(
+   optionsOrCallback: VfsStatOptions | ((error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void),
+   maybeCallback?: (error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void,
+ ): void {
+-  stat(path, optionsOrCallback, maybeCallback)
++  const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
++  const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback
++  queueMicrotask(() => {
++    let result: VfsStats | VfsBigIntStats
++    try { result = lstatSync(path, options) }
++    catch (error) { callback(error as NodeJS.ErrnoException); return }
++    callback(null, result)
++  })
+ }
+ 
+ /**
+@@ -255,9 +268,25 @@ export function readdirSync(
+   options?: { withFileTypes?: boolean } | BufferEncoding | null,
+ ): string[] | Dirent[] {
+   const target = asPath(path)
+-  const names = vfs().readdirSync(target)
+-  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return names
+-  return names.map(name => new Dirent(name, target, vfs().statSync(`${target}/${name}`).isFile()))
++  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return vfs().readdirSync(target)
++  const entries = vfs().readdirSync(target, { withFileTypes: true }) as import('../../../storage/types.ts').VfsDirent[]
++  return entries.map(entry => new Dirent(entry.name, target, entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'dir' : 'file'))
++}
++
++function unsupportedLink(path: string): never {
++  throw Object.assign(new Error(`EOPNOTSUPP: '${path}'`), { code: 'EOPNOTSUPP', path })
++}
++
++export function readlinkSync(path: PathArg): string {
++  const target = asPath(path)
++  return vfs().readlinkSync?.(target) ?? unsupportedLink(target)
++}
++
++export function symlinkSync(target: PathArg, path: PathArg): void {
++  const store = vfs()
++  const name = asPath(path)
++  if (!store.symlinkSync) unsupportedLink(name)
++  store.symlinkSync(asPath(target), name)
+ }
+ 
+ /**
+@@ -398,7 +427,9 @@ export function writeSync(fd: number, data: string | Uint8Array): number {
+  * @param fd - descriptor.
+  */
+ export function closeSync(fd: number): void {
+-  if (!openFiles.delete(fd)) fileOf(fd, 'close')
++  const { file } = fileOf(fd, 'close')
++  openFiles.delete(fd)
++  file.close?.()
+ }
+ 
+ /**
+@@ -482,7 +513,10 @@ export function openHandleSync(path: PathArg, flags = 'r', mode?: number): FileH
+     close: async () => {
+       if (closed) return
+       closed = true
+-      if (fd !== -1) closeSync(fd)
++      if (fd === -1) return
++      const { file } = descriptor('close')
++      closeSync(fd)
++      if (file.writable && file.close !== undefined) await vfs().flush()
+     },
+   }
+ }
+@@ -616,16 +650,9 @@ export class ReadStream extends Readable {
+       callback(abortError(this.signal.reason))
+       return
+     }
+-    // A file a lazy archive supplies opens once its archive arrived.
+-    const arrival = vfs().whenReadable(this.path)
+-    if (arrival === undefined) {
++    void prepared(this.path, this.flags, () => {
+       openReadDescriptor(this, this.path, this.flags, callback)
+-      return
+-    }
+-    arrival.then(
+-      () => { openReadDescriptor(this, this.path, this.flags, callback) },
+-      (error: unknown) => { callback(error as Error) },
+-    )
++    }).catch((error: unknown) => { callback(error as Error) })
+   }
+ 
+   override _read(size: number): void {
+@@ -707,19 +734,15 @@ export class WriteStream extends Writable {
+       callback(abortError(this.signal.reason))
+       return
+     }
+-    let fd: number
+-    try {
+-      fd = openSync(this.path, this.flags, this.mode)
+-    } catch (error) {
+-      callback(error as Error)
+-      return
+-    }
+-    this.fd = fd
+-    if (this.start !== undefined) fileOf(fd, 'write').position = this.start
+-    this.pending = false
+-    callback()
+-    this.emit('open', fd)
+-    this.emit('ready')
++    void prepared(this.path, this.flags, () => {
++      const fd = openSync(this.path, this.flags, this.mode)
++      this.fd = fd
++      if (this.start !== undefined) fileOf(fd, 'write').position = this.start
++      this.pending = false
++      callback()
++      this.emit('open', fd)
++      this.emit('ready')
++    }).catch((error: unknown) => { callback(error as Error) })
+   }
+ 
+   override _write(
+@@ -810,8 +833,7 @@ export function opendirSync(path: PathArg): Dir {
+  */
+ export const promises = {
+   readFile: async (path: PathArg, options?: EncodingOption): Promise<Buffer | string> => {
+-    await vfs().whenReadable(asPath(path))
+-    return readFileSync(path, options)
++    return await prepared(asPath(path), 'r', () => readFileSync(path, options))
+   },
+   writeFile: async (
+     path: PathArg,
+@@ -820,15 +842,19 @@ export const promises = {
+   ): Promise<void> => {
+     const flag = typeof options === 'object' && options !== null ? options.flag : undefined
+     const mode = typeof options === 'object' && options !== null ? options.mode : undefined
+-    if (flag !== undefined && flag.includes('x') && existsSync(path)) {
+-      const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
+-      error.code = 'EEXIST'
+-      throw error
+-    }
+-    if (flag !== undefined && flag.startsWith('a')) appendFileSync(path, data)
+-    else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
++    await prepared(asPath(path), flag ?? 'w', () => {
++      if (flag !== undefined && flag.includes('x') && existsSync(path)) {
++        const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
++        error.code = 'EEXIST'
++        throw error
++      }
++      if (flag?.startsWith('a')) appendFileSync(path, data)
++      else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
++    })
++  },
++  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => {
++    await prepared(asPath(path), 'a', () => appendFileSync(path, data))
+   },
+-  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => { appendFileSync(path, data) },
+   mkdir: async (path: PathArg, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined> => mkdirSync(path, options),
+   mkdtemp: async (prefix: string): Promise<string> => mkdtempSync(prefix),
+   readdir: async (
+@@ -838,11 +864,36 @@ export const promises = {
+   stat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => statSync(path, options),
+   lstat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => lstatSync(path, options),
+   realpath: async (path: PathArg): Promise<string> => realpathSync(path),
++  readlink: async (path: PathArg): Promise<string> => readlinkSync(path),
++  symlink: async (target: PathArg, path: PathArg): Promise<void> => { symlinkSync(target, path) },
+   rm: async (path: PathArg, options?: { recursive?: boolean; force?: boolean }): Promise<void> => { rmSync(path, options) },
+   unlink: async (path: PathArg): Promise<void> => { unlinkSync(path) },
+   rename: async (from: PathArg, to: PathArg): Promise<void> => { renameSync(from, to) },
+   access: async (path: PathArg): Promise<void> => { accessSync(path) },
+   chmod: async (path: PathArg, mode: number | string): Promise<void> => { chmodSync(path, mode) },
++  copyFile: async (from: PathArg, to: PathArg, mode = 0): Promise<void> => {
++    const source = await promises.open(from)
++    try {
++      const stat = await source.stat({ bigint: true }) as VfsBigIntStats
++      if (!(mode & constants.COPYFILE_EXCL)) {
++        try {
++          const existing = statSync(to, { bigint: true }) as VfsBigIntStats
++          if (stat.dev === existing.dev && stat.ino === existing.ino) return
++        } catch (error) {
++          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
++        }
++      }
++      const target = await promises.open(to, mode & constants.COPYFILE_EXCL ? 'wx' : 'w', Number(stat.mode) & 0o777)
++      try {
++        const block = new Uint8Array(64 * 1024)
++        for (;;) {
++          const { bytesRead } = await source.read(block)
++          if (bytesRead === 0) break
++          await target.write(block.subarray(0, bytesRead))
++        }
++      } finally { await target.close() }
++    } finally { await source.close() }
++  },
+   cp: async (from: PathArg, to: PathArg): Promise<void> => {
+     const source = asPath(from)
+     const target = asPath(to)
+@@ -852,18 +903,16 @@ export const promises = {
+       return
+     }
+     mkdirSync(dirname(target), { recursive: true })
+-    await vfs().whenReadable(source)
+-    writeFileSync(target, bytesOf(source))
++    await promises.copyFile(source, target)
+   },
+   // The VFS keeps both names attached to one file identity until either name is removed.
+   link: async (from: PathArg, to: PathArg): Promise<void> => { linkSync(from, to) },
+-  open: async (path: PathArg, flags?: string, mode?: number): Promise<FileHandle> => {
+-    await vfs().whenReadable(asPath(path))
+-    return openHandleSync(path, flags, mode)
++  open: async (path: PathArg, flags = 'r', mode?: number): Promise<FileHandle> => {
++    return await prepared(asPath(path), flags, () => openHandleSync(path, flags, mode))
+   },
+   opendir: async (path: PathArg): Promise<Dir> => opendirSync(path),
+   truncate: async (path: PathArg, length = 0): Promise<void> => {
+-    vfs().truncateSync(asPath(path), length)
++    await prepared(asPath(path), 'r+', () => vfs().truncateSync(asPath(path), length))
+   },
+   watch: watchAsync,
+   constants,
+@@ -885,6 +934,7 @@ type OwnSignature =
+   | 'constants' | 'promises' | 'Dirent' | 'FSWatcher' | 'StatWatcher' | 'ReadStream' | 'WriteStream'
+   | 'readFileSync' | 'writeFileSync' | 'appendFileSync' | 'statSync' | 'lstatSync' | 'realpathSync' | 'realpath'
+   | 'readdirSync' | 'mkdirSync' | 'mkdtempSync' | 'rmSync' | 'opendirSync'
++  | 'readlinkSync' | 'symlinkSync'
+   | 'openSync' | 'readSync' | 'writeSync' | 'stat' | 'lstat' | 'watch' | 'watchFile' | 'unwatchFile'
+   | 'createReadStream' | 'createWriteStream'
+ 
+@@ -899,7 +949,7 @@ type NodeFace = Partial<Omit<typeof import('node:fs'), OwnSignature>>
+ /** CommonJS default export: the members `require()` hands a caller of this module. */
+ export default {
+   constants, promises, Dirent, FSWatcher, StatWatcher, ReadStream, WriteStream,
+-  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync,
++  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync, readlinkSync, symlinkSync,
+   readdirSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, renameSync, accessSync, opendirSync,
+   openHandleSync, linkSync,
+   openSync, readSync, writeSync, closeSync, watch, watchFile, unwatchFile,
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
+index c83ca26b6d..4798391263 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
+@@ -9,7 +9,7 @@ import { Dirent, promises } from '../fs.ts'
+ /** The promise members of the VFS bridge, as `node:fs/promises` names them. */
+ export const {
+   readFile, writeFile, appendFile, mkdir, mkdtemp, readdir, stat, lstat, realpath, rm, unlink,
+-  rename, access, chmod, cp, link, open, opendir, truncate, watch, constants,
++  readlink, symlink, rename, access, chmod, cp, copyFile, link, open, opendir, truncate, watch, constants,
+ } = promises
+ 
+ export { Dirent }
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
+index f8a454c8eb..26a597f76c 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
+@@ -23,7 +23,7 @@ export function tmpdir(): string {
+  * @returns `$DSH_HOME` inside the VFS.
+  */
+ export function homedir(): string {
+-  return DSH_HOME
++  return globalThis.process?.env.HOME ?? DSH_HOME
+ }
+ 
+ /**
+diff --git a/packages/experimental/webworker-runtime/src/storage/types.ts b/packages/experimental/webworker-runtime/src/storage/types.ts
+index 4853b49473..aeaeaaa961 100644
+--- a/packages/experimental/webworker-runtime/src/storage/types.ts
++++ b/packages/experimental/webworker-runtime/src/storage/types.ts
+@@ -165,6 +165,8 @@ export interface VfsOpenFile {
+    * @returns Current file metadata, including device and inode identity.
+    */
+   statBigInt(): VfsBigIntStats
++  /** Release resources held by this descriptor. */
++  close?(): void
+ }
+ 
+ /**
+@@ -180,7 +182,7 @@ export type VfsMutation =
+   | {
+     readonly kind: 'write'
+     readonly path: string
+-    readonly bytes: Uint8Array
++    readonly bytes?: Uint8Array
+     readonly mode: number
+     readonly entryChanged: boolean
+     readonly appendedFrom?: number
+@@ -249,6 +251,8 @@ export interface Vfs {
+     stat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
+     lstat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
+     realpath(path: string): Promise<string>
++    readlink?(path: string): Promise<string>
++    symlink?(target: string, path: string): Promise<void>
+     rename(from: string, to: string): Promise<void>
+     unlink(path: string): Promise<void>
+     rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+@@ -265,6 +269,9 @@ export interface Vfs {
+   statSync(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
+   readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] & VfsDirent[]
+   realpathSync(path: string): string
++  lstatSync?(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
++  readlinkSync?(path: string): string
++  symlinkSync?(target: string, path: string): void
+   mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined
+   writeFileSync(path: string, data: string | Uint8Array, options?: VfsWriteOptions): void
+   appendFileSync(path: string, data: string | Uint8Array): void
+@@ -284,6 +291,8 @@ export interface Vfs {
+   subscribe(listener: VfsMutationListener): () => void
+   /** Settle the attached durable mutation sink, if any. */
+   flush(): Promise<void>
++  /** Prepare an asynchronous caller's content I/O and hold resources through the operation. */
++  prepare?<T>(path: string, flags: string | number, operation: () => T): Promise<T>
+   /**
+    * Fetch the lazy archive that supplies a registered path.
+    * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1b..2fdfe524f2 100644
+index eaf801ac1b..cf380a52be 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
  import { TunnelServer, type TunnelPort } from './transport/tunnel.ts'
  import { inflateImage, inflateImageStream } from './storage/image-gzip.ts'
  import { loadVfsImage, loadVfsOverlay, MemoryVfs } from './storage/memory.ts'
-+import type { VfsMutationSink } from './storage/types.ts'
++import type { Vfs } from './storage/types.ts'
  import { setActiveVfs } from './storage/active.ts'
  import { setTextViewer } from './shell/process/xdg-open.ts'
  import { packPackageAssets } from './package-assets.ts'
@@ -138,18 +664,29 @@ index eaf801ac1b..2fdfe524f2 100644
    /** Ordered data overlays applied after the base image and before boot. */
    readonly overlays?: readonly (Uint8Array | string)[]
    /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
-@@ -124,6 +127,10 @@ export interface WorkerHostOptions {
+@@ -124,6 +127,12 @@ export interface WorkerHostOptions {
    readonly unaryApiLane?: 'route' | 'direct'
    /** Channel back to the page; defaults to the worker global scope. */
    readonly channel?: TunnelPort
-+  /** Optional durable write-behind sink attached to the VFS before boot. */
-+  readonly sink?: VfsMutationSink
-+  /** Optional pre-boot hydration hook; runs after base/overlay seeding and before app-boot. */
-+  readonly hydrate?: (vfs: MemoryVfs, root: string) => Promise<void> | void
++  /** Virtual harness home; defaults to `<root>/home`. */
++  readonly home?: string
++  /** Expose a filesystem that also contains the mounted runtime image. */
++  readonly createVfs?: (image: MemoryVfs) => Vfs
++  /** Profile patches under the installed runtime root, applied after user patches. */
++  readonly profileOverlayPaths?: readonly string[]
  }
  
  /** The assembled worker host. */
-@@ -153,14 +160,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+@@ -138,7 +147,7 @@ export interface WorkerHost {
+   /** Dispose the tree; the tunnel keeps refusing afterwards. */
+   stop(): Promise<void>
+   /** Filesystem the tree reads, once {@link WorkerHost.start} mounted it. */
+-  readonly vfs: MemoryVfs | undefined
++  readonly vfs: Vfs | undefined
+   /** Module loader behind the Cordis module seam. */
+   readonly modules: WorkerModuleLoader | undefined
+ }
+@@ -153,14 +162,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
    return { postMessage: (message, transfer) => { post(message, transfer) } }
  }
  
@@ -166,7 +703,20 @@ index eaf801ac1b..2fdfe524f2 100644
  }
  
  /**
-@@ -189,16 +196,23 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -179,18 +188,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+   })
+   setTextViewer((path, text) => { tunnel.viewText(path, text) })
+ 
+-  let vfs: MemoryVfs | undefined
++  let vfs: Vfs | undefined
+   let modules: WorkerModuleLoader | undefined
+   let context: HostContext | undefined
+ 
+   const start = async (): Promise<void> => {
+     try {
+-      const home = join(root, IMAGE_HOME_DIRECTORY)
++      const imageHome = join(root, IMAGE_HOME_DIRECTORY)
++      const home = options.home ?? imageHome
        const processShim = installProcessGlobal({ cwd: root, env: { DSH_HOME: home, HOME: home, ...options.env } })
  
        const [bytes, overlays] = await Promise.all([
@@ -175,24 +725,83 @@ index eaf801ac1b..2fdfe524f2 100644
 +        readImage(options.image, options.imageStream),
 +        Promise.all((options.overlays ?? []).map(overlay => readImage(overlay))),
        ])
--      const mounted = loadVfsImage(bytes, root)
-+      const mounted = loadVfsImage(
-+        bytes,
-+        root,
-+        options.sink === undefined ? undefined : new MemoryVfs({ sink: options.sink }),
-+      )
+       const mounted = loadVfsImage(bytes, root)
        for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
-       // Belt and braces over the image's own empty-directory entries: a hand
-       // -built image without them still boots.
+@@ -199,8 +209,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        for (const directory of IMAGE_EMPTY_DIRECTORIES) {
          mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
        }
-+      if (options.hydrate !== undefined) {
-+        await options.hydrate(mounted, root)
+-      setActiveVfs(mounted)
+-      vfs = mounted
++      const active = options.createVfs?.(mounted) ?? mounted
++      if (home !== imageHome) {
++        const seedHome = async (from: string, to: string): Promise<void> => {
++          await active.promises.mkdir(to, { recursive: true })
++          for (const entry of mounted.readdirSync(from, { withFileTypes: true })) {
++            const source = join(from, entry.name)
++            const target = join(to, entry.name)
++            if (entry.isDirectory()) await seedHome(source, target)
++            else if (!active.existsSync(target)) {
++              await active.promises.writeFile(target, mounted.readFileSync(source), {
++                mode: Number(mounted.statSync(source).mode),
++              })
++            }
++          }
++        }
++        await seedHome(imageHome, home)
++        mounted.rmSync(imageHome, { recursive: true })
 +      }
-       setActiveVfs(mounted)
-       vfs = mounted
++      setActiveVfs(active)
++      vfs = active
  
+       const manifestPath = options.manifestPath ?? join(root, IMAGE_MANIFEST_PATH)
+       const manifest = readImageManifest(mounted, manifestPath)
+@@ -236,7 +264,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       // Resolved once the tunnel serves; a failed start never resolves it.
+       const started = Promise.withResolvers<void>()
+ 
+-      const { patches, profile, environment } = prepareProfile(appBoot, mounted, manifest, root, processShim.env)
++      const { patches, profile, environment } = prepareProfile(appBoot, active, manifest, root, home, processShim.env, options.profileOverlayPaths ?? [])
+       const profileConfig = join(profile.dir, 'cordis.yml')
+       const ctx = await appBoot.boot(BIN_NAME, profileConfig, patches, async (hostCtx) => {
+         hostCtx.provide('profileContext', profile)
+@@ -293,7 +321,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       tunnel.fail(new Error('webworker host: the tree was disposed'))
+       await context?.fiber.dispose()
+     },
+-    get vfs(): MemoryVfs | undefined {
++    get vfs(): Vfs | undefined {
+       return vfs
+     },
+     get modules(): WorkerModuleLoader | undefined {
+@@ -425,15 +453,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+  */
+ function prepareProfile(
+   appBoot: AppBootFace,
+-  vfs: MemoryVfs,
++  vfs: Vfs,
+   manifest: ImageManifest,
+   root: string,
++  home: string,
+   env: Readonly<Record<string, string>>,
++  overlayPaths: readonly string[],
+ ): { patches: unknown[]; profile: ProfileContext; environment: unknown } {
+   if (manifest.installation === undefined) {
+     throw new Error('webworker host: the image names no installation manifest, so no profile bundle can resolve; rebuild the image')
+   }
+-  const home = join(root, IMAGE_HOME_DIRECTORY)
+   const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
+   const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
+   const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
+@@ -443,7 +472,7 @@ function prepareProfile(
+   const profile: ProfileContext = {
+     name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
+     startedBundles: loaded.layers.map(layer => layer.packageName),
+-    overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
++    overlayPaths, telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
+   }
+   return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded), profile, environment }
+ }
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
 index 9dc53b6ee6..43ed1d0ad6 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
@@ -206,6 +815,48 @@ index 9dc53b6ee6..43ed1d0ad6 100644
    } catch {
      return false
    }
+diff --git a/packages/fs/fs-local/src/index.ts b/packages/fs/fs-local/src/index.ts
+index 18f5e67a73..d3f701974a 100644
+--- a/packages/fs/fs-local/src/index.ts
++++ b/packages/fs/fs-local/src/index.ts
+@@ -87,6 +87,8 @@ export class LocalFileSystem extends FileSystem {
+     watcher.on('all', (_event, entry) => {
+       if (directory || resolve(entry) === path) changed()
+     })
++    // A broken symlink changes the directory even when Chokidar cannot stat its target.
++    if (directory) watcher.on('raw', () => { changed() })
+     watcher.on('error', (error) => { changed(error instanceof Error ? error : new Error(String(error))) })
+     try {
+       await once(watcher, 'ready', { signal })
+diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
+index 01fe5b9cd2..75126e23af 100644
+--- a/packages/host/directory-picker-browse/src/index.ts
++++ b/packages/host/directory-picker-browse/src/index.ts
+@@ -181,6 +181,7 @@ async function directoryRow(
+ export interface Config {
+   /** Complete-result bound of one listing level; see {@link BrowseDirectoryPicker.Config}. */
+   maxEntries: number
++  defaultPath?: string
+ }
+ 
+ /** The `ctx.directoryPicker` browse implementation (stable capability object per service life). */
+@@ -194,6 +195,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+    */
+   static Config: z<Config> = z.object({
+     maxEntries: z.natural().min(1).default(1000),
++    defaultPath: z.string(),
+   })
+ 
+   private readonly browseCapability: DirectoryPickerCapability = {
+@@ -222,7 +224,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+     if (path !== undefined && !fullyQualified(path)) {
+       throw new DirectoryPickerError('directory-unreadable', path, `cannot list "${path}": not a fully qualified path`)
+     }
+-    const target = resolve(path ?? home)
++    const target = resolve(path ?? this.config.defaultPath ?? home)
+     // Stream the level (opendir, one dirent at a time) into a name-sorted
+     // window of maxEntries + 1 candidates: memory stays bounded no matter how
+     // many children the directory holds, the window keeps the name-sorted
 diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
 index e3dfede704..8c1a648bc9 100644
 --- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts

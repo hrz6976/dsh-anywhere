@@ -18,7 +18,7 @@ import {
   runFfmpegWorker,
   terminateFfmpegWorker,
 } from '../../src/worker/modules/ffmpeg/index.ts'
-import { GuestFsClient } from '../../src/worker/vm/fs-client.ts'
+import { shareVmWorkspace } from './shared-vm-fixture.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const CORE_JS_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core'))).href
@@ -26,37 +26,37 @@ const WASM_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core/w
 
 describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
-  let fsClient: GuestFsClient | null = null
+  let shared: Awaited<ReturnType<typeof shareVmWorkspace>>
 
   beforeAll(async () => {
     const { createKernel } = await import('unkernel/node')
     const manifest = JSON.parse(readFileSync(join(ROOT, 'dist/vm/distro-manifest.json'), 'utf8')) as DistroManifest
     const corePath = resolve(join(ROOT, 'dist'), manifest.core)
     const wasmModule = await WebAssembly.compile(readFileSync(resolve(ROOT, 'dist/dsh-browser', manifest.kernel)))
+    shared = await shareVmWorkspace()
     const kernel = await createKernel({
+      mounts: shared.mounts,
       kernel: wasmModule,
       cpus: 1,
       memoryMiB: 512,
       distro: corePath,
       commands: createFfmpegCommands({
-        getFsClient: async () => {
-          if (fsClient !== null) return fsClient
-          fsClient = await GuestFsClient.spawn(kernel as unknown as WorkerKernel)
-          return fsClient
+        fs: shared.fs,
+        dropCaches: async () => {
+          await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
         },
         getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL }),
       }),
       log: () => {},
       onOutput: () => {},
     })
-    await kernel.exec('sh', ['-euc', 'mkdir -p /workspaces/default /dsh/home/attachments /tmp/dsh-guest'], { user: 'root' })
     vm = kernel as unknown as typeof vm
   })
 
   afterAll(async () => {
     await terminateFfmpegWorker()
-    if (fsClient !== null) await fsClient.close()
-    await vm.stop()
+    await vm?.stop()
+    await shared?.close()
   })
 
   it('runs ffmpeg synthesis, ffprobe JSON inspection (exit 0), pattern frames, and binary pipes inside bwrap', async () => {
@@ -69,7 +69,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
         '--proc', '/proc',
         '--bind', '/tmp', '/tmp',
         '--bind', '/workspaces/default', '/workspaces/default',
-        '--ro-bind', '/dsh/home/attachments', '/dsh/home/attachments',
+        '--ro-bind', '/root/.dsh/attachments', '/root/.dsh/attachments',
         '--setenv', 'DSH_SANDBOX_MODE', 'workspace-write',
         '--',
         'ffmpeg', '-y',
@@ -106,8 +106,8 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
     expect(frames.exitCode, frames.stderr).toBe(0)
     expect(frames.stdout).toContain('f_01.png')
     expect(frames.stdout).toContain('f_02.png')
-    const pngStat = await fsClient!.read('/workspaces/default/frames/f_01.png', { offset: 0, length: 8 })
-    expect(Array.from(pngStat.bytes)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const pngStat = (await shared.fs.readFile('/workspaces/default/frames/f_01.png') as Uint8Array).subarray(0, 8)
+    expect(Array.from(pngStat)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
     // 4. Lossless binary stdin (`pipe:0`) and binary stdout (`pipe:1`) without UTF-8 corruption
     const piped = await vm.exec(
@@ -123,9 +123,9 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
   })
 
   it('honors -n and -y without reading the existing output', async () => {
-    const opts = { user: 'root', cwd: '/tmp' }
-    await vm.exec('sh', ['-ec', 'echo original > /tmp/overwrite.wav'], opts)
-    const read = vi.spyOn(GuestFsClient.prototype, 'read')
+    const opts = { user: 'root', cwd: '/workspaces/default' }
+    await vm.exec('sh', ['-ec', 'echo original > /workspaces/default/overwrite.wav'], opts)
+    const read = vi.spyOn(shared.fs, 'readFile')
     const args = ['-f', 'lavfi', '-i', 'sine=duration=0.1', 'overwrite.wav']
     try {
       const refused = await vm.exec('/usr/bin/ffmpeg', ['-n', ...args], opts)
@@ -133,7 +133,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
       expect((await vm.exec('cat', ['overwrite.wav'], opts)).stdout.trim()).toBe('original')
       const overwrite = await vm.exec('/bin/ffmpeg', ['-y', ...args], opts)
       expect(overwrite.exitCode, overwrite.stderr).toBe(0)
-      expect(read.mock.calls.map(([path]) => path)).not.toContain('/tmp/overwrite.wav')
+      expect(read.mock.calls.map(([path]) => path)).not.toContain('/workspaces/default/overwrite.wav')
       expect((await vm.exec('/usr/local/bin/ffprobe', ['-v', 'error', 'overwrite.wav'], opts)).exitCode).toBe(0)
     } finally {
       read.mockRestore()
@@ -147,12 +147,12 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
       { user: 'root', cwd: '/workspaces/default' },
     )
     expect(etcWrite.exitCode).not.toBe(0)
-    expect(etcWrite.stderr).toContain('EROFS')
+    expect(etcWrite.stderr).toBe('ffmpeg: /etc/pwn.wav is not on a shared path; copy it under /workspaces/ first\n')
 
     const attWrite = await vm.exec(
       'ffmpeg',
-      ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '/dsh/home/attachments/pwn.wav'],
-      { user: 'root', cwd: '/workspaces/default' },
+      ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '/root/.dsh/attachments/pwn.wav'],
+      { user: 'root', cwd: '/workspaces/default', env: { DSH_SANDBOX_ROOTS: '/workspaces/default' } },
     )
     expect(attWrite.exitCode).not.toBe(0)
     expect(attWrite.stderr).toContain('EROFS')

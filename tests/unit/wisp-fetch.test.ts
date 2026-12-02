@@ -148,17 +148,17 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
       writeFileSync: (p, data) => { files.set(p, data) },
       unlinkSync: p => { files.delete(p) },
     }
-    const saved = setNetworkConfigState(memVfs, 'wss://custom.wisp.example/v1', '/dsh')
+    const saved = setNetworkConfigState(memVfs, 'wss://custom.wisp.example/v1')
     expect(saved.changed).toBe(true)
     expect(saved.status.customWispUrl).toBe('wss://custom.wisp.example/v1/')
     expect(saved.status.effectiveWispUrl).toBe('wss://custom.wisp.example/v1/')
-    expect(files.has('/dsh/home/network.json')).toBe(true)
+    expect(files.has('/root/.dsh/network.json')).toBe(true)
 
     // Hydrate from VFS and then reset back to built-in default
-    loadNetworkConfigState(memVfs, '/dsh')
-    const reset = setNetworkConfigState(memVfs, '', '/dsh')
+    loadNetworkConfigState(memVfs)
+    const reset = setNetworkConfigState(memVfs, '')
     expect(reset.status.customWispUrl).toBeNull()
-    expect(files.has('/dsh/home/network.json')).toBe(false)
+    expect(files.has('/root/.dsh/network.json')).toBe(false)
   })
 
   it('keeps CORS-capable, same-origin, and private-IP requests on nativeFetch without loading WASM', async () => {

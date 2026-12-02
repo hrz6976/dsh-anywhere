@@ -8,7 +8,7 @@ export function apply(ctx: Context): void {
   ctx.systemPrompt.section({
     name: 'browser:attachments',
     order: ctx.systemPrompt.getSectionOrder('DELIVERABLE_FILE_REFERENCES'),
-    text: 'Browser disk space is limited. Read uploaded attachments directly from their supplied read-only paths. '
-      + 'Avoid copying them into the workspace or temporary storage. Write derived outputs directly to their destination.',
+    text: 'Uploaded attachments already use browser storage quota. Read them directly at the supplied paths. '
+      + 'Copies consume additional quota. Write derived outputs directly to their destination.',
   })
 }

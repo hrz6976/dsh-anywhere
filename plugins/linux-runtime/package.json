@@ -1,6 +1,6 @@
 {
   "name": "@dsh-browser/linux-runtime",
-  "description": "dsh-browser: Cordis ctx.fs, ctx.subprocess, and ctx.sandbox providers backed by unkernel Linux VM",
+  "description": "dsh-browser: Cordis ctx.subprocess, and ctx.sandbox providers backed by unkernel Linux VM",
   "version": "0.1.0",
   "private": true,
   "type": "module",

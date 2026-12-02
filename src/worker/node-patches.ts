@@ -18,13 +18,12 @@
 import { Buffer } from 'buffer'
 import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
-import { GUEST_ROOTS } from './vm/boot.ts'
-import { getRoutedNodeFsModules } from './vm/node-fs-router.ts'
+import { HOST_TMP } from './opfs-vfs.ts'
 import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
-import { constants as fsConstants } from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
+import * as workerFs from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
 import type { StaticModuleFactory } from '#dsh-runtime/module-system/module-loader.ts'
 
 const BASE64URL = /^base64url$/i
@@ -116,20 +115,14 @@ const undiciModule = Object.freeze({
   default: Object.freeze({ fetch: undiciFetch }),
 })
 
-/** Extend the Worker's builtin module table with Linux VM routing, `node:crypto`/`node:os` gaps, and native shims. */
+/** Extend the Worker's builtin module table with `node:crypto`/`node:os` gaps, and native shims. */
 export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): Record<string, StaticModuleFactory> {
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
   extendModule(table, 'os', workerOs as unknown as ModuleFace, {
     userInfo,
-    tmpdir: () => GUEST_ROOTS.tmp,
+    tmpdir: () => HOST_TMP,
   })
-  // Route async `node:fs` / `node:fs/promises` under GUEST_ROOTS to `dsh-fsd`; keep host metadata on MemoryVfs.
-  const { fsModule, fsPromisesModule } = getRoutedNodeFsModules()
-  table.fs = () => fsModule
-  table['node:fs'] = () => fsModule
-  table['fs/promises'] = () => fsPromisesModule
-  table['node:fs/promises'] = () => fsPromisesModule
-  // Internal bridge exposing the singleton unkernel VM + dsh-fsd client to `@dsh-browser/linux-runtime`.
+  Object.assign(workerFs.realpathSync, { native: workerFs.realpathSync })
   table['@dsh-browser/vm-bridge'] = () => vmBridgeModule
   // Search tools (`glob` / `grep`) spawn ripgrep via `ctx.subprocess` inside the Linux VM.
   table['@vscode/ripgrep'] = () => ripgrepModule
@@ -147,7 +140,7 @@ const O = { WRONLY: 1, RDWR: 2, CREAT: 64, EXCL: 128, TRUNC: 512, APPEND: 1024 }
 
 /** Teach the VFS numeric open flags and add the missing `fs.constants` members. */
 export function patchNumericOpenFlags(): void {
-  Object.assign(fsConstants as Record<string, number>, {
+  Object.assign(workerFs.constants as Record<string, number>, {
     O_EXCL: O.EXCL, O_NOCTTY: 256, O_NONBLOCK: 2048, O_DSYNC: 4096, O_SYNC: 1052672,
     O_DIRECTORY: 65536, O_NOFOLLOW: 131072, O_NOATIME: 262144,
   })

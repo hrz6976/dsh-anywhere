@@ -3,7 +3,7 @@
  *
  * Mirrors upstream `webworker-runtime/src/worker.ts` and adds:
  * 1. Language polyfills and Node-shim fixes the packed `web` profile needs on every engine.
- * 2. A durable OPFS write-behind metadata mirror (`dsh-meta-v1`) with pre-boot hydration of `MemoryVfs`.
+ * 2. Host-owned, OPFS-backed shared volumes with a memory-backed runtime image.
  * 3. A private control port (`dsh-browser-ctrl`) for storage, workspace I/O, VM lifecycle, and
  *    account-bridge events, so upstream's WorkerTunnel stays untouched.
  * 4. The DeepSeek Account bridge (relay + loopback callback rewrite), see `account-bridge.ts`.
@@ -20,10 +20,10 @@ import { installCryptoGlobals } from '#dsh-runtime/node/globals/crypto.ts'
 import { resolveDistrosUrl, type ControlEvent, type ControlHandshake, type ControlRequest, type ControlResponse } from '../shared/protocol.ts'
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
-import { createDurableMirror, type DurableVfsMirror } from './opfs-mirror.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
-import { getGuestSyncCallLog } from './vm/node-fs-router.ts'
-import { runVmFsProbe, runVmNodeFsProbe, runVmRuntimeProbe } from './vm/probes.ts'
+import { createCompositeVfs } from './composite-vfs.ts'
+import { DSH_HOME, OpfsVfs } from './opfs-vfs.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, setVmStore, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { runVmRuntimeProbe } from './vm/probes.ts'
 import {
   getNetworkConfigStatus,
   installWispFallbackFetch,
@@ -31,7 +31,7 @@ import {
   resetNetworkConfigState,
   setNetworkConfigState,
 } from './wisp-fetch.ts'
-import { createWorkspaceOps } from './workspace-ops.ts'
+import { createWorkspaceOps, seedDefaultWorkspace } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
 installAsyncContextHooks()
@@ -47,8 +47,25 @@ function reportBoot(phase: Extract<ControlEvent, { event: 'boot' }>['phase'], by
   controlPort?.postMessage({ event: 'boot', phase, bytes } satisfies ControlEvent)
 }
 const pending: unknown[] = []
-let mirrorPromise: Promise<DurableVfsMirror> | undefined
-const mirrorReady = (): Promise<DurableVfsMirror> => (mirrorPromise ??= createDurableMirror())
+let diskPromise: Promise<OpfsVfs> | undefined
+function reportStorageError(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error)
+  controlPort?.postMessage({ event: 'storage-error', message } satisfies ControlEvent)
+}
+
+const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportStorageError).then(async disk => {
+  try {
+    await seedDefaultWorkspace(disk)
+    const homePatch = DSH_HOME + '/cordis.patch.yml'
+    if (!disk.existsSync(homePatch)) await disk.promises.writeFile(homePatch, '[]\n')
+    loadNetworkConfigState(disk)
+    setVmStore(disk)
+    return disk
+  } catch (error) {
+    await disk.close().catch(() => {})
+    throw error
+  }
+}))
 
 function requireVfs() {
   const vfs = host?.vfs
@@ -57,25 +74,26 @@ function requireVfs() {
 }
 
 async function handleControl(req: ControlRequest): Promise<unknown> {
-  const mirror = await mirrorReady()
-  const ops = createWorkspaceOps(requireVfs, mirror)
+  const disk = await diskReady()
+  const ops = createWorkspaceOps(disk)
   switch (req.op) {
     case 'flush':
-      await Promise.all([mirror.flush(), syncLinuxVmIfRunning()])
-      return { flushed: true, backend: mirror.backend }
+      try { await Promise.all([disk.flush(), syncLinuxVmIfRunning()]) }
+      catch (error) { reportStorageError(error); throw error }
+      return { flushed: true, backend: disk.backend }
     case 'storageStatus':
-      return { backend: mirror.backend, usage: host?.vfs === undefined ? null : await ops.persistedUsage() }
+      return { backend: disk.backend, usage: disk.usage() }
     case 'resetStorage':
       resetNetworkConfigState()
       await resetLinuxVmData()
-      await mirror.clear()
-      return { reset: true, backend: mirror.backend }
+      await disk.clear()
+      return { reset: true, backend: disk.backend }
     case 'getNetworkConfig':
       return getNetworkConfigStatus()
     case 'setNetworkConfig': {
       const { wispUrl } = (req.payload ?? {}) as { wispUrl?: string | null }
       const { status, changed } = setNetworkConfigState(requireVfs(), wispUrl)
-      await mirror.flush()
+      await disk.flush()
       if (changed) await stopLinuxVm()
       return status
     }
@@ -94,14 +112,8 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'vmStop':
       await stopLinuxVm()
       return { stopped: true }
-    case 'vmFsProbe':
-      return await runVmFsProbe(req.payload as { mode?: 'full' | 'bench' } | undefined)
-    case 'vmNodeFsProbe':
-      return await runVmNodeFsProbe()
     case 'vmRuntimeProbe':
       return await runVmRuntimeProbe(host)
-    case 'vmSyncCallLog':
-      return { calls: getGuestSyncCallLog() }
     case 'writeFile':
       return await ops.writeFile(req.payload as Parameters<typeof ops.writeFile>[0])
     case 'readFile':
@@ -153,7 +165,7 @@ function startHost(image: string, overlays: string[]): void {
   void preloadVmAssets(event => controlPort?.postMessage(event)).catch(error => console.warn('Linux preload failed', error))
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
-  void Promise.all([mirrorReady(), getBootManifest()]).then(([mirror, manifest]) => {
+  void Promise.all([diskReady(), getBootManifest()]).then(([disk, manifest]) => {
     const imageUrl = resolveVfsImageUrl(image, manifest.distrosBase)
     let bytes = 0
     let lastReport = -Infinity
@@ -180,13 +192,14 @@ function startHost(image: string, overlays: string[]): void {
         },
       }),
       overlays,
-      sink: mirror.sink,
-      hydrate: async (vfs, root) => {
+      home: DSH_HOME,
+      env: { HOME: '/root' },
+      profileOverlayPaths: ['/dsh/config/browser-platform.patch.yml'],
+      createVfs: (imageVfs) => {
         reportBoot('restore')
-        const stats = await mirror.hydrate(vfs, root)
-        loadNetworkConfigState(vfs, root)
-        console.info(`dsh-browser: hydrated VFS from ${mirror.backend} (files=${String(stats.files)}, dirs=${String(stats.directories)}, seededWorkspace=${String(stats.seededDefaultWorkspace)})`)
+        const vfs = createCompositeVfs(imageVfs, disk)
         reportBoot('host')
+        return vfs
       },
     })
     host = created

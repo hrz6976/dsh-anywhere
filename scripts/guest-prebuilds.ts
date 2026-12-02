@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ToolPackages } from '../src/shared/protocol.ts'
-import { buildUpKernelWasm, ensureGuestFsdBinary, ensureHostErofsTools, ensureLayeredAlpineErofs, ensureStockAlpineErofs } from './build-alpine-erofs.ts'
+import { buildUpKernelWasm, ensureHostErofsTools, ensureLayeredAlpineErofs, ensureStockAlpineErofs } from './build-alpine-erofs.ts'
 import { packPython, packageNames } from './pack-python.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -28,7 +28,7 @@ async function recipeInputs(kernel: Uint8Array) {
   const patches = tools + '/erofs-utils-patches'
   const sources = [
     'scripts/build-alpine-erofs.ts', 'scripts/pack-python.ts', 'scripts/guest-prebuilds.ts',
-    'scripts/stage-office-fonts.ts', 'src/guest/dsh-fsd.c', 'src/worker/modules/office/runner.ts',
+    'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts',
     tools + '/pins.sh', ...readdirSync(join(root, patches)).filter(p => p.endsWith('.patch')).map(p => patches + '/' + p),
   ]
   const inputs: Record<string, string> = {}
@@ -60,7 +60,6 @@ async function refresh(kernel: Uint8Array, inputHash: string) {
     const images = await ensureLayeredAlpineErofs({
       projectRoot: root, imageDir: tmp, kernelWasmPath,
       stockAlpinePath: await ensureStockAlpineErofs(root, version),
-      fsdBinaryPath: ensureGuestFsdBinary(root, zig),
     })
     const { fsck } = await ensureHostErofsTools(root, zig)
     const launchers = packPython(fsck, images.core.erofsPath, images.pythonExtra.erofsPath, tmp)

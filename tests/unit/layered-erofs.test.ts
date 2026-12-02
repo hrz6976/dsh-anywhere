@@ -28,7 +28,6 @@ it('runs core tools without Python, installs native packages on first use inside
         '--',
         'bash', '-ec',
         `
-        test -x /usr/local/bin/dsh-fsd
         git --version >/dev/null
         rg --version >/dev/null
         jq -n '{ok:true}' | grep -q true

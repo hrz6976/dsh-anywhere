@@ -1,9 +1,7 @@
 /**
  * Linux VM lifecycle manager for `dsh-host` (`unkernel` UP kernel in a nested Worker).
  *
- * Boots the stripped single-core UP `unkernel.wasm` against the Alpine `.erofs` distro image and
- * an OPFS-backed ext4 `/data` disk, then bind-mounts the three canonical guest roots so `realpath`
- * stays identical across the host and guest. OPFS is the sole supported storage backend.
+ * The VM keeps its private root on ext4 and mounts the host's OPFS volumes over 9p.
  */
 import {
   checkSupport,
@@ -22,7 +20,8 @@ import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/i
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
-import { GuestFsClient } from './fs-client.ts'
+import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
+import { mountVfs } from './vfs-9p.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -33,12 +32,11 @@ export function setVmMemoryMiB(value: number): void {
   memoryMiB = value
 }
 
-/** Canonical bind-mounted directories backed by persistent ext4 `/data`. */
-export const GUEST_ROOTS = {
-  workspaces: '/workspaces',
-  attachments: '/dsh/home/attachments',
-  tmp: '/tmp/dsh-guest',
-} as const
+let store: OpfsVfs | undefined
+
+export function setVmStore(vfs: OpfsVfs): void {
+  store = vfs
+}
 
 export interface VmSupportStatus {
   readonly support: SupportReport
@@ -55,31 +53,7 @@ export interface VmExecOutput {
   readonly stderr: string
 }
 
-const DEFAULT_README = [
-  '# DeepSeek Harness Browser Workspace',
-  '',
-  'This workspace (`/workspaces/default`) lives on a persistent Linux ext4 disk in your browser\'s private storage (OPFS).',
-  '',
-  '- Add an API key in **Settings → Models** to start chatting with DeepSeek.',
-  '- Right-click a folder in the Files panel to upload files or download it as a ZIP.',
-  '- Files you create or edit here survive reloads and Home Screen restarts.',
-  '',
-].join('\n')
-
 const INIT_SCRIPT = [
-  'mkdir -p /data/workspaces/default /data/home /data/attachments /data/tmp',
-  `if [ ! -e /data/workspaces/.dsh-seeded ]; then`,
-  `  if [ ! -e /data/workspaces/default/README.md ]; then`,
-  `    cat <<'DSH_README_EOF' > /data/workspaces/default/README.md`,
-  DEFAULT_README.trimEnd(),
-  'DSH_README_EOF',
-  '  fi',
-  '  touch /data/workspaces/.dsh-seeded',
-  'fi',
-  `mkdir -p ${GUEST_ROOTS.workspaces} ${GUEST_ROOTS.attachments} ${GUEST_ROOTS.tmp}`,
-  `mountpoint -q ${GUEST_ROOTS.workspaces} || mount --bind /data/workspaces ${GUEST_ROOTS.workspaces}`,
-  `mountpoint -q ${GUEST_ROOTS.attachments} || mount --bind /data/attachments ${GUEST_ROOTS.attachments}`,
-  `mountpoint -q ${GUEST_ROOTS.tmp} || mount --bind /data/tmp ${GUEST_ROOTS.tmp}`,
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
   '  for dir in /usr/bin /usr/local/bin /bin; do',
@@ -93,12 +67,11 @@ interface RunningVm {
   readonly kernel: WorkerKernel
   readonly backend: 'opfs'
   readonly bootMs: number
+  readonly dropCaches: () => Promise<void>
 }
 
 let active: RunningVm | null = null
 let booting: Promise<RunningVm> | null = null
-let fsClient: GuestFsClient | null = null
-let fsClientStarting: Promise<GuestFsClient> | null = null
 type RuntimeManifest = DistroManifest & { packages: ToolPackages }
 let cachedBootManifest: Promise<DistroManifest> | null = null
 let cachedManifest: Promise<RuntimeManifest> | null = null
@@ -192,6 +165,8 @@ function buildNetSpec(): NetSpec | undefined {
 
 async function bootOnce(): Promise<RunningVm> {
   const started = performance.now()
+  const disk = store
+  if (!disk) throw new Error('Shared filesystem is not ready')
   const [support, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
   if (!support.ok) {
     throw new Error(
@@ -207,6 +182,19 @@ async function bootOnce(): Promise<RunningVm> {
   const assets = await prepareVmAssets()
   const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
+  let lastRevision = disk.hostRevision
+  let dropping: Promise<void> | undefined
+  const dropCaches = async (): Promise<void> => {
+    while (lastRevision !== disk.hostRevision) {
+      dropping ??= (async () => {
+        const revision = disk.hostRevision
+        const result = await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
+        if (result.exitCode !== 0) throw new Error('Could not refresh shared Linux files: ' + result.stderr)
+        lastRevision = revision
+      })().finally(() => { dropping = undefined })
+      await dropping
+    }
+  }
   try {
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -219,17 +207,20 @@ async function bootOnce(): Promise<RunningVm> {
           disks: [
             { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
           ],
+          mounts: { [WORKSPACES]: mountVfs(disk, WORKSPACES), [DSH_HOME]: mountVfs(disk, DSH_HOME) },
           commands: {
             ...packageCommands(manifest.packages, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
             ...createFfmpegCommands({
-              getFsClient: getGuestFsClient,
+              fs: disk.promises,
+              dropCaches,
               getWasmUrls: () => ({
                 coreJsUrl: resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
                 wasmUrl: resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
               }),
             }),
             ...createOfficeCommands({
-              getFsClient: getGuestFsClient,
+              fs: disk.promises,
+              dropCaches,
             }),
           },
           ...(net !== undefined ? { net } : {}),
@@ -264,46 +255,24 @@ async function bootOnce(): Promise<RunningVm> {
   const state: RunningVm = {
     kernel,
     backend: 'opfs',
+    dropCaches,
     bootMs: Math.round(performance.now() - started),
   }
   active = state
   void kernel.exited.then(() => {
     if (active?.kernel === kernel) {
       active = null
-      fsClient = null
     }
   })
   return state
 }
 
-/** Return the resident `dsh-fsd` RPC client, booting the VM on demand. */
-export async function getGuestFsClient(): Promise<GuestFsClient> {
-  if (fsClient !== null) return fsClient
-  if (fsClientStarting !== null) return await fsClientStarting
-  fsClientStarting = (async () => {
-    const { kernel } = await getLinuxVm()
-    const client = await GuestFsClient.spawn(kernel)
-    fsClient = client
-    void client.closedPromise.then(() => {
-      if (fsClient === client) fsClient = null
-    })
-    return client
-  })().finally(() => { fsClientStarting = null })
-  return await fsClientStarting
-}
-
-/** Return `GuestFsClient` only when the Linux VM is already running (never triggers a cold boot). */
-export async function getGuestFsClientIfRunning(): Promise<GuestFsClient | null> {
-  if (active === null) return null
-  return await getGuestFsClient()
-}
-
-/** Return the running Linux VM, booting it lazily on first demand. */
+/** Prepare the mounted volumes before starting a host-requested subprocess. */
 export async function getLinuxVm(): Promise<RunningVm> {
-  if (active !== null) return active
-  if (booting !== null) return await booting
-  booting = bootOnce().finally(() => { booting = null })
-  return await booting
+  if (active === null) booting ??= bootOnce().finally(() => { booting = null })
+  const vm = active ?? await booting!
+  await vm.dropCaches()
+  return vm
 }
 
 /** Run one command inside the Linux VM over vsock (`kwtty`). */
@@ -315,10 +284,10 @@ export async function execInVm(
   const { kernel } = await getLinuxVm()
   const res: ExecResult<string> = await kernel.exec(file, args, {
     cwd: opts.cwd,
-    env: opts.env,
+    env: { HOME: '/root', TMPDIR: '/tmp', ...opts.env },
     user: 'root',
   })
-  if (opts.syncAfter) await kernel.sync()
+  if (opts.syncAfter) await Promise.all([kernel.sync(), store?.flush()])
   return {
     exitCode: res.exitCode,
     signal: res.signal,
@@ -347,11 +316,6 @@ export async function stopLinuxVm(): Promise<void> {
   const current = active
   if (current === null) return
   active = null
-  const client = fsClient
-  fsClient = null
-  if (client !== null) {
-    await client.close()
-  }
   try {
     await current.kernel.sync()
   } catch {

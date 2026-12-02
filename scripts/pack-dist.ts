@@ -45,8 +45,9 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   'session-persistence-jsonl': { compression: 'none' },
   'sandbox-policy': { workspaceRoot: '/workspaces/default' },
-  'office-kit': { outputDirectory: '/tmp/dsh-guest/office-kit/outputs' },
-  'spill-local': { root: '/tmp/dsh-guest/spills' },
+  'fs-sandbox': { cwd: '/workspaces/default' },
+  'office-kit': { outputDirectory: '/root/.dsh/cache/office-kit' },
+  'spill-local': { root: '/root/.dsh/cache/spills' },
 }
 
 function findRow(rows: unknown, id: string): { config?: unknown } | undefined {
@@ -97,7 +98,7 @@ const rosterSet = new Set<string>([...bundles, pluginManifest.name, linuxRuntime
 for (const bundle of bundles) collectModuleNames(readBundlePatches(bundle), rosterSet)
 
 const composedBase = composeEntries([webTemplate.bundles.flatMap((b: string) => readBundlePatches(b))])
-const homePatch = [
+const platformPatch = [
   ...Object.entries(BROWSER_PLATFORM_CONFIG).flatMap(([id, fields]) => {
     const row = findRow(composedBase, id)
     if (row === undefined) return []
@@ -106,11 +107,13 @@ const homePatch = [
   }),
   { id: 'subprocess', disabled: true },
   { id: 'sandbox', disabled: true },
-  { id: 'fs-sandbox', disabled: true },
+  { id: 'directory-picker', disabled: true },
   {
     insert: [
       { id: 'dsh-browser-linux-runtime', name: linuxRuntimeManifest.name },
       { id: 'dsh-browser-workspace', name: pluginManifest.name },
+      { id: 'directory-picker-browse', name: '@deepseek-ai/dsh-host-directory-picker-browse', config: { defaultPath: '/workspaces' } },
+      { id: 'directory-picker-browse-ui', name: '@deepseek-ai/dsh-client-ui-directory-picker-browse' },
     ],
   },
 ]
@@ -132,7 +135,7 @@ const packResult = packVfsImage({
   workspaces,
   resolveFrom: DSH_REPO,
   configTrees: configTrees(DSH_REPO),
-  homePatch,
+  platformPatch,
   entries: [...IMAGE_ENTRY_SEEDS, '@xterm/headless', '@xterm/addon-serialize'],
 })
 if (packResult.missing.length > 0) {

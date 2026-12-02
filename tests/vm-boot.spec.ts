@@ -2,7 +2,7 @@
  * Layer 0.1 E2E verification for the `unkernel` Linux VM inside `dsh-host`:
  * - HTTP Range (206) serving of `/alpine-core.<hash>.erofs` with the PWA Service Worker active
  * - Single-core UP `unkernel` boot in a nested Worker (`Linux aarch64`)
- * - Canonical bind mounts (`/workspaces`, `/dsh/home/attachments`, `/tmp/dsh-guest`)
+ * - Canonical shared mounts (`/workspaces` and `/root/.dsh`)
  * - OPFS ext4 `/data` persistence across a full page reload and clean wipe on `resetStorage()`
  */
 import { once } from 'node:events'
@@ -102,13 +102,13 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   const realpaths = await page.evaluate(() =>
     (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', [
       '-ec',
-      'printf "%s\\n%s\\n%s\\n" "$(realpath /workspaces/default)" "$(realpath /dsh/home/attachments)" "$(realpath /tmp/dsh-guest)"',
+      'printf "%s\\n%s\\n%s\\n" "$(realpath /workspaces/default)" "$(realpath /root/.dsh)" "$(realpath /root/.dsh/cache/tmp)"',
     ]))
   expect(realpaths.exitCode).toBe(0)
   expect(realpaths.stdout.trim().split('\n')).toEqual([
     '/workspaces/default',
-    '/dsh/home/attachments',
-    '/tmp/dsh-guest',
+    '/root/.dsh',
+    '/root/.dsh/cache/tmp',
   ])
 
   // Write a marker file inside /workspaces/default and verify symlinks work on guest ext4.

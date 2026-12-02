@@ -3,9 +3,8 @@
  */
 import type { CommandsOption, HostCommandContext } from 'unkernel/web'
 import type { EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
-import type { GuestFsClient } from '../../vm/fs-client.ts'
 import {
-  assertWritableGuestPath,
+  assertSharedPath, assertWritableGuestPath, OutsideSharedPathError, reportOutsideSharedPath, statIfExists, writeSharedFile, type SharedFileIO,
   createStderrProgressWriter,
   extOfPath,
   resolveGuestPath,
@@ -23,7 +22,8 @@ import {
 } from './runner.ts'
 
 export interface OfficeCommandsOptions {
-  readonly getFsClient: () => Promise<GuestFsClient>
+  readonly fs: SharedFileIO
+  readonly dropCaches: () => Promise<void>
   readonly getSource: () => Promise<OfficeWasmSource | null> | OfficeWasmSource | null
   readonly runWorker: <R extends OfficeJobRequest>(req: R, opts?: EphemeralRunOptions) => Promise<Extract<OfficeJobResponse, { op: R['op'] }>>
   readonly workerEntryUrl?: string
@@ -104,20 +104,21 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     if (typeof rawInput !== 'string' || !rawInput) throw new TypeError('--input is required.')
     const inputPath = resolveGuestPath(ctx.cwd, rawInput)
     const extension = extOfPath(inputPath)
-    const fs = await opts.getFsClient()
-    const st = await fs.stat(inputPath)
-    if (st === null || st.type !== 'file' || st.size === 0) {
+    const { fs } = opts
+    assertSharedPath(inputPath)
+    const st = await statIfExists(fs, inputPath)
+    if (!st?.isFile() || st.size === 0) {
       throw new OfficeWorkerError('invalid-document', `Input '${inputPath}' must be a nonempty regular file.`)
     }
-    const { bytes } = await fs.read(inputPath)
+    const bytes = await fs.readFile(inputPath) as Uint8Array
 
     if (command === 'render') {
       const rawOutDir = flags.get('output-dir')
       if (typeof rawOutDir !== 'string' || !rawOutDir) throw new TypeError('render requires --output-dir.')
       const outputDir = resolveGuestPath(ctx.cwd, rawOutDir)
       assertWritableGuestPath(outputDir, ctx.env)
-      const existing = await fs.stat(outputDir)
-      if (existing !== null) {
+      const existing = await statIfExists(fs, outputDir)
+      if (existing !== undefined) {
         throw new OfficeWorkerError('invalid-output', `Output directory '${outputDir}' must not already exist.`)
       }
       const pageText = flags.get('pages')
@@ -154,7 +155,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
       const images = []
       for (const item of res.images) {
         const path = `${outputDir.replace(/\/+$/, '')}/${item.meta.fileName}`
-        await fs.writeAtomic(path, item.png, { mode: 0o600 })
+        await writeSharedFile(fs, path, item.png, { mode: 0o600 })
         const { fileName: _fn, ...rest } = item.meta
         images.push({ ...rest, path })
       }
@@ -170,11 +171,13 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
         images,
         missingFonts: res.missingFonts,
       }
-      await fs.writeAtomic(
+      await writeSharedFile(
+        fs,
         `${outputDir.replace(/\/+$/, '')}/manifest.json`,
         encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`),
         { mode: 0o600 },
       )
+      await opts.dropCaches()
       await writeStreamBytes(ctx.stdout, encoder.encode(`${JSON.stringify(manifest)}\n`))
       return 0
     }
@@ -197,7 +200,8 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
       },
       workerOpts,
     )
-    await fs.writeAtomic(outputPath, res.output, { mkdirp: true })
+    await writeSharedFile(fs, outputPath, res.output, { mkdirp: true })
+    await opts.dropCaches()
     await writeStreamBytes(
       ctx.stdout,
       encoder.encode(`${JSON.stringify({ backend: res.backend, missingFonts: res.missingFonts, outputPath })}\n`),
@@ -205,6 +209,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
     return 0
   } catch (err) {
     await progress.flush()
+    if (err instanceof OutsideSharedPathError) return await reportOutsideSharedPath('dsoffice', ctx, err)
     const code: OfficeErrorCode | 'invalid-arguments' = err instanceof OfficeWorkerError
       ? err.code
       : err instanceof TypeError
@@ -218,7 +223,7 @@ async function handleDsOffice(ctx: HostCommandContext, opts: OfficeCommandsOptio
   }
 }
 
-async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
+async function handleSoffice(tool: 'soffice' | 'libreoffice', ctx: HostCommandContext, opts: OfficeCommandsOptions): Promise<number> {
   const source = await opts.getSource()
   const progress = createStderrProgressWriter(ctx.stderr)
   const workerOpts: EphemeralRunOptions = {
@@ -282,15 +287,16 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
   }
 
   try {
+    for (const path of inputs) assertSharedPath(path)
     assertWritableGuestPath(outDir, ctx.env)
-    const fs = await opts.getFsClient()
+    const { fs } = opts
     for (const inputPath of inputs) {
-      const st = await fs.stat(inputPath)
-      if (st === null || st.type !== 'file') {
+      const st = await statIfExists(fs, inputPath)
+      if (!st?.isFile()) {
         await writeStreamBytes(ctx.stderr, encoder.encode(`Error: source file could not be loaded: ${inputPath}\n`))
         return 1
       }
-      const { bytes } = await fs.read(inputPath)
+      const bytes = await fs.readFile(inputPath) as Uint8Array
       const extension = extOfPath(inputPath)
       const outputPath = `${outDir.replace(/\/+$/, '')}/${stemOfPath(inputPath)}.${convertTo}`
       assertWritableGuestPath(outputPath, ctx.env)
@@ -305,12 +311,14 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
         },
         workerOpts,
       )
-      await fs.writeAtomic(outputPath, res.output, { mkdirp: true })
+      await writeSharedFile(fs, outputPath, res.output, { mkdirp: true })
+      await opts.dropCaches()
       await writeStreamBytes(ctx.stdout, encoder.encode(`convert ${inputPath} -> ${outputPath} using filter : ${convertTo}\n`))
     }
     return 0
   } catch (err) {
     await progress.flush()
+    if (err instanceof OutsideSharedPathError) return await reportOutsideSharedPath(tool, ctx, err)
     await writeStreamBytes(ctx.stderr, encoder.encode(`Error: ${err instanceof Error ? err.message : String(err)}\n`))
     return 1
   } finally {
@@ -321,7 +329,7 @@ async function handleSoffice(ctx: HostCommandContext, opts: OfficeCommandsOption
 export function buildOfficeCommands(opts: OfficeCommandsOptions): CommandsOption {
   return {
     dsoffice: ctx => handleDsOffice(ctx, opts),
-    soffice: ctx => handleSoffice(ctx, opts),
-    libreoffice: ctx => handleSoffice(ctx, opts),
+    soffice: ctx => handleSoffice('soffice', ctx, opts),
+    libreoffice: ctx => handleSoffice('libreoffice', ctx, opts),
   }
 }

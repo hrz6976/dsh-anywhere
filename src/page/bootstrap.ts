@@ -53,6 +53,18 @@ const progress = trackBoot(ctrl, worker, () => {
   })
 })
 const api = createBrowserApi(ctrl)
+ctrl.onEvent(event => {
+  if (event.event !== 'storage-error') return
+  let banner = document.querySelector<HTMLElement>('#dsh-storage-error')
+  if (!banner) {
+    banner = document.createElement('div')
+    banner.id = 'dsh-storage-error'
+    banner.setAttribute('role', 'alert')
+    Object.assign(banner.style, { position: 'fixed', top: '0', insetInline: '0', zIndex: '10000', padding: '0.75rem', background: '#9f2424', color: 'white' })
+    document.body.append(banner)
+  }
+  banner.textContent = `Could not save browser files. ${event.message}`
+})
 const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)
 
 /** Page API used by the browser-workspace client plugin, tests and the console. */

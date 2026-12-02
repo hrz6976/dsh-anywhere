@@ -2,7 +2,7 @@
  * Reproducible two-layer EROFS builder for `dsh-browser`:
  *
  * 1. `alpine-core.erofs` (`LABEL=kwroot`, ~9–11 MiB):
- *    Stock Alpine 3.24 + `/usr/local/bin/dsh-fsd` + core coding-agent CLI tools
+ *    Stock Alpine 3.24 + core coding-agent CLI tools
  *    (`bash`, `ca-certificates`, `curl`, `git`, `jq`, `ripgrep`, `bubblewrap`, `unzip`, `zip`).
  *    Small enough for fast cold boot and well under Cloudflare Workers `[assets]` 25 MiB cap.
  *
@@ -592,7 +592,6 @@ function classifyCoreBucket(relPath: string): number {
   if (
     relPath === 'usr/lib/kw-distro'
     || relPath === 'usr/lib/kw-image'
-    || relPath === 'usr/local/bin/dsh-fsd'
     || relPath === 'sbin/init'
     || relPath === 'bin/busybox'
     || relPath === 'bin/bash'
@@ -684,7 +683,6 @@ export interface BuildAlpineErofsOptions {
   projectRoot: string
   kernelWasmPath: string
   stockAlpinePath: string
-  fsdBinaryPath: string
   imageDir?: string
   zigBin?: string
 }
@@ -709,13 +707,11 @@ export interface BuildLayeredErofsResult {
 export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): Promise<BuildLayeredErofsResult> {
   const zigBin = opts.zigBin ?? process.env.ZIG ?? 'zig'
   const stockSha = createHash('sha256').update(readFileSync(opts.stockAlpinePath)).digest('hex')
-  const fsdSha = createHash('sha256').update(readFileSync(opts.fsdBinaryPath)).digest('hex')
 
   const coreHash = createHash('sha256')
     .update(JSON.stringify({
       version: BUILDER_VERSION,
       stockSha,
-      fsdSha,
       apk: CORE_APK_PACKAGES,
     }))
     .digest('hex')
@@ -778,13 +774,6 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       net: new NetStack({ backend: directBackend(), hostLoopback: false, log: () => {} }),
     })
     try {
-      const fsdRes = await vm.exec('/bin/sh', ['-ec', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/dsh-fsd && chmod 0755 /usr/local/bin/dsh-fsd'], {
-        user: 'root',
-        input: readFileSync(opts.fsdBinaryPath),
-        timeout: 60_000,
-      })
-      if (fsdRes.exitCode !== 0) throw new Error(`Failed writing /usr/local/bin/dsh-fsd: ${fsdRes.stderr}`)
-
       const prepCore = `
         set -euo pipefail
         apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${CORE_APK_PACKAGES.join(' ')}
@@ -935,7 +924,7 @@ FONTCONF
         onOutput: () => {},
       })
       try {
-        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}\ntest -x /usr/local/bin/dsh-fsd
+        const mountRes = await checkVm.exec('/bin/sh', ['-ec', `${MOUNT_PYTHON_LAYER_SNIPPET}
 for dir in /bin /usr/bin /usr/local/bin; do
   for cmd in ffmpeg ffprobe soffice libreoffice dsoffice; do test -x "$dir/$cmd"; done
 done
@@ -1005,22 +994,6 @@ export async function ensureStockAlpineErofs(projectRoot: string, unkernelVersio
   return alpineCache
 }
 
-export function ensureGuestFsdBinary(projectRoot: string, zigBin = process.env.ZIG ?? 'zig'): string {
-  const fsdSrc = join(projectRoot, 'src/guest/dsh-fsd.c')
-  const fsdHash = createHash('sha256').update(readFileSync(import.meta.filename)).update(execFileSync(zigBin, ['version'])).update(readFileSync(fsdSrc)).digest('hex').slice(0, 16)
-  const fsdCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/fsd')
-  mkdirSync(fsdCacheDir, { recursive: true })
-  const fsdCached = join(fsdCacheDir, `dsh-fsd-${fsdHash}`)
-  if (!existsSync(fsdCached)) {
-    execFileSync(
-      zigBin,
-      ['cc', '-target', 'aarch64-linux-musl', '-mcpu=generic', '-static', '-O2', '-s', '-Wall', '-Wextra', '-Werror', '-o', fsdCached, fsdSrc],
-      { stdio: 'inherit' },
-    )
-  }
-  return fsdCached
-}
-
 export async function buildUpKernelWasm(projectRoot: string): Promise<{ upKernel: Uint8Array; rawByteLength: number }> {
   const { withoutSmpPatch } = await import(join(projectRoot, 'vendor/unkernel/js/core/kpatch.ts')) as {
     withoutSmpPatch: (bundle: Uint8Array) => Uint8Array
@@ -1035,7 +1008,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const projectRoot = join(import.meta.dirname, '..')
   const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as { dependencies: { unkernel: string } }
   const stockAlpinePath = await ensureStockAlpineErofs(projectRoot, pkg.dependencies.unkernel)
-  const fsdBinaryPath = ensureGuestFsdBinary(projectRoot)
   let kernelWasmPath = join(projectRoot, 'dist/vm/unkernel.wasm')
   if (!existsSync(kernelWasmPath)) {
     const kernelCacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/kernel')
@@ -1045,7 +1017,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     writeFileSync(kernelWasmPath, upKernel)
   }
   const t0 = performance.now()
-  const res = await ensureLayeredAlpineErofs({ projectRoot, kernelWasmPath, stockAlpinePath, fsdBinaryPath })
+  const res = await ensureLayeredAlpineErofs({ projectRoot, kernelWasmPath, stockAlpinePath })
   console.log(
     `Built layered EROFS in ${((performance.now() - t0) / 1000).toFixed(1)}s:\n`
     + `  core:   ${res.core.imageId} (${(res.core.sizeBytes / 1048576).toFixed(2)} MiB, cached=${String(res.core.cached)})\n`

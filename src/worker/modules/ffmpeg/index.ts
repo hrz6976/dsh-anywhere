@@ -3,8 +3,7 @@
  */
 import type { CommandsOption } from 'unkernel/web'
 import { createEphemeralWorkerPool, transferableBytes, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
-import type { GuestFsClient } from '../../vm/fs-client.ts'
-import { buildFfmpegCommands } from './commands.ts'
+import { buildFfmpegCommands, type FfmpegCommandsOptions } from './commands.ts'
 import type { FfmpegRunRequest, FfmpegRunResponse } from './runner.ts'
 
 export type { FfmpegRunRequest, FfmpegRunResponse }
@@ -31,13 +30,6 @@ export const terminateFfmpegWorker = (): Promise<void> => pool.terminate()
 
 export const isFfmpegWorkerAlive = (): boolean => pool.isAlive()
 
-export function createFfmpegCommands(opts: {
-  readonly getFsClient: () => Promise<GuestFsClient>
-  readonly getWasmUrls: () => Promise<{ readonly coreJsUrl: string; readonly wasmUrl: string }> | { readonly coreJsUrl: string; readonly wasmUrl: string }
-  readonly workerEntryUrl?: string
-}): CommandsOption {
-  return buildFfmpegCommands({
-    ...opts,
-    runWorker: runFfmpegWorker,
-  })
+export function createFfmpegCommands(opts: Omit<FfmpegCommandsOptions, 'runWorker'>): CommandsOption {
+  return buildFfmpegCommands({ ...opts, runWorker: runFfmpegWorker })
 }

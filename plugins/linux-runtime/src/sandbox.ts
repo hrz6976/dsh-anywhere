@@ -2,12 +2,14 @@
  * `LinuxSandboxProvider` (`ctx.sandbox`): Cordis SandboxProvider backed by `bwrap` inside Linux.
  *
  * Uses Linux user/mount/PID namespaces (`CONFIG_USER_NS=y`, `CONFIG_NAMESPACES=y` in `unkernel`)
- * and resolves writable roots asynchronously via `GuestFsClient` (zero sync host `realpathSync`).
+ * and resolves writable roots against the shared filesystem.
  */
 import { Context } from '@deepseek-ai/cordis'
 import { SandboxProvider, SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
 import type { ConfinedArgv, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
-import { GUEST_ROOTS, execInVm, getGuestFsClient } from '@dsh-browser/vm-bridge'
+import { mkdir, realpath, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { execInVm } from '@dsh-browser/vm-bridge'
 
 export class LinuxSandboxProvider extends SandboxProvider {
   private bwrapPath: string | null | undefined = undefined
@@ -50,29 +52,18 @@ export class LinuxSandboxProvider extends SandboxProvider {
     ]
 
     if (policy.mode === 'workspace-write') {
-      const client = await getGuestFsClient()
       const uniqueRoots = new Set<string>()
-      for (const requiredRoot of [policy.workspaceRoot, GUEST_ROOTS.tmp]) {
-        const resolved = await client.resolve(requiredRoot).catch(() => ({ targetKey: requiredRoot, exists: false, stat: undefined }))
-        if (!resolved.exists) {
-          await client.mkdir(resolved.targetKey, { recursive: true })
-        }
-        uniqueRoots.add(resolved.targetKey)
+      for (const requiredRoot of [policy.workspaceRoot, tmpdir()]) {
+        await mkdir(requiredRoot, { recursive: true })
+        uniqueRoots.add(await realpath(requiredRoot))
       }
-      for (const extraRoot of policy.additionalWritableRoots ?? []) {
-        const lstat = await client.lstat(extraRoot).catch(() => null)
-        if (lstat === null || lstat.type !== 'directory') continue
-        const resolved = await client.resolve(extraRoot).catch(() => null)
-        if (resolved?.exists && resolved.stat?.type === 'directory') {
-          uniqueRoots.add(resolved.targetKey)
-        }
+      for (const root of policy.additionalWritableRoots ?? []) {
+        if ((await stat(root).catch(() => undefined))?.isDirectory()) uniqueRoots.add(await realpath(root))
       }
       baseArgs.push('--bind', '/tmp', '/tmp')
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }
-      // Keep attachments read-only to agent commands even in workspace-write mode.
-      baseArgs.push('--ro-bind', GUEST_ROOTS.attachments, GUEST_ROOTS.attachments)
       baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', ['/tmp', ...uniqueRoots].join(':'))
     }
 

@@ -5,7 +5,7 @@
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +18,10 @@ const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(P
 
 interface BrowserApiWindow {
   __DSH_BROWSER__: {
+    vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
+    writeFile(path: string, bytes: Uint8Array): Promise<unknown>
+    exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
+    importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number }>
     storageStatus(): Promise<{ backend: 'opfs' }>
     resetStorage(): Promise<unknown>
     readFile(path: string): Promise<Uint8Array | null>
@@ -120,8 +124,19 @@ async function onboard(page: Page): Promise<void> {
   await page.locator('[data-composer-input]').waitFor()
 }
 
+async function selectDefaultWorkspace(page: Page): Promise<void> {
+  const chooser = page.getByRole('button', { name: '选择工作区', exact: true })
+  if (await chooser.isVisible()) {
+    if (await chooser.getAttribute('aria-expanded') !== 'true') await chooser.click()
+    await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+  }
+}
+
 async function send(page: Page, text: string): Promise<void> {
-  await page.locator('[data-composer-input]').click()
+  await selectDefaultWorkspace(page)
+  const editor = page.locator('[data-composer-input]')
+  await expect(editor).toBeEditable()
+  await editor.click()
   await page.keyboard.type(text)
   await page.keyboard.press('Enter')
 }
@@ -142,6 +157,16 @@ async function choosePermission(page: Page, label: string): Promise<void> {
   }
 }
 
+async function openWorkspaceFiles(page: Page): Promise<void> {
+  const files = page.getByRole('complementary', { name: '工作区文件' })
+  if (await files.isVisible()) return
+  await page.getByRole('button', { name: '会话面板', exact: true }).waitFor()
+  const open = page.getByRole('button', { name: '打开右侧边栏', exact: true })
+  if (await open.isVisible()) await open.click()
+  if (!(await files.isVisible())) await page.getByText('工作区文件', { exact: true }).click()
+  await expect(files).toBeVisible()
+}
+
 // ── Cross-engine scenarios (Chrome + WebKit iPhone 13) ───────────────────────
 test('boot', async ({ page }) => {
   const wheelRequests: string[] = []
@@ -157,25 +182,6 @@ test('boot', async ({ page }) => {
   const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
   expect(status.backend).toBe('opfs')
   expect(wheelRequests).toEqual([])
-})
-
-test('DeepSeek setup restores a credential file with missing OPFS mode metadata', async ({ page }) => {
-  // Reproduce a shutdown after the credential bytes reached OPFS but before the mode map flushed.
-  await page.goto('/favicon.svg')
-  await page.evaluate(async () => {
-    const root = await navigator.storage.getDirectory()
-    const mirror = await root.getDirectoryHandle('dsh-meta-v1', { create: true })
-    const home = await mirror.getDirectoryHandle('home', { create: true })
-    const file = await home.getFileHandle('.credentials.yaml', { create: true })
-    const writer = await file.createWritable()
-    await writer.write('version: 1\nrefs:\n  OTHER_API_KEY: test-existing\n')
-    await writer.close()
-  })
-  await onboard(page)
-  await expect(page.getByRole('button', { name: '保存并继续' })).toHaveCount(0)
-  const document = await readText(page, '/dsh/home/.credentials.yaml')
-  expect(document).toContain('test-existing')
-  expect(document).toContain('sk-test-0000000000000000')
 })
 
 test('published chat artwork is available offline after installation', async ({ page, context }) => {
@@ -203,13 +209,166 @@ test('upload', async ({ page }) => {
   const digest = createHash('sha256').update(bytes).digest('hex')
   await (await chooser).setFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: bytes })
   await page.getByText('note.txt').first().waitFor()
-  const path = `/dsh/home/attachments/v1/files/${digest.slice(0, 2)}/${digest}/note.txt`
+  const path = `/root/.dsh/attachments/v1/files/${digest.slice(0, 2)}/${digest}/note.txt`
   await expect.poll(() => page.evaluate(async p => {
     const stored = await (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.readFile(p)
     if (!stored) return null
     const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(stored))
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
   }, path)).toBe(digest)
+})
+
+test('a 500 MiB composer upload is readable in place by guest Python', async ({ page }) => {
+  test.setTimeout(150_000)
+  await onboard(page)
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-composer-'))
+  const name = 'large-attachment.bin'
+  const file = join(dir, name)
+  const hash = createHash('sha256')
+  const block = Buffer.alloc(1024 * 1024)
+  for (let i = 0; i < 500; i++) hash.update(block)
+  const expected = hash.digest('hex')
+  try {
+    writeFileSync(file, '')
+    truncateSync(file, 500 * block.length)
+    await page.locator('[data-composer-input]').locator('xpath=ancestor::*[.//button][2]').getByRole('button').first().click()
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByText('文件', { exact: true }).click()
+    await (await chooser).setFiles(file)
+    const path = `/root/.dsh/attachments/v1/files/${expected.slice(0, 2)}/${expected}/${name}`
+    await expect.poll(() => page.evaluate(async p => {
+      const { stdout } = await (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('stat', ['-c', '%s', p])
+      return stdout.trim()
+    }, path), { timeout: 60_000 }).toBe(String(500 * block.length))
+    const result = await page.evaluate(path => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('python3', [
+      '-c', 'import hashlib,sys; f=open(sys.argv[1], "rb"); print(hashlib.file_digest(f,"sha256").hexdigest())', path,
+    ]), path)
+    expect(result.exitCode, result.stderr).toBe(0)
+    expect(result.stdout.trim()).toBe(expected)
+    const guestHash = createHash('sha256')
+    for (let i = 0; i < 160; i++) guestHash.update(block)
+    const written = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
+      'sh', ['-ec', 'dd if=/dev/zero of=guest-160.bin bs=1048576 count=160 conv=fsync && sha256sum guest-160.bin'],
+      { cwd: '/workspaces/default' },
+    ))
+    expect(written.exitCode, written.stderr).toBe(0)
+    expect(written.stdout.split(' ')[0]).toBe(guestHash.digest('hex'))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('both Python venv modes and a local pip install work in the shared workspace', async ({ page }) => {
+  test.setTimeout(240_000)
+  await onboard(page)
+  const { zipSync, strToU8 } = await import('fflate')
+  const name = 'workspace_fixture'
+  const metadata = name + '-0.1.dist-info/'
+  const files = {
+    [name + '.py']: strToU8('VALUE = 42\n'),
+    [metadata + 'METADATA']: strToU8('Metadata-Version: 2.1\nName: workspace-fixture\nVersion: 0.1\n'),
+    [metadata + 'WHEEL']: strToU8('Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'),
+  }
+  const record = metadata + 'RECORD'
+  const wheel = '/workspaces/default/' + name + '-0.1-py3-none-any.whl'
+  await page.evaluate(async ({ path, bytes }) => {
+    await (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(path, Uint8Array.from(bytes))
+  }, { path: wheel, bytes: Array.from(zipSync({ ...files, [record]: strToU8([...Object.keys(files), record].map(path => path + ',,\n').join('')) })) })
+  const result = await page.evaluate(wheel => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-ec', [
+    'python -m venv .venv',
+    'test -L .venv/lib64 && test -L .venv/bin/python',
+    '.venv/bin/python -m pip install --disable-pip-version-check --no-index --no-compile "$1"',
+    '.venv/bin/python -c "import workspace_fixture; assert workspace_fixture.VALUE == 42"',
+    'python -m venv --copies .venv-copies',
+    'test -L .venv-copies/lib64 && test ! -L .venv-copies/bin/python',
+    '.venv-copies/bin/python -m pip install --disable-pip-version-check --no-index --no-compile "$1"',
+    '.venv-copies/bin/python -c "import workspace_fixture; assert workspace_fixture.VALUE == 42"',
+  ].join('\n'), 'venv', wheel], { cwd: '/workspaces/default', env: { PYTHONDONTWRITEBYTECODE: '1' } }), wheel)
+  expect(result.exitCode, result.stderr).toBe(0)
+})
+
+test('guest writes and symlinks survive reload and ZIP skips the links', async ({ page }) => {
+  test.setTimeout(120_000)
+  await onboard(page)
+  const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
+    'sh', ['-ec', [
+      'printf "from Linux\n" > vm-reload.txt',
+      'ln -s vm-reload.txt working-link',
+      'ln -s /tmp/does-not-exist broken-link',
+      'test "$(readlink working-link)" = vm-reload.txt',
+      'ls -l working-link | grep -q "working-link -> vm-reload.txt"',
+    ].join('\n')], { cwd: '/workspaces/default', syncAfter: true },
+  ))
+  expect(result.exitCode, result.stderr).toBe(0)
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  expect(await readText(page, '/workspaces/default/vm-reload.txt')).toBe('from Linux\n')
+  expect(await readText(page, '/workspaces/default/working-link')).toBe('from Linux\n')
+  const imported = await page.evaluate(async () => {
+    const api = (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__
+    const { blob } = await api.exportWorkspaceZip('/workspaces/default')
+    return await api.importIntoWorkspace([new File([blob], 'workspace.zip')], '/workspaces/round-trip')
+  })
+  expect(imported.imported).toBeGreaterThan(0)
+  expect(await readText(page, '/workspaces/round-trip/vm-reload.txt')).toBe('from Linux\n')
+  expect(await readText(page, '/workspaces/round-trip/working-link')).toBeNull()
+  const after = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
+    'sh', ['-ec', [
+      'test -L broken-link && rm working-link broken-link && test -f vm-reload.txt',
+      'git init -q /tmp/symlink-source',
+      'ln -s target /tmp/symlink-source/link',
+      'git -C /tmp/symlink-source add link',
+      'git -C /tmp/symlink-source -c user.name=Probe -c user.email=probe@example.test commit -qm "add link"',
+      'git clone -q --no-local /tmp/symlink-source linked-repo',
+      'test -L linked-repo/link && test -z "$(git -C linked-repo status --porcelain)"',
+    ].join('\n')],
+    { cwd: '/workspaces/default' },
+  ))
+  expect(after.exitCode, after.stderr).toBe(0)
+})
+
+test('the directory picker starts at /workspaces', async ({ page }) => {
+  await onboard(page)
+  const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
+  if (await sidebar.isVisible()) await sidebar.click()
+  const add = page.getByRole('button', { name: '添加工作区' }).first()
+  if (await add.isVisible()) {
+    await add.click()
+  } else {
+    await page.getByRole('button', { name: /选择工作区|default/ }).first().click()
+    await page.getByRole('menuitem', { name: '添加工作区…' }).click()
+  }
+  const dialog = page.getByRole('dialog', { name: '选择工作区目录' })
+  await expect(dialog.getByText('workspaces', { exact: true }).first()).toBeVisible()
+  await expect(dialog.getByText('default', { exact: true })).toBeVisible()
+})
+
+test('Files panel updates for guest files and symlinks', async ({ page, browserName }) => {
+  if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'ready' }]])
+  await onboard(page)
+  await send(page, 'hi')
+  await openWorkspaceFiles(page)
+  await page.locator('[data-files-path]').first().waitFor({ timeout: 15_000 })
+  const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
+    'sh', ['-ec', 'printf Linux > /workspaces/default/live-vm.txt && ln -s live-vm.txt /workspaces/default/live-link && ln -s missing /workspaces/default/broken-link'],
+  ))
+  expect(result.exitCode, result.stderr).toBe(0)
+  await expect(page.locator('[data-files-path="/workspaces/default/live-vm.txt"]')).toBeVisible()
+  await expect(page.locator('[data-files-path="/workspaces/default/live-link"]')).toBeVisible()
+  await expect(page.locator('[data-files-path="/workspaces/default/broken-link"]')).toBeVisible()
+
+  if (browserName === 'webkit') return
+  await page.locator('[data-files-path]').first().click({ button: 'right' })
+  await page.getByText('下载为 ZIP').waitFor({ timeout: 10_000 })
+  await expect(page.getByText('在文件夹显示')).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  await page.getByText('下载为 ZIP').click()
+  expect((await download).suggestedFilename()).toBe('default.zip')
+  await page.locator('[data-files-path]').first().click({ button: 'right' })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByText('上传文件到此处').click()
+  const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'menu.txt')
+  writeFileSync(file, 'via menu\n')
+  await (await chooser).setFiles(file)
+  await expect.poll(() => readText(page, '/workspaces/default/menu.txt')).toBe('via menu\n')
 })
 
 test('settings', async ({ page, browserName }) => {
@@ -229,7 +388,7 @@ test('settings', async ({ page, browserName }) => {
 test('defaultWorkspace', async ({ page }) => {
   await onboard(page)
   expect(await readText(page, '/workspaces/default/README.md')).toContain('/workspaces/default')
-  const doc = JSON.parse((await readText(page, '/dsh/home/storages/workspace.json')) ?? '{}') as { tables: { workspaces: Record<string, { path: string }> } }
+  const doc = JSON.parse((await readText(page, '/root/.dsh/storages/workspace.json')) ?? '{}') as { tables: { workspaces: Record<string, { path: string }> } }
   const paths = Object.values(doc.tables.workspaces).map(w => w.path)
   expect(paths).toContain('/workspaces/default')
 })
@@ -352,7 +511,7 @@ test.describe('chrome-only', () => {
       await wispInput.fill(customWispBase)
       await netRegion.getByRole('button', { name: '保存' }).click()
       await page.getByText('已保存 Wisp 代理地址').waitFor()
-      const savedNet = JSON.parse((await readText(page, '/dsh/home/network.json')) ?? '{}') as { wispUrl?: string }
+      const savedNet = JSON.parse((await readText(page, '/root/.dsh/network.json')) ?? '{}') as { wispUrl?: string }
       expect(savedNet.wispUrl).toBe(`${customWispBase}/`)
 
       await page.getByText('模型', { exact: true }).first().click()
@@ -380,12 +539,12 @@ test.describe('chrome-only', () => {
       await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(3)
       expect(nativeFailedCount).toBe(countAfterFirst)
 
-      // Verify resetting custom Wisp proxy back to built-in default removes `/dsh/home/network.json`.
+      // Verify resetting custom Wisp proxy back to built-in default removes `/root/.dsh/network.json`.
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
       await page.getByRole('button', { name: '恢复默认' }).click()
       await page.getByText('已恢复默认 Wisp 代理节点').waitFor()
-      expect(await readText(page, '/dsh/home/network.json')).toBeNull()
+      expect(await readText(page, '/root/.dsh/network.json')).toBeNull()
     } finally {
       for (const c of wss.clients) c.terminate()
       await new Promise<void>(resolve => wss.close(() => resolve()))
@@ -507,25 +666,35 @@ test.describe('chrome-only', () => {
     }
   })
 
-  test('filesMenu', async ({ page }) => {
+  test('agent edits harness configuration from the VM and Cordis reloads it live', async ({ page }) => {
+    test.setTimeout(120_000)
+    const configLine = 'maxEntries: 1'
+    const path = '/root/.dsh/cordis.patch.yml'
+    const results = await mockModel(page, [
+      [{ type: 'tool_use', id: 'change-config', name: 'bash', input: {
+        description: 'Limit workspace directory listing to one entry',
+        command: `touch /workspaces/default/extra.txt && printf '%s\\n' '- id: workspace-files' '  config:' '    ${configLine}' > ${path}`,
+      } }],
+      [{ type: 'text', text: 'config-edit-complete' }],
+    ])
     await onboard(page)
-    await send(page, 'hi')
-    await page.getByRole('button', { name: /会话面板|侧边栏|sidebar/i }).last().click().catch(() => {})
-    await page.getByText('工作区文件', { exact: true }).click()
-    await page.locator('[data-files-path]').first().waitFor({ timeout: 15_000 })
-    await page.locator('[data-files-path]').first().click({ button: 'right' })
-    await page.getByText('下载为 ZIP').waitFor({ timeout: 10_000 })
-    await expect(page.getByText('在文件夹显示')).toHaveCount(0)
-    const download = page.waitForEvent('download')
-    await page.getByText('下载为 ZIP').click()
-    expect((await download).suggestedFilename()).toBe('default.zip')
-    await page.locator('[data-files-path]').first().click({ button: 'right' })
-    const chooser = page.waitForEvent('filechooser')
-    await page.getByText('上传文件到此处').click()
-    const file = join(mkdtempSync(join(tmpdir(), 'dsh-e2e-')), 'menu.txt')
-    writeFileSync(file, 'via menu\n')
-    await (await chooser).setFiles(file)
-    await expect.poll(() => readText(page, '/workspaces/default/menu.txt')).toBe('via menu\n')
+    await selectDefaultWorkspace(page)
+    await choosePermission(page, '完全权限')
+    await send(page, 'limit directory listings')
+    await page.getByText('config-edit-complete').first().waitFor({ timeout: 60_000 })
+    expect(results.find(result => result.id === 'change-config')).toMatchObject({ error: false })
+    expect(await readText(page, path)).toContain(configLine)
+    const truncated = page.getByText('条目太多，只显示了一部分。', { exact: true })
+    await openWorkspaceFiles(page)
+    await expect(async () => {
+      await page.getByRole('button', { name: '重新读取', exact: true }).click()
+      await expect(truncated).toBeVisible({ timeout: 2_000 })
+    }).toPass({ timeout: 30_000 })
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    expect(await readText(page, path)).toContain(configLine)
+    await openWorkspaceFiles(page)
+    await expect(truncated).toBeVisible()
   })
 
   test('terminal', async ({ page }) => {
