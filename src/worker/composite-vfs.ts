@@ -33,8 +33,26 @@ export function createCompositeVfs(image: MemoryVfs, disk: OpfsVfs): Vfs {
       try { return at(p, (fs, path) => fs.existsSync(path)) }
       catch { return false }
     },
-    statSync: (p, o) => at(p, (fs, path) => fs.statSync(path, o)),
-    lstatSync: (p, o) => at(p, (fs, path) => fs.lstatSync?.(path, o) ?? fs.statSync(path, o), false),
+    statSync: (p, o) => {
+      try { return at(p, (fs, path) => fs.statSync(path, o)) }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if ((o as { throwIfNoEntry?: boolean } | undefined)?.throwIfNoEntry === false && (code === 'ENOENT' || code === 'ENOTDIR')) {
+          return undefined as never
+        }
+        throw error
+      }
+    },
+    lstatSync: (p, o) => {
+      try { return at(p, (fs, path) => fs.lstatSync?.(path, o) ?? fs.statSync(path, o), false) }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if ((o as { throwIfNoEntry?: boolean } | undefined)?.throwIfNoEntry === false && (code === 'ENOENT' || code === 'ENOTDIR')) {
+          return undefined as never
+        }
+        throw error
+      }
+    },
     readlinkSync: p => at(p, (fs, path) => fs.readlinkSync?.(path) ?? fail('EOPNOTSUPP', path), false),
     symlinkSync: (target, p) => at(p, (fs, path) => {
       if (!fs.symlinkSync) fail('EOPNOTSUPP', path)
