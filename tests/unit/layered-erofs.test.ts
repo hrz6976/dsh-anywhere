@@ -98,7 +98,7 @@ it('runs core tools without Python, installs native packages on first use inside
     )
     expect(pyRest.exitCode, pyRest.stderr).toBe(0)
     expect(pyRest.stdout).toContain('EXTRA_OK')
-    expect(server.requests).toEqual(Object.values(manifest.packages).map(pack => pack.url))
+    expect(server.requests).toEqual(['python', 'python-packages', 'poppler-utils', 'fonts'].map(name => manifest.packages[name].url))
   } finally {
     await vm.stop()
     await server.close()
