@@ -16,7 +16,15 @@ import type { FfmpegRunRequest, FfmpegRunResponse, StagedFile } from './runner.t
 export interface FfmpegCommandsOptions {
   readonly fs: SharedFileIO
   readonly dropCaches: () => Promise<void>
-  readonly getWasmUrls: () => Promise<{ readonly coreJsUrl: string; readonly wasmUrl: string }> | { readonly coreJsUrl: string; readonly wasmUrl: string }
+  readonly getWasmUrls: () => Promise<{
+    readonly coreJsUrl: string
+    readonly wasmUrl: string
+    readonly fontArchiveUrl?: string
+  }> | {
+    readonly coreJsUrl: string
+    readonly wasmUrl: string
+    readonly fontArchiveUrl?: string
+  }
   readonly runWorker: (req: FfmpegRunRequest, opts?: EphemeralRunOptions) => Promise<FfmpegRunResponse>
   readonly workerEntryUrl?: string
 }
@@ -41,19 +49,146 @@ function candidatePathFromArg(tok: string): string | null {
   return tok
 }
 
+const CJK_RE = /[\u2e80-\u9fff\u3000-\u30ff\uf900-\ufaff]/
+const FILTER_FLAGS = new Set(['-vf', '-filter:v', '-filter_complex', '-lavfi'])
+
+/** Split an FFmpeg filtergraph string on `sep`, respecting `'...'` quotes and `\` escapes. */
+function splitFilter(input: string, sep: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  let inQuote = false
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!
+    if (ch === '\\' && !inQuote) { i += 1; continue }
+    if (ch === "'") { inQuote = !inQuote; continue }
+    if (!inQuote && ch === sep) {
+      parts.push(input.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(input.slice(start))
+  return parts
+}
+
+function unescapeFilterValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1)
+  }
+  return trimmed.replace(/\\(.)/g, '$1')
+}
+
+async function processFilterGraph(
+  graph: string,
+  fs: SharedFileIO,
+  cwd: string,
+  fileMap: Map<string, Uint8Array>,
+): Promise<{ rewritten: string; needsFonts: boolean }> {
+  let needsFonts = false
+  const stageFile = async (rawPath: string): Promise<Uint8Array | undefined> => {
+    const abs = resolveGuestPath(cwd, unescapeFilterValue(rawPath))
+    assertSharedPath(abs)
+    const existing = fileMap.get(abs)
+    if (existing !== undefined) return existing
+    const st = await statIfExists(fs, abs)
+    if (!st?.isFile()) return undefined
+    const bytes = await fs.readFile(abs) as Uint8Array
+    fileMap.set(abs, bytes)
+    return bytes
+  }
+
+  const chains = splitFilter(graph, ';')
+  for (let ci = 0; ci < chains.length; ci += 1) {
+    const filters = splitFilter(chains[ci]!, ',')
+    for (let fi = 0; fi < filters.length; fi += 1) {
+      const seg = filters[fi]!
+      // Preserve optional leading `[in]` pad labels and trailing `[out]` pad labels.
+      const match = /^((?:\s*\[[^\]]*\])*)\s*([a-zA-Z0-9_]+)(?:=(.*?))?((?:\s*\[[^\]]*\])*)\s*$/.exec(seg)
+      if (!match) continue
+      const [, leading = '', name, rawOpts, trailing = ''] = match
+      if (name !== 'subtitles' && name !== 'ass' && name !== 'drawtext') continue
+
+      const opts = rawOpts !== undefined && rawOpts.length > 0 ? splitFilter(rawOpts, ':') : []
+      let hasFontsDir = false
+      let hasForceStyle = false
+      let hasFontFile = false
+      let textSample = ''
+
+      for (let oi = 0; oi < opts.length; oi += 1) {
+        const opt = opts[oi]!
+        const eq = opt.indexOf('=')
+        if (eq === -1) {
+          if (oi === 0 && (name === 'subtitles' || name === 'ass')) {
+            const bytes = await stageFile(opt)
+            if (bytes) textSample += new TextDecoder().decode(bytes)
+          }
+          continue
+        }
+        const key = opt.slice(0, eq).trim()
+        const val = opt.slice(eq + 1)
+        if ((name === 'subtitles' || name === 'ass') && (key === 'filename' || key === 'f')) {
+          const bytes = await stageFile(val)
+          if (bytes) textSample += new TextDecoder().decode(bytes)
+        } else if ((name === 'subtitles' || name === 'ass') && key === 'fontsdir') {
+          hasFontsDir = true
+        } else if ((name === 'subtitles' || name === 'ass') && key === 'force_style') {
+          hasForceStyle = true
+        } else if (name === 'drawtext' && key === 'fontfile') {
+          hasFontFile = true
+          await stageFile(val)
+        } else if (name === 'drawtext' && key === 'textfile') {
+          const bytes = await stageFile(val)
+          if (bytes) textSample += new TextDecoder().decode(bytes)
+        } else if (name === 'drawtext' && key === 'text') {
+          textSample += unescapeFilterValue(val)
+        }
+      }
+
+      const extra: string[] = []
+      if ((name === 'subtitles' || name === 'ass') && !hasFontsDir) {
+        needsFonts = true
+        extra.push('fontsdir=/dsh-fonts')
+        if (name === 'subtitles' && !hasForceStyle) {
+          const fontName = CJK_RE.test(textSample) ? 'Noto Sans SC' : 'Liberation Sans'
+          extra.push(`force_style='FontName=${fontName}'`)
+        }
+      } else if (name === 'drawtext' && !hasFontFile) {
+        needsFonts = true
+        const fontFile = CJK_RE.test(textSample) ? '/dsh-fonts/NotoSansSC-Regular.otf' : '/dsh-fonts/LiberationSans-Regular.ttf'
+        extra.push(`fontfile=${fontFile}`)
+      }
+
+      if (extra.length > 0) {
+        const allOpts = [...opts, ...extra].join(':')
+        filters[fi] = `${leading}${name}=${allOpts}${trailing}`
+      }
+    }
+    chains[ci] = filters.join(',')
+  }
+  return { rewritten: chains.join(';'), needsFonts }
+}
+
 async function stageInputs(
   fs: SharedFileIO,
   cwd: string,
   tool: 'ffmpeg' | 'ffprobe',
   args: readonly string[],
-): Promise<{ dirs: string[]; files: StagedFile[] }> {
+): Promise<{ dirs: string[]; files: StagedFile[]; args: string[]; needsFonts: boolean }> {
   const dirSet = new Set<string>([resolveGuestPath('/', cwd || '/')])
   const fileMap = new Map<string, Uint8Array>()
+  const rewrittenArgs = [...args]
+  let needsFonts = false
 
   const placeholders = new Set<string>()
   let format = ''
   for (const [i, tok] of args.entries()) {
     const prev = args[i - 1]
+    if (tool === 'ffmpeg' && prev !== undefined && FILTER_FLAGS.has(prev)) {
+      const processed = await processFilterGraph(tok, fs, cwd, fileMap)
+      rewrittenArgs[i] = processed.rewritten
+      if (processed.needsFonts) needsFonts = true
+      continue
+    }
     if (prev === '-f') format = tok
     const raw = candidatePathFromArg(tok)
     if (raw === null) continue
@@ -96,6 +231,8 @@ async function stageInputs(
   return {
     dirs: [...dirSet],
     files: [...fileMap.entries()].map(([path, data]) => ({ path, data })),
+    args: rewrittenArgs,
+    needsFonts,
   }
 }
 
@@ -115,10 +252,10 @@ async function handleFfmpeg(
 
   const effectiveArgs = tool === 'ffmpeg'
     && !needsStdin
-    && !ctx.args.includes('-nostdin')
-    && !ctx.args.includes('-stdin')
-    ? ['-nostdin', ...ctx.args]
-    : [...ctx.args]
+    && !staged.args.includes('-nostdin')
+    && !staged.args.includes('-stdin')
+    ? ['-nostdin', ...staged.args]
+    : [...staged.args]
 
   const progress = createStderrProgressWriter(ctx.stderr)
   let res: FfmpegRunResponse
@@ -133,6 +270,7 @@ async function handleFfmpeg(
         files: staged.files,
         coreJsUrl: urls.coreJsUrl,
         wasmUrl: urls.wasmUrl,
+        ...(staged.needsFonts && urls.fontArchiveUrl ? { fontArchiveUrl: urls.fontArchiveUrl } : {}),
       },
       {
         transferInput: true,

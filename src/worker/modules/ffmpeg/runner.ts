@@ -10,6 +10,7 @@ import {
   readResponseBytes,
   type ProgressCallback,
 } from '../../vm/fetch-progress.ts'
+import { readTarGzArchive } from '../../vm/tar-gz.ts'
 
 export interface StagedFile {
   readonly path: string
@@ -25,6 +26,7 @@ export interface FfmpegRunRequest {
   readonly files: readonly StagedFile[]
   readonly coreJsUrl: string
   readonly wasmUrl: string
+  readonly fontArchiveUrl?: string
 }
 
 export interface FfmpegRunResponse {
@@ -132,6 +134,34 @@ let cachedFactoryUrl: string | null = null
 let cachedFactory: Promise<FfmpegCoreFactory> | null = null
 let cachedWasmUrl: string | null = null
 let cachedWasmModule: Promise<WebAssembly.Module> | null = null
+let cachedFontsUrl: string | null = null
+let cachedFonts: Promise<StagedFile[]> | null = null
+
+async function loadFonts(fontArchiveUrl: string, onProgress?: ProgressCallback): Promise<StagedFile[]> {
+  if (cachedFonts !== null && cachedFontsUrl === fontArchiveUrl) return await cachedFonts
+  cachedFontsUrl = fontArchiveUrl
+  cachedFonts = (async () => {
+    const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', onProgress, { expectedResponses: 1 })
+    tracker.start()
+    const entries = await readTarGzArchive(fontArchiveUrl, tracker)
+    if (entries === null) throw new Error(`Failed to fetch fonts archive from ${fontArchiveUrl}`)
+    const out: StagedFile[] = []
+    for (const [entryPath, data] of entries) {
+      if (!/\.(?:ttf|otf|ttc)$/i.test(entryPath)) continue
+      const base = entryPath.slice(entryPath.lastIndexOf('/') + 1)
+      if (!base) continue
+      out.push({ path: `/dsh-fonts/${base}`, data })
+    }
+    return out
+  })()
+  cachedFonts.catch(() => {
+    if (cachedFontsUrl === fontArchiveUrl) {
+      cachedFonts = null
+      cachedFontsUrl = null
+    }
+  })
+  return await cachedFonts
+}
 
 async function loadFactory(coreJsUrl: string): Promise<FfmpegCoreFactory> {
   if (cachedFactory !== null && cachedFactoryUrl === coreJsUrl) return await cachedFactory
@@ -188,9 +218,10 @@ export async function runFfmpegInMemory(
   req: FfmpegRunRequest,
   onProgress?: ProgressCallback,
 ): Promise<FfmpegRunResponse> {
-  const [createCore, wasmModule] = await Promise.all([
+  const [createCore, wasmModule, fonts] = await Promise.all([
     loadFactory(req.coreJsUrl),
     loadWasmModule(req.wasmUrl, onProgress),
+    req.fontArchiveUrl ? loadFonts(req.fontArchiveUrl, onProgress) : Promise.resolve<StagedFile[]>([]),
   ])
 
   let stdinOffset = 0
@@ -221,7 +252,7 @@ export async function runFfmpegInMemory(
   for (const dir of req.dirs) {
     if (dir && dir !== '/') core.FS.mkdirTree(dir)
   }
-  for (const file of req.files) {
+  for (const file of [...req.files, ...fonts]) {
     core.FS.mkdirTree(parentDir(file.path))
     core.FS.writeFile(file.path, file.data, { canOwn: true })
     // MEMFS updates the timestamp on truncate or write, even for same-size overwrites.

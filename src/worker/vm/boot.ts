@@ -266,13 +266,28 @@ async function bootOnce(): Promise<RunningVm> {
           ],
           mounts: { [WORKSPACES]: mountVfs(disk, WORKSPACES), [DSH_HOME]: mountVfs(disk, DSH_HOME) },
           commands: {
-            ...packageCommands(manifest.packages, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase), () => kernel),
+            ...packageCommands(
+              manifest.packages,
+              path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase),
+              () => kernel,
+              {
+                ffmpeg: [
+                  resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
+                  resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
+                ],
+                ...(manifest.libreoffice?.archive
+                  ? { office: [resolveDistrosUrl(manifest.libreoffice.archive, self.location.href, manifest.distrosBase)] }
+                  : {}),
+                onnx: [resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase)],
+              },
+            ),
             ...createFfmpegCommands({
               fs: disk.promises,
               dropCaches,
               getWasmUrls: () => ({
                 coreJsUrl: resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
                 wasmUrl: resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
+                ...(manifest.packages.fonts ? { fontArchiveUrl: resolveDistrosUrl(manifest.packages.fonts.url, self.location.href, manifest.distrosBase) } : {}),
               }),
             }),
             ...createOfficeCommands({

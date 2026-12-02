@@ -1,7 +1,7 @@
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
 import type { ToolPackages } from '../../shared/protocol.ts'
 import { DownloadProgressTracker, formatByteSize, readResponseBytes } from './fetch-progress.ts'
-import { createStderrProgressWriter } from './guest-paths.ts'
+import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
 
@@ -38,7 +38,16 @@ export function packageLaunchers(packages: ToolPackages): string {
   return lines.join('\n')
 }
 
-export function packageCommands(packages: ToolPackages, urlFor: (path: string) => string, getKernel: () => Pick<WorkerKernel, 'exec'>): CommandsOption {
+export type PrefetchRuntimes = Readonly<Record<string, readonly string[]>>
+
+const encoder = new TextEncoder()
+
+export function packageCommands(
+  packages: ToolPackages,
+  urlFor: (path: string) => string,
+  getKernel: () => Pick<WorkerKernel, 'exec'>,
+  runtimes: PrefetchRuntimes = {},
+): CommandsOption {
   const pending = new Map<string, Promise<void>>()
   async function install(group: string, log: (line: string) => void) {
     const pack = packages[group]
@@ -67,23 +76,99 @@ export function packageCommands(packages: ToolPackages, urlFor: (path: string) =
     ].join('\n'), 'install', pack.sha256], { user: 'root', input: bytes, timeout: 180_000 })
     if (result.exitCode !== 0) throw new Error(`${label}: ${result.stderr}`)
   }
-  return { 'dsh-prepare': async ctx => {
-    const group = ctx.args[0]
-    if (!group || !Object.hasOwn(packages, group)) return 2
-    const progress = createStderrProgressWriter(ctx.stderr)
-    try {
-      let task = pending.get(group)
-      if (!task) {
-        task = install(group, progress.write).finally(() => pending.delete(group))
-        pending.set(group, task)
-      }
-      await task
-      return 0
-    } catch (error) {
-      progress.write(String(error))
-      return 1
-    } finally {
-      await progress.flush()
+
+  async function ensurePackage(group: string, log: (line: string) => void): Promise<void> {
+    let task = pending.get(group)
+    if (!task) {
+      task = install(group, log).finally(() => pending.delete(group))
+      pending.set(group, task)
     }
-  } }
+    await task
+  }
+
+  async function warmRuntime(name: string, urls: readonly string[], log: (line: string) => void): Promise<void> {
+    const tracker = new DownloadProgressTracker('[dsh]', name, log, { expectedResponses: urls.length })
+    tracker.start()
+    for (const url of urls) {
+      const response = await fetch(url, { cache: 'force-cache' })
+      if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
+      await readResponseBytes(response, tracker)
+    }
+    log(`Cached ${name}.`)
+  }
+
+  return {
+    'dsh-prepare': async ctx => {
+      const group = ctx.args[0]
+      if (!group || !Object.hasOwn(packages, group)) return 2
+      const progress = createStderrProgressWriter(ctx.stderr)
+      try {
+        await ensurePackage(group, progress.write)
+        return 0
+      } catch (error) {
+        progress.write(String(error))
+        return 1
+      } finally {
+        await progress.flush()
+      }
+    },
+    'dsh-prefetch': async ctx => {
+      const packageKeys = Object.keys(packages)
+      const runtimeKeys = Object.keys(runtimes)
+      const allKeys = [...packageKeys, ...runtimeKeys]
+      const args = ctx.args
+      if (args.length === 0 || args.includes('--help') || args.includes('-h') || args.includes('--list')) {
+        const lines = [
+          'Usage: dsh-prefetch <component...> | all',
+          '',
+          'Components:',
+        ]
+        for (const name of packageKeys) {
+          const check = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + name], { user: 'root' })
+          const status = check.exitCode === 0 ? 'installed' : 'not installed'
+          lines.push(`  ${name.padEnd(18)} ${formatByteSize(packages[name]!.bytes).padStart(8)}  (${status})`)
+        }
+        for (const name of runtimeKeys) {
+          lines.push(`  ${name.padEnd(18)} ${'wasm'.padStart(8)}  (host runtime cache)`)
+        }
+        lines.push('', 'Examples:', '  dsh-prefetch python python-packages', '  dsh-prefetch ffmpeg', '  dsh-prefetch all', '')
+        await writeStreamBytes(ctx.stdout, encoder.encode(lines.join('\n')))
+        return 0
+      }
+
+      const targets = new Set<string>()
+      for (const arg of args) {
+        if (arg === 'all') {
+          for (const k of allKeys) targets.add(k)
+        } else if (Object.hasOwn(packages, arg) || Object.hasOwn(runtimes, arg)) {
+          targets.add(arg)
+        } else {
+          await writeStreamBytes(ctx.stderr, encoder.encode(`dsh-prefetch: unknown component "${arg}" (available: ${allKeys.join(', ')}, all)\n`))
+          return 2
+        }
+      }
+
+      const progress = createStderrProgressWriter(ctx.stderr)
+      try {
+        for (const target of targets) {
+          if (Object.hasOwn(packages, target)) {
+            const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + target], { user: 'root' })
+            if (installed.exitCode === 0) {
+              progress.write(`[dsh] ${target}: already installed`)
+            } else {
+              await ensurePackage(target, progress.write)
+            }
+          } else {
+            await warmRuntime(target, runtimes[target]!, progress.write)
+          }
+        }
+        return 0
+      } catch (error) {
+        progress.write(String(error))
+        return 1
+      } finally {
+        await progress.flush()
+      }
+    },
+  }
 }

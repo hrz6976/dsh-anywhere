@@ -23,6 +23,7 @@ import { shareVmWorkspace } from './shared-vm-fixture.ts'
 const ROOT = resolve(import.meta.dirname, '../..')
 const CORE_JS_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core'))).href
 const WASM_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))).href
+const FONTS_ARCHIVE_URL = pathToFileURL(join(ROOT, 'prebuilds/fonts.tar.gz')).href
 
 describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
@@ -45,7 +46,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
         dropCaches: async () => {
           await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
         },
-        getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL }),
+        getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL, fontArchiveUrl: FONTS_ARCHIVE_URL }),
       }),
       log: () => {},
       onOutput: () => {},
@@ -165,6 +166,30 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
     expect(roSandbox.exitCode).not.toBe(0)
     expect(roSandbox.stderr).toContain('EROFS')
   })
+
+  it('stages subtitle files and loads on-demand fonts for subtitles and drawtext', async () => {
+    await shared.fs.writeFile(
+      '/workspaces/default/sub.srt',
+      new TextEncoder().encode('1\n00:00:00,000 --> 00:00:01,000\n你好 Hello\n'),
+    )
+    const subRes = await vm.exec(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=320x120:d=0.5:r=5', '-vf', 'subtitles=sub.srt', '-frames:v', '1', 'sub.ppm'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(subRes.exitCode, subRes.stderr).toBe(0)
+    const subPpm = await shared.fs.readFile('/workspaces/default/sub.ppm') as Uint8Array
+    expect(subPpm.slice(15).filter(b => b > 10).length).toBeGreaterThan(100)
+
+    const dtRes = await vm.exec(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=160x80:d=0.2:r=5', '-vf', 'drawtext=text=Hello:fontcolor=white:fontsize=24:x=10:y=20', '-frames:v', '1', 'dt.ppm'],
+      { user: 'root', cwd: '/workspaces/default' },
+    )
+    expect(dtRes.exitCode, dtRes.stderr).toBe(0)
+    const dtPpm = await shared.fs.readFile('/workspaces/default/dt.ppm') as Uint8Array
+    expect(dtPpm.slice(15).filter(b => b > 10).length).toBeGreaterThan(100)
+  }, 60_000)
 
   it('auto-terminates the Worker after idleMs and terminates immediately on AbortSignal', async () => {
     const res = await runFfmpegWorker(
