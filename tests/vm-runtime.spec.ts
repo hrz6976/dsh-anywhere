@@ -35,7 +35,9 @@ interface RuntimeProbeResult {
     enforcement?: string
     exitCode?: number | null
     workspaceWriteOk?: boolean
+    homeWriteOk?: boolean
     etcReadOnly?: boolean
+    dshReadOnly?: boolean
     attachmentsReadOnly?: boolean
   }
   toolsOk: boolean
@@ -111,7 +113,9 @@ test('Layer 0.3b: packed @dsh-browser/linux-runtime provides ctx.fs, ctx.subproc
     enforcement: 'full',
     exitCode: 0,
     workspaceWriteOk: true,
+    homeWriteOk: true,
     etcReadOnly: true,
+    dshReadOnly: true,
     attachmentsReadOnly: true,
   })
   expect(res.sandboxResult.argv0).toMatch(/bwrap$/)

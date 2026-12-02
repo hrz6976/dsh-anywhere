@@ -61,6 +61,8 @@ export class LinuxSandboxProvider extends SandboxProvider {
         if ((await stat(root).catch(() => undefined))?.isDirectory()) uniqueRoots.add(await realpath(root))
       }
       baseArgs.push('--bind', '/tmp', '/tmp')
+      baseArgs.push('--bind', '/root', '/root')
+      baseArgs.push('--ro-bind', '/root/.dsh', '/root/.dsh')
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }

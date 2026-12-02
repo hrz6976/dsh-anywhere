@@ -150,8 +150,14 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
       ['bash', '-c', `
         printf "inside-ok" > "${root}/bwrap-ok.txt"
         cat "${root}/bwrap-ok.txt"
+        mkdir -p /root/.local && printf "home-ok" > /root/.local/bwrap-home-ok.txt
+        printf "\\nHOME:"
+        cat /root/.local/bwrap-home-ok.txt
+        rm -f /root/.local/bwrap-home-ok.txt
         printf "\\nETC:"
         touch /etc/bwrap-nope 2>&1 || true
+        printf "\\nDSH:"
+        touch /root/.dsh/bwrap-nope 2>&1 || true
         printf "\\nATT:"
         touch /root/.dsh/attachments/bwrap-nope 2>&1 || true
       `],
@@ -201,7 +207,9 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
         enforcement: confined.enforcement,
         exitCode: bwrapOutcome.exitCode,
         workspaceWriteOk: bwrapOut.includes('inside-ok'),
+        homeWriteOk: bwrapOut.includes('HOME:home-ok'),
         etcReadOnly: /ETC:.*Read-only file system/i.test(bwrapOut),
+        dshReadOnly: /DSH:.*Read-only file system/i.test(bwrapOut),
         attachmentsReadOnly: /ATT:.*Read-only file system/i.test(bwrapOut),
       },
       toolsOk: toolsCheck.exitCode === 0,
