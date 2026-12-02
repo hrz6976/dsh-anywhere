@@ -53,6 +53,60 @@ export interface VmExecOutput {
   readonly stderr: string
 }
 
+/** Retro pixel whale, two pixels per terminal cell: N outline, B body, W/L belly, G spout. */
+const WHALE = [
+  '....GGG......NN.NN',
+  '.....G.......NBNBN',
+  '..NNNNNNN.....NBN.',
+  '.NBBBBBBBNN...NBN.',
+  'NBBNBBNBBBBNNNBBN.',
+  'NBWWWWWBBBBBBBBN..',
+  '.NLLLLLLBBBBBNN...',
+  '..NNNNNNNNNNN.....',
+]
+const WHALE_COLORS: Readonly<Record<string, string>> = {
+  N: '20;31;77', B: '77;107;254', W: '255;255;255', L: '175;215;255', G: '128;128;128',
+}
+
+/** Render pixel rows pairwise as 24-bit color half blocks, one bash `$'…'` word per terminal line. */
+function halfBlockLines(pixels: readonly string[]): string[] {
+  const lines: string[] = []
+  for (let y = 0; y < pixels.length; y += 2) {
+    let line = ''
+    for (let x = 0; x < pixels[y]!.length; x++) {
+      const top = WHALE_COLORS[pixels[y]![x]!]
+      const bottom = WHALE_COLORS[pixels[y + 1]?.[x] ?? '.']
+      if (top === undefined && bottom === undefined) line += String.raw`\e[0m `
+      else if (top === undefined) line += String.raw`\e[0;38;2;${bottom}m▄`
+      else if (bottom === undefined || bottom === top) line += String.raw`\e[0;38;2;${top}m${bottom === top ? '█' : '▀'}`
+      else line += String.raw`\e[0;38;2;${top};48;2;${bottom}m▀`
+    }
+    lines.push(String.raw`$'${line}\e[0m'`)
+  }
+  return lines
+}
+
+const [whale0, whale1, whale2, whale3] = halfBlockLines(WHALE)
+
+/**
+ * Interactive bash setup, sourced by Alpine's `/etc/bash/bashrc` (it loads `/etc/bash/*.sh`):
+ * a hostless prompt and, for the terminal's top-level shell, a whale banner with system info.
+ * Disk is `df /workspaces`, whose statfs reports this origin's browser storage usage and quota
+ * (`navigator.storage.estimate()`, see `vfs-9p.ts`); that covers workspaces and the Linux disk alike.
+ */
+const BASH_PROFILE = String.raw`PS1='\w\$ '
+if [ "$SHLVL" = 1 ]; then
+  _dsh_size='function h(k) { return k >= 1048576 ? sprintf("%.1fG", k / 1048576) : sprintf("%.0fM", k / 1024) }'
+  printf '%s  %s\n' \
+    ${whale0} "$(. /etc/os-release && printf %s "$PRETTY_NAME")" \
+    ${whale1} "$(uname -s) $(uname -r) $(uname -m)" \
+    ${whale2} "Memory $(awk "$_dsh_size"' /^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { printf "%s / %s", h(t - a), h(t) }' /proc/meminfo)" \
+    ${whale3} "Disk $(df -k /workspaces | awk "$_dsh_size"' NR == 2 { printf "%s / %s", h($3), h($2) }')"
+  echo
+  unset _dsh_size
+fi
+`
+
 const INIT_SCRIPT = [
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
@@ -61,6 +115,8 @@ const INIT_SCRIPT = [
   '    [ -e "$dest" ] || [ -L "$dest" ] || ln -s /usr/bin/kwbox "$dest"',
   '  done',
   'done',
+  "cat > /etc/bash/dsh.sh <<'DSH_BASH_PROFILE'",
+  BASH_PROFILE + 'DSH_BASH_PROFILE',
 ].join('\n')
 
 interface RunningVm {
