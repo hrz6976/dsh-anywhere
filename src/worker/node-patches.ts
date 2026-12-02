@@ -16,6 +16,7 @@
  * All are patched here instead of in the upstream checkout so the fixes travel with this repo.
  */
 import { Buffer } from 'buffer'
+import { execaModule } from './execa.ts'
 import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
 import { HOST_TMP } from './opfs-vfs.ts'
@@ -132,6 +133,8 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   table.sharp = () => sharpModule
   // Office document → PDF preview conversion in pure JS via reamkit (see libreoffice-kit.ts).
   table['@deepseek-ai/libreoffice-kit'] = () => workerOfficeKit
+  // Route `execa` CLI calls (git, gh, glab, etc.) to the Alpine Linux VM.
+  table.execa = () => execaModule
   return table
 }
 

@@ -58,6 +58,15 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
     await seedDefaultWorkspace(disk)
     const homePatch = DSH_HOME + '/cordis.patch.yml'
     if (!disk.existsSync(homePatch)) await disk.promises.writeFile(homePatch, '[]\n')
+    const binDir = DSH_HOME + '/bin'
+    if (!disk.existsSync(binDir)) disk.mkdirSync(binDir, { recursive: true })
+    for (const cmd of ['lark-cli', 'wecom-cli']) {
+      const wrapper = `${binDir}/${cmd}`
+      if (!disk.existsSync(wrapper)) {
+        await disk.promises.writeFile(wrapper, `#!/bin/sh\nexec /usr/bin/${cmd} "$@"\n`)
+        disk.chmodSync(wrapper, 0o755)
+      }
+    }
     loadNetworkConfigState(disk)
     setVmStore(disk)
     return disk

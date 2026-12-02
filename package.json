@@ -6,7 +6,11 @@
   "description": "100% browser-native DeepSeek Harness PWA built on upstream @deepseek-ai/dsh-experimental-webworker-runtime",
   "config": {
     "unpackableBundles": [
-      "@deepseek-ai/dsh-tencent-meeting"
+      "@deepseek-ai/dsh-tencent-meeting",
+      "@deepseek-ai/dsh-dingtalk",
+      "@deepseek-ai/dsh-cua-bundle",
+      "@deepseek-ai/dsh-cua-mcp",
+      "@deepseek-ai/dsh-office-frame-forwarding-bundle"
     ],
     "allowedOrigins": [
       "https://dsh.1919114.xyz"
@@ -17,6 +21,7 @@
     "patch:save": "bash scripts/apply-upstream-patch.sh --save",
     "prebuilds:check": "tsx scripts/guest-prebuilds.ts check",
     "prebuilds:update": "tsx scripts/guest-prebuilds.ts update",
+    "prebuilds:connectors": "tsx scripts/pack-connectors.ts",
     "build:bundles": "tsdown",
     "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",
     "serve": "node scripts/serve.mjs",

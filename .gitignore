@@ -1,6 +1,7 @@
 node_modules/
 dist/
 /prebuilds/.guest-*/
+/prebuilds/.connectors-*/
 .DS_Store
 *.log
 plugins/*/lib/

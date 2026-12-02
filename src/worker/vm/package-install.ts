@@ -22,10 +22,13 @@ export function packageLaunchers(packages: ToolPackages): string {
     if (pkg.commands.length) cases.push(pkg.commands.map(quote).join('|') + ') pkg=' + quote(name) + ' ;;')
     for (const cmd of pkg.commands) lines.push('ln -sfn ' + launcher + ' ' + quote('/usr/bin/' + cmd))
   }
-  // The base archive also supplies shared libraries used by native tools.
+  // The base archive also supplies shared libraries used by native tools (except static binaries like connectors).
   const script = [
     '#!/bin/sh', 'set -e', 'cmd=${0##*/}', 'case "$cmd" in', ...cases, '*) exit 127 ;;', 'esac',
-    '[ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python',
+    'case "$pkg" in',
+    '  connectors) ;;',
+    '  *) [ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python ;;',
+    'esac',
     '[ -d "/run/dsh-tools/$pkg" ] || /run/kw/bin/dsh-prepare "$pkg"',
     'case "$cmd" in pdftoppm|pdftocairo|pdftops|pdftohtml|pdftotext|fc-*)',
     '  [ -d /run/dsh-tools/fonts ] || /run/kw/bin/dsh-prepare fonts ;;',

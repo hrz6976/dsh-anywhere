@@ -9,11 +9,13 @@
  */
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { createReadStream, linkSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, linkSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createGunzip } from 'node:zlib'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
+import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -108,6 +110,8 @@ const platformPatch = [
   { id: 'subprocess', disabled: true },
   { id: 'sandbox', disabled: true },
   { id: 'directory-picker', disabled: true },
+  { id: 'feishu', config: { binDir: '/root/.dsh/bin' } },
+  { id: 'wecom', config: { binDir: '/root/.dsh/bin' } },
   {
     insert: [
       { id: 'dsh-browser-linux-runtime', name: linuxRuntimeManifest.name },
@@ -121,23 +125,50 @@ const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
 workspaces.set(linuxRuntimeManifest.name, LINUX_RUNTIME_DIR)
 
+const baseInstallation = installationManifest(DSH_REPO)
+const installationPkg = JSON.parse(readFileSync(baseInstallation.manifest, 'utf8')) as {
+  dependencies?: Record<string, string>
+}
+const filteredDeps: Record<string, string> = {}
+for (const [dep, ver] of Object.entries(installationPkg.dependencies ?? {})) {
+  if (!UNPACKABLE_BUNDLES.has(dep)) filteredDeps[dep] = ver
+}
+for (const bundle of CONNECTOR_BUNDLES as readonly string[]) {
+  if (UNPACKABLE_BUNDLES.has(bundle)) continue
+  const dir = workspaces.get(bundle)
+  if (dir === undefined) continue
+  const version = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }).version
+  if (version !== undefined) filteredDeps[bundle] = version
+}
+const tempManifestDir = mkdtempSync(join(tmpdir(), 'dsh-browser-install-'))
+const tempManifestPath = join(tempManifestDir, 'package.json')
+writeFileSync(
+  tempManifestPath,
+  JSON.stringify({ ...installationPkg, dependencies: filteredDeps }, null, 2) + '\n',
+)
+
 const pageAssets: { url: string; revision: null }[] = []
-const packResult = packVfsImage({
-  profile: 'web',
-  roster: [...rosterSet],
-  emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {
-    const target = join(DIST_DIR, 'plugins', packageName, 'assets', assetPath)
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, bytes)
-    pageAssets.push({ url: packageAssetReference(packageName, assetPath), revision: null })
-  },
-  installation: installationManifest(DSH_REPO),
-  workspaces,
-  resolveFrom: DSH_REPO,
-  configTrees: configTrees(DSH_REPO),
-  platformPatch,
-  entries: [...IMAGE_ENTRY_SEEDS, '@xterm/headless', '@xterm/addon-serialize'],
-})
+let packResult: ReturnType<typeof packVfsImage>
+try {
+  packResult = packVfsImage({
+    profile: 'web',
+    roster: [...rosterSet],
+    emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {
+      const target = join(DIST_DIR, 'plugins', packageName, 'assets', assetPath)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, bytes)
+      pageAssets.push({ url: packageAssetReference(packageName, assetPath), revision: null })
+    },
+    installation: { name: baseInstallation.name, manifest: tempManifestPath },
+    workspaces,
+    resolveFrom: DSH_REPO,
+    configTrees: configTrees(DSH_REPO),
+    platformPatch,
+    entries: [...IMAGE_ENTRY_SEEDS, '@xterm/headless', '@xterm/addon-serialize'],
+  })
+} finally {
+  rmSync(tempManifestDir, { recursive: true, force: true })
+}
 if (packResult.missing.length > 0) {
   throw new Error(`VFS pack left ${String(packResult.missing.length)} unresolved dependencies:\n${packResult.missing.join('\n')}`)
 }
@@ -180,8 +211,31 @@ async function packLinuxVmAssets() {
     return key
   }
   const { digests } = await guestPrebuilds(upKernel, false)
-  const keys = Object.fromEntries(Object.entries(digests).map(([name, digest]) =>
-    [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
+  const keys = Object.fromEntries(Object.entries(digests)
+    .filter(([name]) => name !== 'index.json')
+    .map(([name, digest]) => [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
+
+  const connectorsPath = await ensureConnectorsPrebuild(PROJECT_ROOT, DSH_REPO)
+  const connectorsBytes = readFileSync(connectorsPath)
+  const connectorsDigest = createHash('sha256').update(connectorsBytes).digest('hex')
+  const connectorsKey = publish(connectorsPath, 'connectors.tar.gz', connectorsDigest)
+
+  const baseIndex = JSON.parse(readFileSync(join(PROJECT_ROOT, 'prebuilds', 'index.json'), 'utf8')) as Record<string, unknown>
+  const mergedIndexBytes = Buffer.from(JSON.stringify({
+    ...baseIndex,
+    connectors: {
+      commands: [...CONNECTOR_COMMANDS],
+      links: [],
+      url: connectorsKey,
+      bytes: connectorsBytes.byteLength,
+      sha256: connectorsDigest,
+    },
+  }) + '\n')
+  const mergedIndexDigest = createHash('sha256').update(mergedIndexBytes).digest('hex')
+  const mergedIndexKey = objectKey('index.json', mergedIndexDigest)
+  writeFileSync(join(DIST_DIR, mergedIndexKey), mergedIndexBytes)
+  r2Keys.push(mergedIndexKey)
+  keys['index.json'] = mergedIndexKey
   const coreFileName = keys['alpine-core.erofs']
   const coreBytes = statSync(join(DIST_DIR, coreFileName)).size
   function packageAsset(specifier: string, name: string) {
