@@ -78,7 +78,7 @@ export const MOUNT_PYTHON_LAYER_SNIPPET = [
 
 const execFileAsync = promisify(execFile)
 
-const BUILDER_VERSION = 'v4-guest-fonts'
+const BUILDER_VERSION = 'v5-community-repo'
 const ALPINE_COMMUNITY_REPO = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community'
 
 export const CORE_APK_PACKAGES = [
@@ -779,7 +779,8 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
     try {
       const prepCore = `
         set -euo pipefail
-        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${CORE_APK_PACKAGES.join(' ')}
+        grep -qxF '${ALPINE_COMMUNITY_REPO}' /etc/apk/repositories || printf '%s\\n' '${ALPINE_COMMUNITY_REPO}' >> /etc/apk/repositories
+        apk add --no-cache ${CORE_APK_PACKAGES.join(' ')}
         printf '%s\\n' '${coreImageId}' > /usr/lib/kw-image
 
         for dir in /bin /usr/bin /usr/local/bin; do
@@ -856,7 +857,7 @@ export async function ensureLayeredAlpineErofs(opts: BuildAlpineErofsOptions): P
       }
       const prepPy = `
         set -euo pipefail
-        apk add --no-cache -X ${ALPINE_COMMUNITY_REPO} ${PYTHON_EXTRA_APK_PACKAGES.join(' ')}
+        apk add --no-cache ${PYTHON_EXTRA_APK_PACKAGES.join(' ')}
         rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
         pip3 install --no-cache-dir ${PYTHON_EXTRA_PIP_PACKAGES.join(' ')}
 
