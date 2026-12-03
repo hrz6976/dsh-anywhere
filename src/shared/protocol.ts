@@ -94,6 +94,18 @@ declare const __DSH_RELAY__: string | undefined
 export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
 
 /**
+ * Resolve `distrosBase` for the current origin. The CloudFront mirror at
+ * `dsh-anywhere.1919114.xyz` serves R2 artifacts same-origin under `/_pkg`.
+ */
+export function resolveDistrosBase(distrosBase: string, originHref: string): string {
+  const trimmed = distrosBase.replace(/\/+$/, '')
+  if (trimmed === 'https://cdn.dsh.1919114.xyz' && new URL(originHref).hostname === 'dsh-anywhere.1919114.xyz') {
+    return 'https://dsh-anywhere.1919114.xyz/_pkg'
+  }
+  return trimmed
+}
+
+/**
  * Base URL for large on-demand R2 artifacts (Python packages and WASM bundles).
  * Set `DSH_DISTROS_BASE=https://cdn.dsh.1919114.xyz` when an R2 Custom Domain is
  * configured (0 Worker invocations + native Cloudflare Edge Range Slicing); empty defaults to
@@ -101,7 +113,7 @@ export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ :
  */
 export function resolveDistrosUrl(relPath: string, workerLocationHref: string, distrosBase = ''): string {
   const cleanRel = relPath.replace(/^\/+/, '')
-  const trimmedBase = distrosBase.replace(/\/+$/, '')
+  const trimmedBase = resolveDistrosBase(distrosBase, workerLocationHref)
   if (trimmedBase !== '') {
     const absBase = trimmedBase.startsWith('/')
       ? `${new URL(workerLocationHref).origin}${trimmedBase}/`

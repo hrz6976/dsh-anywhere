@@ -46,7 +46,12 @@ sw.addEventListener('install', (event) => {
     if (!manifestRes.ok) throw new Error(`Precache failed for ${manifestUrl.pathname}: HTTP ${manifestRes.status}`)
     await cache.put(manifestUrl, manifestRes.clone())
     const manifest = await manifestRes.json() as { distrosBase?: string }
-    if (typeof manifest.distrosBase === 'string') distrosBase = manifest.distrosBase.replace(/\/+$/, '')
+    if (typeof manifest.distrosBase === 'string') {
+      const trimmed = manifest.distrosBase.replace(/\/+$/, '')
+      distrosBase = trimmed === 'https://cdn.dsh.1919114.xyz' && new URL(sw.registration.scope).hostname === 'dsh-anywhere.1919114.xyz'
+        ? 'https://dsh-anywhere.1919114.xyz/_pkg'
+        : trimmed
+    }
 
     // Fetch directly so .tar.gz archives keep raw application/gzip bytes without Content-Encoding.
     await Promise.all(MANIFEST.map(async entry => {
