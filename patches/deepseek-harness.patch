@@ -1,5 +1,34 @@
+diff --git a/packages/boot/plugin-market/src/parse-thread.ts b/packages/boot/plugin-market/src/parse-thread.ts
+index 68a2ccd7ee..9be5a2b3ad 100644
+--- a/packages/boot/plugin-market/src/parse-thread.ts
++++ b/packages/boot/plugin-market/src/parse-thread.ts
+@@ -1,6 +1,6 @@
+ /** Runs index parsing in a fresh Worker Thread, so a large index does not block the Host event loop. */
+ import { Worker, type WorkerOptions } from 'node:worker_threads'
+-import type { IndexParseRequest, IndexParseResult } from './parse.ts'
++import { parseIndexBody, type IndexParseRequest, type IndexParseResult } from './parse.ts'
+ 
+ function workerSpawn(): { readonly entry: URL; readonly options: WorkerOptions } {
+   /* v8 ignore next -- built-artifact runs own the bundled path. */
+@@ -37,7 +37,15 @@ export async function parseIndexInWorker(body: Uint8Array, url: string, signal:
+   signal.throwIfAborted()
+   const { entry, options } = workerSpawn()
+   const request: IndexParseRequest = { body, url }
+-  const worker = new Worker(entry, { ...options, workerData: request, transferList: [body.buffer as ArrayBuffer] })
++  let worker: Worker
++  try {
++    worker = new Worker(entry, { ...options, workerData: request, transferList: [body.buffer as ArrayBuffer] })
++  } catch (error) {
++    if ((error as { code?: unknown } | null)?.code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM') {
++      return parseIndexBody(body, url)
++    }
++    throw error
++  }
+   return await new Promise((resolve, reject) => {
+     let settled = false
+     const settle = (finish: () => void): void => {
 diff --git a/packages/client/file-upload/src/http-route.ts b/packages/client/file-upload/src/http-route.ts
-index b03c4b956..dedd28bd9 100644
+index b03c4b9562..dedd28bd9e 100644
 --- a/packages/client/file-upload/src/http-route.ts
 +++ b/packages/client/file-upload/src/http-route.ts
 @@ -37,7 +37,7 @@ export async function handleFileUploadHttp(service: FileUploads, request: Reques
@@ -39,7 +68,7 @@ index b03c4b956..dedd28bd9 100644
    try {
      while (true) {
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-index b587f982b..f5e9213ef 100644
+index b587f982bf..f5e9213ef8 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
 +++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
 @@ -105,7 +105,6 @@ export function Deliverables({
@@ -51,7 +80,7 @@ index b587f982b..f5e9213ef 100644
          {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
            phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/client/ui-layout/src/client/AppFrame.module.css b/packages/client/ui-layout/src/client/AppFrame.module.css
-index 9eabceee9..fb2948fef 100644
+index 9eabceee90..fb2948fefb 100644
 --- a/packages/client/ui-layout/src/client/AppFrame.module.css
 +++ b/packages/client/ui-layout/src/client/AppFrame.module.css
 @@ -6,6 +6,12 @@
@@ -93,7 +122,7 @@ index 9eabceee9..fb2948fef 100644
    pointer-events: none;
  }
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 223eb44cc..d3d53069b 100644
+index 223eb44cc4..d3d53069b7 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
 +++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
 @@ -78,12 +78,13 @@ export function registerContextMenus(
@@ -144,7 +173,7 @@ index 223eb44cc..d3d53069b 100644
          run: async () => {
            const cwd = selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId)
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
-index c064fb294..56a026993 100644
+index c064fb294c..56a0269939 100644
 --- a/packages/core/tools/src/json-schema.ts
 +++ b/packages/core/tools/src/json-schema.ts
 @@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
@@ -157,7 +186,7 @@ index c064fb294..56a026993 100644
      return false
    }
 diff --git a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-index 11a6e1c78..786046b98 100644
+index 11a6e1c787..786046b983 100644
 --- a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
 +++ b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
 @@ -106,6 +106,6 @@ export class ConnectorsController {
@@ -169,7 +198,7 @@ index 11a6e1c78..786046b98 100644
    return bundle.enabled ? 'enabled' : 'installed'
  }
 diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
-index da5424894..508b257bf 100644
+index da54248946..508b257bf2 100644
 --- a/packages/experimental/webworker-packer/src/pack.ts
 +++ b/packages/experimental/webworker-packer/src/pack.ts
 @@ -104,12 +104,15 @@ export interface PackOptions {
@@ -217,7 +246,7 @@ index da5424894..508b257bf 100644
      files[HOME_PATCH_PATH] = encoder.encode(stringifyEntryYaml(options.homePatch))
    }
 diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
-index 788120c22..b0d760d60 100644
+index 788120c22d..b0d760d608 100644
 --- a/packages/experimental/webworker-runtime/src/index.ts
 +++ b/packages/experimental/webworker-runtime/src/index.ts
 @@ -51,5 +51,6 @@ export { packTar, parseTar, type TarEntry } from './storage/tar.ts'
@@ -229,7 +258,7 @@ index 788120c22..b0d760d60 100644
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-index 15473542d..1aba735fa 100644
+index 15473542d4..1aba735faf 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
 @@ -8,9 +8,7 @@ import { sha256, sha512 } from '@noble/hashes/sha2.js'
@@ -275,7 +304,7 @@ index 15473542d..1aba735fa 100644
      },
    }
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-index 60230e265..e5fe14fa7 100644
+index 60230e2651..e5fe14fa7d 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
 @@ -150,7 +150,26 @@ export const __esModule = true
@@ -308,7 +337,7 @@ index 60230e265..e5fe14fa7 100644
 -export default { EventEmitter } satisfies NodeFace
 +export default { EventEmitter, once } satisfies NodeFace
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
-index 1bf8ed270..2622e5df7 100644
+index 1bf8ed270b..2622e5df7e 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
 @@ -18,6 +18,13 @@ import {
@@ -622,7 +651,7 @@ index 1bf8ed270..2622e5df7 100644
    openHandleSync, linkSync,
    openSync, readSync, writeSync, closeSync, watch, watchFile, unwatchFile,
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
-index c83ca26b6..479839126 100644
+index c83ca26b6d..4798391263 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
 @@ -9,7 +9,7 @@ import { Dirent, promises } from '../fs.ts'
@@ -635,7 +664,7 @@ index c83ca26b6..479839126 100644
  
  export { Dirent }
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
-index f8a454c8e..26a597f76 100644
+index f8a454c8eb..26a597f76c 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/os.ts
 @@ -23,7 +23,7 @@ export function tmpdir(): string {
@@ -648,7 +677,7 @@ index f8a454c8e..26a597f76 100644
  
  /**
 diff --git a/packages/experimental/webworker-runtime/src/storage/types.ts b/packages/experimental/webworker-runtime/src/storage/types.ts
-index 4853b4947..aeaeaaa96 100644
+index 4853b49473..aeaeaaa961 100644
 --- a/packages/experimental/webworker-runtime/src/storage/types.ts
 +++ b/packages/experimental/webworker-runtime/src/storage/types.ts
 @@ -165,6 +165,8 @@ export interface VfsOpenFile {
@@ -698,7 +727,7 @@ index 4853b4947..aeaeaaa96 100644
     * Fetch the lazy archive that supplies a registered path.
     * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1..cf380a52b 100644
+index eaf801ac1b..cf380a52be 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
@@ -857,7 +886,7 @@ index eaf801ac1..cf380a52b 100644
    return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded), profile, environment }
  }
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index 9dc53b6ee..43ed1d0ad 100644
+index 9dc53b6ee6..43ed1d0ad6 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
 +++ b/packages/extensions/cordis-host-runner/src/guard.ts
 @@ -49,7 +49,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
@@ -870,7 +899,7 @@ index 9dc53b6ee..43ed1d0ad 100644
      return false
    }
 diff --git a/packages/fs/fs-local/src/index.ts b/packages/fs/fs-local/src/index.ts
-index 18f5e67a7..d3f701974 100644
+index 18f5e67a73..d3f701974a 100644
 --- a/packages/fs/fs-local/src/index.ts
 +++ b/packages/fs/fs-local/src/index.ts
 @@ -87,6 +87,8 @@ export class LocalFileSystem extends FileSystem {
@@ -883,7 +912,7 @@ index 18f5e67a7..d3f701974 100644
      try {
        await once(watcher, 'ready', { signal })
 diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
-index 01fe5b9cd..75126e23a 100644
+index 01fe5b9cd2..75126e23af 100644
 --- a/packages/host/directory-picker-browse/src/index.ts
 +++ b/packages/host/directory-picker-browse/src/index.ts
 @@ -181,6 +181,7 @@ async function directoryRow(
@@ -912,7 +941,7 @@ index 01fe5b9cd..75126e23a 100644
      // window of maxEntries + 1 candidates: memory stays bounded no matter how
      // many children the directory holds, the window keeps the name-sorted
 diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
-index e3dfede70..8c1a648bc 100644
+index e3dfede704..8c1a648bc9 100644
 --- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
 +++ b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
 @@ -87,7 +87,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
