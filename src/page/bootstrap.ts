@@ -15,6 +15,7 @@ import {
 } from './account-bridge.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
 import { trackBoot } from './boot-progress.ts'
+import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
 
@@ -32,6 +33,7 @@ if (new URLSearchParams(location.search).has('preview-fixture')) {
 }
 
 suppressIosBlankPopup()
+resetScrollAfterKeyboard()
 const config = resolveHostConfig()
 const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
 const ctrl = createControlClient(worker, config)

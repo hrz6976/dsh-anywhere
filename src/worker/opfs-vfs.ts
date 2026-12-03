@@ -157,7 +157,7 @@ function preloadPath(path: string): boolean {
  * On reload the previous page's Worker still holds the lock until the browser finishes tearing it
  * down, which can take seconds on a loaded machine, so wait for it before blaming another tab.
  */
-const STORE_LOCK_WAIT_MS = 15_000
+const STORE_LOCK_WAIT_MS = 5_000
 
 async function lockStore(): Promise<() => Promise<void>> {
   const acquired = Promise.withResolvers<void>()
