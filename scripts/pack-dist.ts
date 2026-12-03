@@ -328,7 +328,7 @@ const buildDigest = createHash('sha256')
 const versioned = (path: string): string => `${path}?v=${buildDigest}`
 
 let html = readFileSync(join(DIST_DIR, 'index.html'), 'utf8')
-html = html.replace(/<title>[^<]*<\/title>/, '<title>DeepSeek Harness</title>')
+html = html.replace(/<title>[^<]*<\/title>/, '<title>DSH Anywhere</title>')
 html = html.replace(
   '<meta name="viewport" content="width=device-width, initial-scale=1" />',
   '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="apple-mobile-web-app-status-bar-style" content="default" />\n    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />\n    <meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" />',
@@ -356,11 +356,13 @@ writeFileSync(join(DIST_DIR, 'index.html'), html)
 
 const manifestPath = join(DIST_DIR, 'manifest.webmanifest')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+manifest.name = 'DSH Anywhere'
+manifest.short_name = 'DSH Anywhere'
 manifest.id = './'
 manifest.start_url = './'
 manifest.scope = './'
 manifest.display = 'standalone'
-manifest.description = 'DeepSeek Harness running 100% in your browser with offline PWA support and persistent OPFS workspace.'
+manifest.description = 'Run DeepSeek Harness anywhere — 100% in your browser with offline PWA support, built-in Linux sandbox, and local workspaces.'
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
 
 mkdirSync(join(DIST_DIR, 'open-in-app'), { recursive: true })

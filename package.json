@@ -1,9 +1,9 @@
 {
-  "name": "dsh-browser",
+  "name": "dsh-anywhere",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "100% browser-native DeepSeek Harness PWA built on upstream @deepseek-ai/dsh-experimental-webworker-runtime",
+  "description": "Run DeepSeek Harness anywhere — 100% browser-native PWA with built-in Linux sandbox, Python, Office, FFmpeg, and persistent local workspaces",
   "config": {
     "unpackableBundles": [
       "@deepseek-ai/dsh-tencent-meeting",

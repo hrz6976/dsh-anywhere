@@ -1,130 +1,151 @@
-# DeepSeek Harness — Browser PWA (`dsh-browser`)
+<div align="center">
 
-The upstream DeepSeek Harness `web` profile running entirely in the browser: one Dedicated Worker
-hosts the unchanged Cordis tree (via upstream `@deepseek-ai/dsh-experimental-webworker-runtime`),
-the page runs the stock `dsh web` client, and OPFS keeps the workspace, sessions and settings.
+# DSH Anywhere
 
-- **Live**: https://dsh.1919114.xyz/
-- **Repo**: https://github.com/hrz6976/dsh-browser
-- **Upstream pin**: git submodule `vendor/deepseek-harness` (`dsh-v0.2.3-alpha.3` / `841f76d3c`, patched via `patches/deepseek-harness.patch`)
+**Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
-## Layout
+[![Live — Global / China Accelerated](https://img.shields.io/badge/Live-dsh--anywhere.1919114.xyz-0969da?style=flat-square)](https://dsh-anywhere.1919114.xyz/)
+[![Cloudflare Direct](https://img.shields.io/badge/Cloudflare_Direct-dsh.1919114.xyz-f38020?style=flat-square)](https://dsh.1919114.xyz/)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.2.3--alpha.3-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
+</div>
+
+---
+
+**DSH Anywhere** brings the full [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) agent workspace into any modern web browser — desktop, tablet, or phone. No CLI install, no Docker, no backend server storing your files: your workspaces, sessions, and API keys stay locally in your browser, backed by a real in-browser Linux sandbox.
+
+## Try It Now
+
+- **Recommended (Fast in Mainland China & Asia-Pacific + Global)**: **https://dsh-anywhere.1919114.xyz/**
+- **Cloudflare Direct (Overseas)**: **https://dsh.1919114.xyz/**
+
+---
+
+## Features
+
+- **Zero Setup, Works Everywhere** — Open the URL and start working immediately. Install it as a standalone app (PWA) on macOS, Windows, Linux, iOS, or Android.
+- **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
+- **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally.
+- **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
+- **Local-First & Private** — All workspaces, conversations, settings, and credentials live in your browser's local storage (OPFS). Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
+- **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
+- **End-to-End Encrypted Network Relay** — Cross-origin requests (such as DeepSeek account sign-in or Git) tunnel end-to-end TLS over a Wisp proxy — the relay never sees your credentials or traffic in plaintext. You can also switch to your own local or custom Wisp server in **Settings → Network**.
+
+---
+
+## Browser Requirements
+
+The built-in Linux sandbox and terminal require **WebAssembly JSPI**.
+
+| Browser | Minimum Version |
+| :--- | :--- |
+| **Chrome / Edge / Chromium** | `137+` |
+| **Firefox** | `153+` |
+| **Safari / iOS** | `27+` |
+
+---
+
+## Quick Start
+
+### 1. Sign In or Add an API Key
+- **API Key**: Open **Settings** and paste your DeepSeek API key (`api.deepseek.com` works directly with no proxy needed).
+- **DeepSeek Account Sign-In**: Click Sign In → approve in the DeepSeek login tab → when it redirects to a `http://127.0.0.1:…/oauth/callback` page, copy that URL from the address bar and paste it into the **"Finish DeepSeek sign-in"** dialog.
+
+### 2. Install as an App (PWA)
+- **Chrome / Edge**: Click the **Install** icon in the address bar.
+- **iOS / iPadOS Safari**: Tap **Share → Add to Home Screen**.
+
+### 3. Import, Export & Manage Workspaces
+- **Import / Export ZIP**: Open **Settings → General → Data** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
+- **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.
+
+### 4. Custom Wisp Proxy (Optional)
+If you want all sandbox network traffic to exit through your own machine, open **Settings → Network → Wisp proxy server**, choose **Local**, and run:
+
+```bash
+npx -p @mercuryworkshop/wisp-js wisp-js-server
 ```
-src/shared/          core-js polyfills, page↔Worker control protocol, build-time RELAY
-src/worker/          Worker entry: OPFS mirror, Node-shim fixes, account bridge, workspace ops, pty
-src/worker/shell/    the shell: just-bash over the VFS, landlock sandbox fs, child_process routing,
-                     custom commands (git, python/pip, pdftotext, zip/unzip/gzip/gunzip)
-src/page/            pre-Cordis bootstrap, control client, account bridge, ZIP helpers, sandboxed run_js
-src/sw/sw.ts         PWA Service Worker (precache manifest injected by workbox-build)
-src/edge/worker.js   Cloudflare Worker serving static `dist/` (`[assets]`) + same-origin `/_relay/*`
-plugins/browser-workspace/   UI plugin packed into the image (General → Data rows, Files-panel
-                     folder menu upload/download, "Finish DeepSeek sign-in" dialog)
-tsdown.config.ts     declarative bundler config (worker, bootstrap, sw, browser-workspace plugin)
-wrangler.toml        Cloudflare Workers deployment config (`dsh.1919114.xyz`)
-playwright.config.ts Playwright Test config (Chrome + WebKit iPhone 13)
-vendor/deepseek-harness/  git submodule pinned to `dsh-v0.2.3-alpha.3` (mapped via `#dsh-runtime/*`)
-patches/             minimal patch against upstream deepseek-harness (dsh-v0.2.3-alpha.3)
-scripts/             patch:upstream, pack-dist (VFS image + Workbox), local dev server
-tests/e2e.spec.ts    Playwright Test E2E suite (Chrome + WebKit/iPhone 13)
-```
 
-## Diagnosing startup
+---
 
-In DevTools → Performance, record a reload and inspect the `dsh:` marks under **Timings**.
-Each mark starts a phase: runtime bootstrap, storage probe, archive transfer (with streaming
-decompression), final unpack/mount, workspace restore, host startup, and interface plugins.
-`dsh:mounted` marks the handoff to the application UI. The progress bar counts compressed
-archive bytes read from the network or cache; other steps have labels rather than estimated percentages.
-
-Client plugins' published images and fonts live under `plugins/<package>/assets/`, outside the
-startup archive. The browser requests them when the UI references them. After UI mount the service
-worker precaches the rest for offline use. Host modules remain in the VFS for synchronous imports.
-
-## Linux VM
-
-The harness and the Linux VM share `/workspaces` and `/root/.dsh`. The host Worker stores both volumes in OPFS and mounts them into the VM over 9p. The rest of the guest's `/root` lives on its private ext4 disk. The guest uses `/tmp`, and the host uses the shared, boot-cleared `/root/.dsh/cache/tmp`.
-
-Both shared volumes support symbolic links and hard links. Git, Bash and the terminal run in Alpine. Python and its native packages install on first use. LibreOffice, FFmpeg, and ONNX Runtime Web (`onnx-run` and Python `import onnxruntime`) run in ephemeral browser Workers (ONNX uses WebGPU when available, otherwise Wasm SIMD) and accept file paths under either shared volume. Composer uploads can be read from the VM at their attachment paths.
-
-### Known limitations
-
-- The single-vCPU VM can delay each 9p request by about 20 ms while another guest process uses the CPU. In the spike, Git clone and status on 9p exceeded 45 s beside a CPU-bound job, compared with 357 ms on ext4.
-- Shared mounts do not support writable shared mmap. Keep SQLite WAL, LMDB and writable NumPy memory maps on guest ext4.
-- The VM can follow symlinks to its private filesystem. Host file tools treat those targets as missing, and ZIP exports omit symlinks.
-- Existing browser profiles need a one-time site-data reset for the new layout. Export workspaces you want to keep before clearing site data.
-
-## Browser-specific fixes on top of upstream
-
-| Problem | Fix |
-|---|---|
-| `Symbol.dispose is not defined` creating sessions on Safari/iOS without explicit resource management | `src/shared/polyfills.ts`, loaded first in page and Worker |
-| Composer/drag-and-drop uploads failed (`ATTACHMENT_WRITE_FAILED`): VFS rejected numeric `open()` flags, `fs.constants` lacked `O_EXCL` | `patchNumericOpenFlags` in `src/worker/node-patches.ts` |
-| Ripgrep, shell tools and Git require native commands | Alpine executes them through unkernel |
-| Terminal: `os.userInfo` missing, `node-pty` unimplemented, `@xterm/headless` not packed | `node-patches.ts`, `pty.ts`, extra packer `entries` |
-| Account sign-in crashed: `Buffer` lacked `base64url`, `crypto` lacked `timingSafeEqual` | `src/worker/node-patches.ts` |
-| Account sign-in: platform.deepseek.com has no CORS; OAuth needs a loopback redirect | relay + loopback callback rewrite + callback replay (`account-bridge.ts`, page and Worker) |
-| Installing plugins failed: bundles missing from the image | build packs every optional and connector bundle (except native-only Tencent Meeting) |
-| Browser platform settings and user overrides | Installed browser settings and shared user patches use separate Cordis layers |
-| Returning visitors kept a stale build | installed shell served from Cache Storage, with SW update checks; content-addressed VFS, Linux kernel and Alpine assets |
-| Floating "OPFS" pill covered the send button / plugin toggles and sat above dialogs | replaced by the native `browser-workspace` UI plugin |
-
-## Develop
+## Local Development & Self-Hosting
 
 ```bash
 git submodule update --init
-npm run patch:upstream  # apply tracked patches to the pinned submodules
-npm run build           # dist/ (needs a built vendor/deepseek-harness, or DSH_REPO_ROOT)
-npm run serve           # http://127.0.0.1:4173/ — includes same-origin /_relay + /oauth/callback
-npm run dev:edge        # local Cloudflare Workers preview (wrangler dev)
-npm run typecheck
-npm run test            # Playwright Test (all projects); pass `-- --project=chrome -g signIn`
-npm run deploy          # deploy dist/ + src/edge/worker.js to Cloudflare Workers (dsh.1919114.xyz)
+npm run patch:upstream   # apply tracked patches to pinned submodules
+npm run build            # build dist/ (requires built vendor/deepseek-harness or DSH_REPO_ROOT)
+npm run serve            # http://127.0.0.1:4173/ (includes /_relay + /oauth/callback)
 ```
 
-Chrome tests run in parallel (one persistent profile each); WebKit runs one test at a time because
-Playwright's WebKit shares OPFS across profiles. Tests tagged `@network` reach live services
-(`--grep-invert @network` skips them).
+Other useful scripts:
 
-## CI and deployment (`.github/workflows/ci.yml`)
+```bash
+npm run dev:edge         # local Cloudflare Workers preview (wrangler dev)
+npm run typecheck        # TypeScript check
+npm run test:unit        # Vitest unit tests
+npm run test             # Playwright E2E suite (Chrome + WebKit iPhone 13)
+npm run deploy           # upload R2 artifacts + deploy Cloudflare Worker
+```
 
-Pushes to `main` and pull requests run typechecking, VM and Cloudflare tests, and Chrome and WebKit end-to-end tests. Browser tests serve the newly built distro files locally. Each browser job includes its supported network tests. A live-service failure can block deployment.
+---
 
-A passing push to `main` uploads the distro files to R2 and deploys the same site artifact to Cloudflare Workers. The production environment needs `CLOUDFLARE_API_TOKEN` with R2 and Workers deployment access and `CLOUDFLARE_ACCOUNT_ID`. Pushes deploy the site with the existing Wisp container. A manual run on `main` also applies the container configuration.
+<details>
+<summary><strong>Technical Architecture & Project Layout</strong></summary>
 
-The R2 bucket serves immutable files directly from its custom domain (`https://cdn.dsh.1919114.xyz`, 0 Worker invocations). The build hard-links the checked prebuilds and the npm FFmpeg assets into the preview under their published names, and writes the VFS image and upstream `lazy/` chunks alongside them. Each published filename includes 16 hex characters of its content SHA-256. Upstream lazy chunks use their full digest. The build lists the keys in `dist/.assetsignore`; Wrangler excludes them from Workers Static Assets and `npm run upload:r2` uses the same list to upload missing objects. `npm run deploy` uploads first, then deploys the Worker. The VM manifest points to the immutable package index and `distrosBase`, and the service worker precaches the index and VFS image directly from `distrosBase` for offline startup.
+DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated Worker (via `@deepseek-ai/dsh-experimental-webworker-runtime`), pairs it with the stock `dsh web` UI, and mounts shared OPFS volumes (`/workspaces` and `/root/.dsh`) into an in-browser Alpine Linux VM (`unkernel`) over 9p.
 
-The LibreOffice prebuild comes from the pinned `vendor/dsh-libreoffice-kit` source with `patches/dsh-libreoffice-kit.patch`, packed as a single gzipped tar archive at `prebuilds/libreoffice.tar.gz` (~44 MiB, no Git LFS required) containing `libreoffice.json`, `libreoffice.cjs`, `libreoffice-data.metadata`, `libreoffice.data`, and `libreoffice.wasm`. The Office sub-Worker streams and decompresses it on demand alongside the shared `fonts.tar.gz` archive. To replace the engine, repack those five files into `prebuilds/libreoffice.tar.gz` (with `libreoffice.json` first) and update `prebuilds/SHA256SUMS`.
+```text
+src/shared/                  core-js polyfills, page↔Worker control protocol, distros/relay URL resolution
+src/worker/                  host Worker: OPFS mirror, Node-shim fixes, account bridge, workspace ops, pty
+src/worker/vm/               unkernel Linux VM boot, 9p shared mounts, on-demand package installer
+src/worker/modules/          ephemeral sub-Workers for LibreOffice, FFmpeg, and ONNX Runtime Web
+src/page/                    pre-Cordis bootstrap, control client, account bridge, ZIP helpers, iOS helpers
+src/sw/sw.ts                 PWA Service Worker (Workbox precache manifest)
+src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 server
+plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
+plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
+container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
+vendor/deepseek-harness/     git submodule pinned to dsh-v0.2.3-alpha.3 (patched via patches/)
+scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
+```
 
-### Updating guest filesystem prebuilds
+### Deployment Topology
+- **`https://dsh-anywhere.1919114.xyz`** (AWS CloudFront, `PriceClass_All` APAC POPs):
+  - `/*` → Cloudflare Worker (`dsh.1919114.xyz`) with Brotli/Gzip compression on static assets & `unkernel.wasm`.
+  - `/_pkg/*` → Cloudflare R2 (`cdn.dsh.1919114.xyz`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
+  - `/_relay/*` → Standalone Node Wisp v1 proxy on AWS Lightsail Singapore (`sg-1`), eliminating container cold starts.
+- **`https://dsh.1919114.xyz`** (Cloudflare Direct): Cloudflare Workers Static Assets + Cloudflare Container Wisp + R2 custom domain `cdn.dsh.1919114.xyz`.
 
-`npm run prebuilds:update` writes the core image, four compressed archives, and the package index directly under `prebuilds/`. `python.tar.gz` supplies the interpreter and standard library. `python-packages.tar.gz` supplies third-party libraries, including NumPy, pandas, openpyxl, python-docx and python-pptx. `poppler-utils.tar.gz` supplies Poppler commands such as `pdftotext`, `pdftoppm` and `pdfinfo`. `fonts.tar.gz` supplies the same font files to LibreOffice, Poppler rendering and Matplotlib through a single cacheable URL. Reading PDF metadata or running standard-library Python does not fetch the font bundle. `index.json` lists archive URLs, byte lengths, full SHA-256 digests, commands and filesystem links under the archive names `python`, `python-packages`, `poppler-utils`, and `fonts`.
+</details>
 
-The `# guest-inputs` line in `prebuilds/SHA256SUMS` identifies the recipe. Its key hashes sorted input labels and values covering the guest source, build scripts, EROFS tool pins and patches, Zig version, npm kernel integrity, stripped kernel and checksum-pinned font sources. The checksum entries verify the LibreOffice files, guest files and package index. To verify the files independently, run `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
+<details>
+<summary><strong>Linux VM Details & Known Limitations</strong></summary>
 
-`npm run prebuilds:check` checks the current inputs and outputs without rebuilding. CI runs it before building. A local build regenerates the guest files when the input key changes. To refresh just those files, run `npm run prebuilds:update` with Zig 0.17.1. Add `-- --force` to replace a damaged file or update packages from Alpine and PyPI. These repositories resolve dependencies during a refresh, so a forced rebuild can produce different bytes for the same recipe. Commit the recipe and its generated files together.
+- `/workspaces` and `/root/.dsh` live in OPFS and are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links). The rest of `/root` lives on the guest's private ext4 disk.
+- LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under either shared volume.
+- **Single-vCPU 9p contention**: heavy guest CPU jobs can add ~20 ms latency to concurrent 9p filesystem operations.
+- **Shared mmap**: shared 9p mounts do not support writable shared `mmap`; keep SQLite WAL, LMDB, and writable NumPy memory maps on guest ext4.
+- **Symlinks to private guest paths**: host file tools treat symlinks pointing outside `/workspaces` and `/root/.dsh` as missing, and ZIP exports omit symlinks.
+- **Startup diagnostics**: in DevTools → Performance, inspect `dsh:` marks under **Timings** (`dsh:mounted` marks UI handoff).
 
-## DeepSeek account sign-in and the same-origin edge relay
+</details>
 
-API keys need nothing (`api.deepseek.com` allows CORS). `platform.deepseek.com`, `harness.deepseek.com` and
-git hosts send no CORS headers, so those requests go through the same-origin `/_relay/*` routes served by
-`src/edge/worker.js` on the same Cloudflare Worker as the PWA (zero CORS preflight). The relay path/URL is
-fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (default `/_relay`; empty disables). It admits
-same-origin browser requests and loopback origins, and only forwards DeepSeek account paths and git
-smart-HTTP to a host allowlist. Local `npm run serve` runs the exact same `handleRelay` function.
+<details>
+<summary><strong>Prebuilds, CI/CD & Upstream Patches</strong></summary>
 
-DeepSeek redirects sign-in only to `http://127.0.0.1:<port>/oauth/callback`. Locally the dev server's
-callback page hands it to the app automatically; on `https://dsh.1919114.xyz/` (or an installed PWA) the
-redirect lands on a dead loopback page and the app shows a "Finish DeepSeek sign-in" dialog where you paste
-that address.
+- **Guest prebuilds (`prebuilds/`)**:
+  - `npm run prebuilds:check` verifies inputs and `prebuilds/SHA256SUMS` without rebuilding.
+  - `npm run prebuilds:update` regenerates the core EROFS image, `python.tar.gz`, `python-packages.tar.gz`, `poppler-utils.tar.gz`, `fonts.tar.gz`, and `index.json` (requires Zig 0.17.1; pass `-- --force` to refresh upstream packages).
+  - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
+- **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
+- **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against `dsh-v0.2.3-alpha.3` (`841f76d3c`), applied via `npm run patch:upstream`.
 
-## Upstream patches (`patches/deepseek-harness.patch`)
+</details>
 
-Applied to `vendor/deepseek-harness` at `dsh-v0.2.3-alpha.3` (`841f76d3c`) via `npm run patch:upstream` (5 files, +18 / -5 lines):
+---
 
-- `WorkerHostOptions.sink` / `hydrate` (`webworker-runtime/src/worker-host.ts`, exports in `src/index.ts`).
-- WebKit/Firefox `hasIntrinsicConstructor` fix in `core/tools/src/json-schema.ts`,
-  `extensions/cordis-host-runner/src/guard.ts`, `ptc-runtime/ptc-runtime-node/src/json-wire.ts`.
+## Credits
 
-The Node-shim gaps fixed in `src/worker/node-patches.ts` and the missing `rg` are good upstream PR
-candidates for `webworker-runtime` as well.
+Built on top of upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [unkernel](https://www.npmjs.com/package/unkernel), [wisp-js](https://github.com/MercuryWorkshop/wisp-js), [epoxy-tls](https://github.com/MercuryWorkshop/epoxy-tls), [LibreOffice WASM](https://github.com/nicklausliu/dsh-libreoffice-kit), [FFmpeg.wasm](https://ffmpegwasm.netlify.app/), and [ONNX Runtime Web](https://onnxruntime.ai/).
