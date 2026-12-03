@@ -52,6 +52,7 @@ interface FileNode extends Metadata {
   size: number
   paths: Set<string>
   refs: number
+  ephemeral?: boolean
   handle?: FileSystemSyncAccessHandle
   opening?: Promise<void>
   buffered?: Uint8Array
@@ -354,8 +355,11 @@ export class OpfsVfs implements Vfs {
     if (isFile(node)) node.paths.delete(path)
   }
 
-  private newFile(mode = 0o644): FileNode {
-    return { ino: this.nextIno++, mode: mode & 0o7777, time: timestamp(), size: 0, paths: new Set(), refs: 0, buffered: empty }
+  private newFile(mode = 0o644, ephemeral = false): FileNode {
+    return {
+      ino: this.nextIno++, mode: mode & 0o7777, time: timestamp(), size: 0, paths: new Set(), refs: 0,
+      ...(ephemeral ? { ephemeral: true } : {}), buffered: empty,
+    }
   }
 
   private pathFile(path: string, create: boolean, exclusive: boolean): FileNode | undefined {
@@ -377,7 +381,7 @@ export class OpfsVfs implements Vfs {
     node.refs--
     if (node.refs !== 0) return
     if (node.handle) this.idle.add(node)
-    if (!node.paths.size) {
+    if (!node.paths.size && !node.ephemeral) {
       this.garbage.add(node)
       this.schedule()
     }
@@ -411,8 +415,9 @@ export class OpfsVfs implements Vfs {
         try {
           if (this.disposed) fail('EBADF', STORE)
           if (node.buffered) {
-            handle.truncate(node.buffered.length)
-            this.writeAll(handle, 0, node.buffered)
+            const bytes = node.buffered.subarray(0, node.size)
+            handle.truncate(bytes.length)
+            this.writeAll(handle, 0, bytes)
             this.changed.add(node)
             node.buffered = undefined
           }
@@ -436,6 +441,7 @@ export class OpfsVfs implements Vfs {
     const access = openMode(flags)
     for (;;) {
       path = this.resolvePath(raw, followOpenPath(flags)).path
+      if (volume(path) === HOST_TMP) return operation()
       const entry = this.entries.get(path)
       if (entry && isDirectory(entry) && access.readable && !access.writable) return operation()
       const existing = this.pathFile(path, access.create, access.exclusive)
@@ -476,10 +482,17 @@ export class OpfsVfs implements Vfs {
     if (node.handle) {
       this.writeAll(node.handle, offset, bytes)
     } else if (node.buffered || node.preloaded) {
-      const buffer = new Uint8Array(size)
-      buffer.set(node.buffered ?? node.preloaded!)
+      let buffer = node.buffered
+      if (!buffer || size > buffer.length) {
+        const capacity = buffer && buffer.length > 0 ? Math.max(size, buffer.length * 2) : Math.max(size, 4096)
+        const next = new Uint8Array(capacity)
+        next.set((buffer ?? node.preloaded!).subarray(0, node.size))
+        buffer = next
+        node.buffered = buffer
+      } else if (offset > node.size) {
+        buffer.fill(0, node.size, offset)
+      }
       buffer.set(bytes, offset)
-      node.buffered = buffer
     } else fail('ERR_DSH_VFS_DEFERRED', path)
     node.size = size
     this.contentChanged(node)
@@ -489,9 +502,15 @@ export class OpfsVfs implements Vfs {
     if (!Number.isSafeInteger(size) || size < 0) fail('EINVAL', path)
     if (node.handle) node.handle.truncate(size)
     else if (node.buffered || node.preloaded) {
-      const buffer = new Uint8Array(size)
-      buffer.set((node.buffered ?? node.preloaded!).subarray(0, size))
-      node.buffered = buffer
+      if (size === 0) {
+        node.buffered = empty
+      } else if (node.buffered && size <= node.buffered.length) {
+        if (size > node.size) node.buffered.fill(0, node.size, size)
+      } else {
+        const buffer = new Uint8Array(size)
+        buffer.set((node.buffered ?? node.preloaded!).subarray(0, Math.min(node.size, size)))
+        node.buffered = buffer
+      }
     } else fail('ERR_DSH_VFS_DEFERRED', path)
     node.size = size
     this.contentChanged(node)
@@ -499,10 +518,10 @@ export class OpfsVfs implements Vfs {
 
   private contentChanged(node: FileNode): void {
     // Keep a small config file's sync-read snapshot current even when its handle is evicted.
-    node.preloaded = node.size <= PRELOAD_LIMIT && [...node.paths].some(preloadPath)
+    node.preloaded = !node.ephemeral && node.size <= PRELOAD_LIMIT && [...node.paths].some(preloadPath)
       ? this.read(node, 0, node.size, '') : undefined
     node.time = timestamp(node.time)
-    this.changed.add(node)
+    if (!node.ephemeral) this.changed.add(node)
     for (const path of node.paths) this.publish({ kind: 'write', path, mode: node.mode, entryChanged: false })
   }
 
@@ -511,11 +530,12 @@ export class OpfsVfs implements Vfs {
     const access = openMode(flags)
     let node = this.pathFile(path, access.create, access.exclusive)
     if (!node) {
-      node = this.reservations.get(path) ?? this.newFile(mode)
+      const ephemeral = volume(path) === HOST_TMP
+      node = this.reservations.get(path) ?? this.newFile(mode, ephemeral)
       node.mode = (mode ?? 0o644) & 0o7777
       this.add(path, node)
       this.reservations.delete(path)
-      this.changed.add(node)
+      if (!node.ephemeral) this.changed.add(node)
       this.publish({ kind: 'write', path, mode: node.mode, entryChanged: true })
     } else if (access.truncate) {
       this.resize(node, 0, path)
@@ -662,7 +682,7 @@ export class OpfsVfs implements Vfs {
       for (const child of node.children) this.rmSync(path + '/' + child, options)
     }
     this.detach(path, node)
-    if (isFile(node) && !node.paths.size) this.garbage.add(node)
+    if (isFile(node) && !node.paths.size && !node.ephemeral) this.garbage.add(node)
     this.publish({ kind: 'remove', path })
   }
 
@@ -737,9 +757,11 @@ export class OpfsVfs implements Vfs {
   }
 
   private snapshot(): SavedNode[] {
-    const nodes = new Set(this.entries.values())
+    const nodes = new Set<Node>()
     const directories = new Map<Node, string>()
     for (const [path, node] of this.entries) {
+      if (volume(path) === HOST_TMP) continue
+      nodes.add(node)
       if (!isFile(node)) directories.set(node, path)
     }
     return Array.from(nodes, node => ({
@@ -759,9 +781,11 @@ export class OpfsVfs implements Vfs {
   }
 
   private publish(mutation: VfsMutation): void {
-    this.revision++
     if (!this.guestMutation) this.hostRevision++
-    this.schedule()
+    if (volume(mutation.path) !== HOST_TMP) {
+      this.revision++
+      this.schedule()
+    }
     for (const listener of this.listeners) {
       try { listener(mutation) }
       catch (error) { console.error('OPFS mutation observer failed', error) }

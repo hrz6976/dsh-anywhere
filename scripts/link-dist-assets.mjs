@@ -14,10 +14,9 @@ function ensureLink(src, key) {
 }
 
 const manifest = JSON.parse(readFileSync(join(dist, 'vm/distro-manifest.json'), 'utf8'))
-const packages = JSON.parse(readFileSync(join(prebuilds, 'index.json'), 'utf8'))
+const packages = JSON.parse(readFileSync(join(dist, manifest.index), 'utf8'))
 
 ensureLink(join(prebuilds, 'alpine-core.erofs'), manifest.core)
-ensureLink(join(prebuilds, 'index.json'), manifest.index)
 ensureLink(join(prebuilds, 'libreoffice.tar.gz'), manifest.libreoffice.archive)
 for (const [name, entry] of Object.entries(packages)) {
   ensureLink(join(prebuilds, `${name}.tar.gz`), entry.url)

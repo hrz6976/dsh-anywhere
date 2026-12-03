@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { createGunzip } from 'node:zlib'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
+import { ensureOpencvPrebuild } from './pack-opencv.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -221,6 +222,11 @@ async function packLinuxVmAssets() {
   const connectorsDigest = createHash('sha256').update(connectorsBytes).digest('hex')
   const connectorsKey = publish(connectorsPath, 'connectors.tar.gz', connectorsDigest)
 
+  const opencvPath = await ensureOpencvPrebuild(PROJECT_ROOT)
+  const opencvBytes = readFileSync(opencvPath)
+  const opencvDigest = createHash('sha256').update(opencvBytes).digest('hex')
+  const opencvKey = publish(opencvPath, 'opencv.tar.gz', opencvDigest)
+
   const baseIndex = JSON.parse(readFileSync(join(PROJECT_ROOT, 'prebuilds', 'index.json'), 'utf8')) as Record<string, unknown>
   const mergedIndexBytes = Buffer.from(JSON.stringify({
     ...baseIndex,
@@ -230,6 +236,13 @@ async function packLinuxVmAssets() {
       url: connectorsKey,
       bytes: connectorsBytes.byteLength,
       sha256: connectorsDigest,
+    },
+    opencv: {
+      commands: [],
+      links: [],
+      url: opencvKey,
+      bytes: opencvBytes.byteLength,
+      sha256: opencvDigest,
     },
   }) + '\n')
   const mergedIndexDigest = createHash('sha256').update(mergedIndexBytes).digest('hex')

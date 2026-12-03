@@ -1,9 +1,45 @@
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
-import type { ToolPackages } from '../../shared/protocol.ts'
+import { OPENCV_VERSION, type ToolPackages } from '../../shared/protocol.ts'
 import { DownloadProgressTracker, formatByteSize, readResponseBytes } from './fetch-progress.ts'
 import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
+
+const OPENCV_LAZY_SHIM_PY = `"""On-demand headless OpenCV loader for dsh-browser."""
+import importlib
+import os
+import subprocess
+import sys
+
+_OPENCV_SITE = "/run/dsh-tools/opencv/usr/lib/python3.14/site-packages"
+
+if not os.path.isdir("/run/dsh-tools/python-packages"):
+    subprocess.run(["/run/kw/bin/dsh-prepare", "python-packages"], check=True)
+if not os.path.isdir("/run/dsh-tools/opencv"):
+    subprocess.run(["/run/kw/bin/dsh-prepare", "opencv"], check=True)
+
+if "/usr/lib/python3.14/site-packages" not in sys.path:
+    import site
+    site.addsitedir("/usr/lib/python3.14/site-packages")
+
+if _OPENCV_SITE in sys.path:
+    sys.path.remove(_OPENCV_SITE)
+sys.path.insert(0, _OPENCV_SITE)
+
+sys.modules.pop("cv2", None)
+_real = importlib.import_module("cv2")
+sys.modules["cv2"] = _real
+globals().update(_real.__dict__)
+`
+
+const OPENCV_METADATA = [
+  'Metadata-Version: 2.1',
+  'Name: opencv-python-headless',
+  `Version: ${OPENCV_VERSION}`,
+  'Summary: Headless OpenCV Python bindings for dsh-browser Alpine Linux VM.',
+  'Requires-Dist: numpy',
+  '',
+].join('\n')
 
 // Launchers run in the original process namespace. A tool first used inside bwrap
 // therefore keeps its original cwd, pipes and filesystem restrictions.
@@ -38,6 +74,14 @@ export function packageLaunchers(packages: ToolPackages): string {
     'exec "/run/dsh-tools/$pkg/usr/bin/$cmd" "$@"',
   ].join('\n')
   lines.push("printf '%s\n' " + quote(script) + ' > ' + launcher, 'chmod 755 ' + launcher)
+  if (Object.hasOwn(packages, 'opencv')) {
+    const distInfo = `/run/dsh-tools/site/opencv_python_headless-${OPENCV_VERSION}.dist-info`
+    lines.push(
+      `mkdir -p /run/dsh-tools/site/cv2 ${quote(distInfo)}`,
+      `printf '%s' ${quote(OPENCV_LAZY_SHIM_PY)} > /run/dsh-tools/site/cv2/__init__.py`,
+      `printf '%s' ${quote(OPENCV_METADATA)} > ${quote(`${distInfo}/METADATA`)}`,
+    )
+  }
   return lines.join('\n')
 }
 

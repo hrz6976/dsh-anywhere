@@ -184,6 +184,9 @@ describe('OPFS filesystem', () => {
     await vfs.promises.writeFile(USER_HOME + '/.gitconfig', '[user]\nname = test\n')
     await vfs.promises.writeFile(HOST_TMP + '/scratch', 'temp')
     await vfs.promises.writeFile('/workspaces/item', 'workspace')
+    await store.flush()
+    // `/tmp` stays RAM-only: only the 3 persistent files create OPFS blobs.
+    expect(device.blobs.files.size).toBe(3)
     expect(vfs.readdirSync('/')).toEqual(['opt', 'root', 'tmp', 'workspaces'])
     expect(vfs.readdirSync(DSH_ROOT)).toEqual(['bundles'])
     expect(vfs.readdirSync(USER_HOME)).toEqual(['.dsh', '.gitconfig'])

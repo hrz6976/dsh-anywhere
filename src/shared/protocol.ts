@@ -56,6 +56,7 @@ export interface WorkspaceFile {
 }
 
 export const VM_ASSET_CACHE = 'dsh-linux-assets-v1'
+export const OPENCV_VERSION = '4.13.0'
 
 export interface PackagePaths {
   commands: string[]

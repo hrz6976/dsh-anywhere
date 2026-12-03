@@ -26,7 +26,7 @@
 
 - **Zero Setup, Works Everywhere** — Open the URL and start working immediately. Install it as a standalone app (PWA) on macOS, Windows, Linux, iOS, or Android.
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
-- **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally.
+- **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
 - **Local-First & Private** — All workspaces, conversations, settings, and credentials live in your browser's local storage (OPFS). Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
@@ -122,7 +122,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 <details>
 <summary><strong>Linux VM Details & Known Limitations</strong></summary>
 
-- `/workspaces`, `/root` (including `/root/.dsh`), and ephemeral `/tmp` live in OPFS and are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links); the packed runtime image (`/opt/dsh`) is mounted read-only over 9p so host tools and VM commands share identical paths.
+- `/workspaces` and `/root` (including `/root/.dsh`) live in OPFS, while `/tmp` is RAM-only (no OPFS disk churn) — all three are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links); the packed runtime image (`/opt/dsh`) is mounted read-only over 9p so host tools and VM commands share identical paths.
 - LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under `/workspaces`, `/root`, or `/tmp`.
 - **Single-vCPU 9p contention**: heavy guest CPU jobs can add ~20 ms latency to concurrent 9p filesystem operations.
 - **Shared mmap**: shared 9p mounts do not support writable shared `mmap`; keep SQLite WAL, LMDB, and writable NumPy memory maps on guest ext4/tmpfs (e.g. `/var/tmp` or `/run`).
