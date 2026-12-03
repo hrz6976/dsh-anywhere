@@ -1,5 +1,6 @@
 import type { Fs, FsAttr, FsFile, FsSetAttr } from 'unkernel/web'
-import type { VfsBigIntStats, VfsOpenFile } from '#dsh-runtime/storage/types.ts'
+import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
+import type { VfsBigIntStats, VfsDirent, VfsOpenFile } from '#dsh-runtime/storage/types.ts'
 import { fail, type OpfsVfs } from '../opfs-vfs.ts'
 
 function attr(stat: VfsBigIntStats): FsAttr {
@@ -81,6 +82,36 @@ export function mountVfs(store: OpfsVfs, root: string): Fs {
       const { quota = 0, usage = 0 } = await navigator.storage.estimate()
       const bsize = 4096
       return { bsize, blocks: Math.floor(quota / bsize), bfree: Math.floor(Math.max(0, quota - usage) / bsize) }
+    },
+  }
+}
+
+export function mountReadOnlyVfs(store: MemoryVfs, root: string): Fs {
+  const full = (path: string): string => path === '/' ? root : root + path
+  return {
+    getattr: path => attr(store.statSync(full(path), { bigint: true }) as VfsBigIntStats),
+    readdir(path) {
+      const parent = full(path)
+      return store.readdirSync(parent, { withFileTypes: true }).map((entry: VfsDirent) => ({
+        name: entry.name,
+        type: entry.isDirectory() ? 'dir' : entry.isSymbolicLink() ? 'symlink' : 'file',
+        ino: store.statSync(parent + '/' + entry.name).ino,
+      }))
+    },
+    async open(path, { write, append, truncate }) {
+      const real = full(path)
+      if (write || append || truncate) fail('EROFS', real)
+      await store.whenReadable(real)
+      const file = store.openFileSync(real, 'r')
+      return {
+        read: (offset, length) => file.read(offset, length),
+        getattr: () => attr(file.statBigInt()),
+        close: () => file.close?.(),
+      }
+    },
+    statfs() {
+      const bsize = 4096
+      return { bsize, blocks: Math.max(1, Math.ceil(store.usage().bytes / bsize)), bfree: 0 }
     },
   }
 }

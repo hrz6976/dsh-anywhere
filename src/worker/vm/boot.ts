@@ -14,6 +14,7 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
+import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
@@ -21,8 +22,8 @@ import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modul
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
-import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
-import { mountVfs } from './vfs-9p.ts'
+import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
+import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -34,9 +35,16 @@ export function setVmMemoryMiB(value: number): void {
 }
 
 let store: OpfsVfs | undefined
+let imageStore: MemoryVfs | undefined
+const imageReady = Promise.withResolvers<MemoryVfs>()
 
 export function setVmStore(vfs: OpfsVfs): void {
   store = vfs
+}
+
+export function setVmImage(vfs: MemoryVfs): void {
+  imageStore = vfs
+  imageReady.resolve(vfs)
 }
 
 export interface VmSupportStatus {
@@ -109,6 +117,7 @@ fi
 `
 
 const INIT_SCRIPT = [
+  '! mountpoint -q /tmp || umount -l /tmp',
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
   '  for dir in /usr/bin /usr/local/bin /bin; do',
@@ -234,6 +243,7 @@ async function bootOnce(): Promise<RunningVm> {
     throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
   }
   const manifest = await getDistroManifest()
+  const image = imageStore ?? await imageReady.promise
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
   const assets = await prepareVmAssets()
@@ -264,7 +274,11 @@ async function bootOnce(): Promise<RunningVm> {
           disks: [
             { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
           ],
-          mounts: { [WORKSPACES]: mountVfs(disk, WORKSPACES), [DSH_HOME]: mountVfs(disk, DSH_HOME) },
+          mounts: {
+            [WORKSPACES]: mountVfs(disk, WORKSPACES),
+            [USER_HOME]: mountVfs(disk, USER_HOME),
+            [DSH_ROOT]: { fs: mountReadOnlyVfs(image, DSH_ROOT), readOnly: true },
+          },
           commands: {
             ...packageCommands(
               manifest.packages,
@@ -329,6 +343,7 @@ async function bootOnce(): Promise<RunningVm> {
     kernel.stop()
     throw new Error(`dsh-browser: Linux VM guest mount init failed (code=${String(init.exitCode)}): ${init.stderr}`)
   }
+  await kernel.mount(HOST_TMP, mountVfs(disk, HOST_TMP))
   const state: RunningVm = {
     kernel,
     backend: 'opfs',

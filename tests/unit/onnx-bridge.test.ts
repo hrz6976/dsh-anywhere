@@ -149,6 +149,7 @@ describe('Modular Ephemeral ONNX Runtime Web bridge', () => {
       onOutput: () => {},
     })
     kernelRef = kernel as unknown as WorkerKernel
+    await shared.mountTmp(kernel)
     const init = await kernel.exec(
       'sh',
       ['-euc', `${packageLaunchers(pyManifest.packages)}\n${onnxGuestInit()}`],

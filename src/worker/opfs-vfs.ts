@@ -5,8 +5,10 @@ import type {
 } from '#dsh-runtime/storage/types.ts'
 
 export const WORKSPACES = '/workspaces'
-export const DSH_HOME = '/root/.dsh'
-export const HOST_TMP = DSH_HOME + '/cache/tmp'
+export const USER_HOME = '/root'
+export const DSH_HOME = USER_HOME + '/.dsh'
+export const HOST_TMP = '/tmp'
+export const DSH_ROOT = '/opt/dsh'
 
 const STORE = 'dsh-fs-v1'
 const SLOTS = ['meta-a.json', 'meta-b.json'] as const
@@ -23,7 +25,8 @@ export function vfsPath(path: string): string {
 
 export function volume(path: string): string | undefined {
   if (path === WORKSPACES || path.startsWith(WORKSPACES + '/')) return WORKSPACES
-  if (path === DSH_HOME || path.startsWith(DSH_HOME + '/')) return DSH_HOME
+  if (path === USER_HOME || path.startsWith(USER_HOME + '/')) return USER_HOME
+  if (path === HOST_TMP || path.startsWith(HOST_TMP + '/')) return HOST_TMP
   return undefined
 }
 
@@ -133,6 +136,11 @@ function openMode(flags: string | number) {
     readable: base === 'r' || flags.includes('+'), writable: base !== 'r' || flags.includes('+'),
     append: base === 'a', truncate: base === 'w', create: base !== 'r', exclusive: flags.includes('x'),
   }
+}
+
+export function isWritableFlags(flags: string | number): boolean {
+  const mode = openMode(flags)
+  return mode.writable || mode.create || mode.truncate || mode.append
 }
 
 function readEncoding(bytes: Uint8Array, options?: VfsReadOptions): Uint8Array | string {
@@ -269,14 +277,16 @@ export class OpfsVfs implements Vfs {
       }
     } else {
       this.entries.set('/', { ino: this.nextIno++, mode: 0o755, time: timestamp(), children: new Set() })
-      this.mkdirSync(WORKSPACES, { recursive: true })
-      this.mkdirSync(DSH_HOME, { recursive: true })
     }
+    this.mkdirSync(WORKSPACES, { recursive: true })
+    this.mkdirSync(DSH_HOME, { recursive: true })
+    this.mkdirSync(HOST_TMP, { recursive: true, mode: 0o1777 })
     for await (const name of (this.blobs as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }).keys()) {
       if (!this.saved.some(slot => slot.has(Number(name)))) await remove(this.blobs, name)
     }
-    this.rmSync(HOST_TMP, { recursive: true, force: true })
-    this.mkdirSync(HOST_TMP, { recursive: true })
+    for (const child of [...this.directory(HOST_TMP).children]) {
+      this.rmSync(HOST_TMP + '/' + child, { recursive: true, force: true })
+    }
     for (const [path, node] of this.entries) {
       if (!isFile(node) || node.size > PRELOAD_LIMIT || node.preloaded || !preloadPath(path)) continue
       const file = await (await this.blobs.getFileHandle(String(node.ino))).getFile()
@@ -641,7 +651,7 @@ export class OpfsVfs implements Vfs {
       if (options?.force && (error as NodeJS.ErrnoException).code === 'ENOENT') return
       throw error
     }
-    if (path === volume(path) || path === '/' || path === '/root') fail('EBUSY', path)
+    if (path === volume(path) || path === '/' || path === DSH_HOME) fail('EBUSY', path)
     const node = this.entries.get(path)
     if (!node) {
       if (!options?.force) fail('ENOENT', path)
@@ -660,7 +670,7 @@ export class OpfsVfs implements Vfs {
     from = this.resolvePath(from, false).path
     to = this.resolvePath(to, false).path
     if (volume(from) !== volume(to)) fail('EXDEV', to)
-    if (!volume(from) || from === volume(from) || to === volume(to)) fail('EBUSY', from)
+    if (!volume(from) || from === volume(from) || to === volume(to) || from === DSH_HOME || to === DSH_HOME) fail('EBUSY', from)
     const node = this.get(from)
     const previous = this.entries.get(to)
     if (node === previous) return

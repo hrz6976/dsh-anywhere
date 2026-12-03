@@ -4,9 +4,9 @@
  */
 import type { HostCommandContext } from 'unkernel/web'
 import type { Vfs } from '#dsh-runtime/storage/types.ts'
-import { DSH_HOME, WORKSPACES, volume } from '../opfs-vfs.ts'
+import { HOST_TMP, USER_HOME, WORKSPACES, volume } from '../opfs-vfs.ts'
 
-const DEFAULT_WRITABLE_PREFIXES = [WORKSPACES, DSH_HOME]
+const DEFAULT_WRITABLE_PREFIXES = [WORKSPACES, USER_HOME, HOST_TMP]
 
 export type SharedFileIO = Pick<Vfs['promises'], 'stat' | 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm'>
 

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryVfs } from '../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/memory.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
-import { DSH_HOME, HOST_TMP, OpfsVfs } from '../../src/worker/opfs-vfs.ts'
+import { DSH_HOME, DSH_ROOT, HOST_TMP, OpfsVfs, USER_HOME } from '../../src/worker/opfs-vfs.ts'
+import { mountReadOnlyVfs } from '../../src/worker/vm/vfs-9p.ts'
 
 class FakeFile {
   bytes = new Uint8Array()
@@ -168,23 +169,30 @@ describe('OPFS filesystem', () => {
     } finally { await restarted.close() }
   })
 
-  it('keeps shared roots visible, preloads config, and clears shared tmp on boot', async () => {
+  it('keeps shared roots visible, preloads config, enforces RO image, and clears /tmp on boot', async () => {
     const device = new FakeOpfs()
     device.install()
     const store = await OpfsVfs.open()
-    const vfs = createCompositeVfs(new MemoryVfs(), store)
+    const image = new MemoryVfs()
+    image.seed(DSH_ROOT + '/bundles/example', 'image')
+    image.seedDirectory(DSH_ROOT + '/tmp')
+    image.seedDirectory(DSH_ROOT + '/workspace')
+    const vfs = createCompositeVfs(image, store)
     const events = vi.fn()
     vfs.subscribe(events)
-    vfs.seed('/dsh/bundles/example', 'image')
-    vfs.mkdirSync('/dsh/other')
     await vfs.promises.writeFile(DSH_HOME + '/cordis.patch.yml', '[]')
+    await vfs.promises.writeFile(USER_HOME + '/.gitconfig', '[user]\nname = test\n')
     await vfs.promises.writeFile(HOST_TMP + '/scratch', 'temp')
     await vfs.promises.writeFile('/workspaces/item', 'workspace')
-    expect(vfs.readdirSync('/')).toEqual(expect.arrayContaining(['dsh', 'root', 'workspaces']))
-    expect(vfs.readdirSync('/root')).toEqual(['.dsh'])
+    expect(vfs.readdirSync('/')).toEqual(['opt', 'root', 'tmp', 'workspaces'])
+    expect(vfs.readdirSync(DSH_ROOT)).toEqual(['bundles'])
+    expect(vfs.readdirSync(USER_HOME)).toEqual(['.dsh', '.gitconfig'])
+    expect(vfs.readdirSync(HOST_TMP)).toEqual(['scratch'])
     expect(vfs.readdirSync('/workspaces')).toEqual(['item'])
-    expect(() => vfs.renameSync('/workspaces/item', '/dsh/bundles/example')).toThrow(expect.objectContaining({ code: 'EXDEV' }))
-    expect(events).toHaveBeenCalledWith(expect.objectContaining({ path: '/dsh/other' }))
+    expect(() => vfs.mkdirSync(DSH_ROOT + '/other')).toThrow(expect.objectContaining({ code: 'EROFS' }))
+    expect(() => vfs.writeFileSync('/stray', 'nope')).toThrow(expect.objectContaining({ code: 'EROFS' }))
+    expect(() => vfs.openFileSync(DSH_ROOT + '/bundles/example', 'r+')).toThrow(expect.objectContaining({ code: 'EROFS' }))
+    expect(() => vfs.renameSync('/workspaces/item', DSH_ROOT + '/bundles/example')).toThrow(expect.objectContaining({ code: 'EXDEV' }))
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ path: '/workspaces/item' }))
     await expect(OpfsVfs.open()).rejects.toThrow('Close the other tab')
     await store.close()
@@ -195,7 +203,30 @@ describe('OPFS filesystem', () => {
       expect(restarted.readdirSync(HOST_TMP)).toEqual([])
       expect(() => restarted.readFileSync('/workspaces/item')).toThrow(expect.objectContaining({ code: 'ERR_DSH_VFS_DEFERRED' }))
       await expect(restarted.promises.readFile('/workspaces/item', 'utf8')).resolves.toBe('workspace')
+      await expect(restarted.promises.readFile(USER_HOME + '/.gitconfig', 'utf8')).resolves.toBe('[user]\nname = test\n')
     } finally { await restarted.close() }
+  })
+
+  it('serves the runtime image read-only over 9p including deferred lazy files', async () => {
+    const image = new MemoryVfs()
+    image.seed(DSH_ROOT + '/config/vfs-manifest.json', '{"ok":true}')
+    const payload = new TextEncoder().encode('lazy-body')
+    const { packTar } = await import('../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts')
+    image.deferArchive({
+      name: 'lazy/sample.tar.gz',
+      root: DSH_ROOT,
+      files: [{ path: 'node_modules/pkg/lazy.txt', size: payload.length }],
+      load: async () => packTar({ 'node_modules/pkg/lazy.txt': payload }),
+    })
+    const ro = mountReadOnlyVfs(image, DSH_ROOT)
+    expect((await ro.readdir('/')).map(e => e.name)).toEqual(['config', 'node_modules'])
+    expect((await ro.getattr('/node_modules/pkg/lazy.txt')).size).toBe(payload.length)
+    const file = await ro.open('/node_modules/pkg/lazy.txt', { read: true, write: false, append: false, truncate: false })
+    try {
+      expect(new TextDecoder().decode(await file.read(0, 64))).toBe('lazy-body')
+    } finally { await file.close?.() }
+    await expect(ro.open('/config/vfs-manifest.json', { read: true, write: true, append: false, truncate: false }))
+      .rejects.toMatchObject({ code: 'EROFS' })
   })
 
   it('serializes concurrent exclusive creation of a new file', async () => {
@@ -266,18 +297,18 @@ describe('shared symlinks', () => {
     const device = new FakeOpfs()
     device.install()
     const store = await OpfsVfs.open()
-    store.symlinkSync('/dsh/config/example', '/workspaces/image-link')
+    store.symlinkSync(DSH_ROOT + '/config/example', '/workspaces/image-link')
     store.symlinkSync('/usr/bin/python3', '/workspaces/guest-link')
     await store.close()
 
     const restarted = await OpfsVfs.open()
     try {
       const image = new MemoryVfs()
-      image.seed('/dsh/config/example', 'bundled')
+      image.seed(DSH_ROOT + '/config/example', 'bundled')
       const vfs = createCompositeVfs(image, restarted)
-      expect(vfs.readlinkSync!('/workspaces/image-link')).toBe('/dsh/config/example')
+      expect(vfs.readlinkSync!('/workspaces/image-link')).toBe(DSH_ROOT + '/config/example')
       expect(vfs.readFileSync('/workspaces/image-link', 'utf8')).toBe('bundled')
-      expect(vfs.realpathSync('/workspaces/image-link')).toBe('/dsh/config/example')
+      expect(vfs.realpathSync('/workspaces/image-link')).toBe(DSH_ROOT + '/config/example')
       expect(vfs.lstatSync!('/workspaces/guest-link').isSymbolicLink()).toBe(true)
       expect(vfs.existsSync('/workspaces/guest-link')).toBe(false)
       await expect(vfs.promises.readFile('/workspaces/guest-link')).rejects.toMatchObject({ code: 'ENOENT' })

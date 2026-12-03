@@ -20,8 +20,8 @@ import numpy as np
 
 __version__ = "${ONNXRUNTIME_VERSION}"
 
-_SHARED_TMP = "/root/.dsh/cache/tmp"
-_SHARED_ROOTS = ("/workspaces", "/root/.dsh")
+_SHARED_TMP = "/tmp"
+_SHARED_ROOTS = ("/workspaces", "/root", "/tmp")
 
 _TYPE_MAP = {
     "float32": "tensor(float)",

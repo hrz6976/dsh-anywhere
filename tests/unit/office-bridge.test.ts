@@ -58,6 +58,7 @@ describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bri
       log: () => {},
       onOutput: () => {},
     })
+    await shared.mountTmp(kernel)
     const init = await kernel.exec(
       'sh',
       ['-euc', `mkdir -p /data && mount -t tmpfs -o size=512m tmpfs /data\n${packageLaunchers(manifest.packages)}`],
@@ -137,11 +138,11 @@ doc.save("/workspaces/default/report.docx")
 
     const denied = await vm.exec(
       'dsoffice',
-      ['convert', '--input', 'report.docx', '--output', '/tmp/nope.pdf'],
+      ['convert', '--input', 'report.docx', '--output', '/var/tmp/nope.pdf'],
       { user: 'root', cwd: '/workspaces/default' },
     )
     expect(denied.exitCode).toBe(1)
-    expect(denied.stderr).toBe('dsoffice: /tmp/nope.pdf is not on a shared path; copy it under /workspaces/ first\n')
+    expect(denied.stderr).toBe('dsoffice: /var/tmp/nope.pdf is not on a shared path; copy it under /workspaces/ first\n')
 
     // 6. Auto-terminates Office Worker after idleMs
     await runOfficeWorker({ op: 'discover', source: OFFICE_WASM_SOURCE }, { idleMs: 120 })

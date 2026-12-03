@@ -37,6 +37,7 @@ interface RuntimeProbeResult {
     workspaceWriteOk?: boolean
     homeWriteOk?: boolean
     etcReadOnly?: boolean
+    optDshReadOnly?: boolean
     dshReadOnly?: boolean
     attachmentsReadOnly?: boolean
   }
@@ -115,6 +116,7 @@ test('Layer 0.3b: packed @dsh-browser/linux-runtime provides ctx.fs, ctx.subproc
     workspaceWriteOk: true,
     homeWriteOk: true,
     etcReadOnly: true,
+    optDshReadOnly: true,
     dshReadOnly: true,
     attachmentsReadOnly: true,
   })

@@ -104,13 +104,14 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   const realpaths = await page.evaluate(() =>
     (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', [
       '-ec',
-      'printf "%s\\n%s\\n%s\\n" "$(realpath /workspaces/default)" "$(realpath /root/.dsh)" "$(realpath /root/.dsh/cache/tmp)"',
+      'printf "%s\\n%s\\n%s\\n%s\\n" "$(realpath /workspaces/default)" "$(realpath /root/.dsh)" "$(realpath /tmp)" "$(realpath /opt/dsh/config/vfs-manifest.json)"',
     ]))
   expect(realpaths.exitCode).toBe(0)
   expect(realpaths.stdout.trim().split('\n')).toEqual([
     '/workspaces/default',
     '/root/.dsh',
-    '/root/.dsh/cache/tmp',
+    '/tmp',
+    '/opt/dsh/config/vfs-manifest.json',
   ])
 
   // Write a marker file inside /workspaces/default and verify symlinks work on guest ext4.

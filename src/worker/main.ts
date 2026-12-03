@@ -21,8 +21,8 @@ import { resolveDistrosUrl, type ControlEvent, type ControlHandshake, type Contr
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
-import { DSH_HOME, OpfsVfs } from './opfs-vfs.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmMemoryMiB, setVmStore, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME } from './opfs-vfs.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmStore, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import {
   getNetworkConfigStatus,
@@ -31,7 +31,7 @@ import {
   resetNetworkConfigState,
   setNetworkConfigState,
 } from './wisp-fetch.ts'
-import { createWorkspaceOps, seedDefaultWorkspace } from './workspace-ops.ts'
+import { createWorkspaceOps, DEFAULT_WORKSPACE_DIR, seedDefaultWorkspace } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
 installAsyncContextHooks()
@@ -201,12 +201,15 @@ function startHost(image: string, overlays: string[]): void {
         },
       }),
       overlays,
+      root: DSH_ROOT,
       home: DSH_HOME,
-      env: { HOME: '/root' },
-      profileOverlayPaths: ['/dsh/config/browser-platform.patch.yml'],
+      env: { HOME: USER_HOME },
+      profileOverlayPaths: [DSH_ROOT + '/config/browser-platform.patch.yml'],
       createVfs: (imageVfs) => {
         reportBoot('restore')
+        setVmImage(imageVfs)
         const vfs = createCompositeVfs(imageVfs, disk)
+        ;(globalThis as { process?: { cwd: () => string } }).process!.cwd = () => DEFAULT_WORKSPACE_DIR
         reportBoot('host')
         return vfs
       },

@@ -1,7 +1,7 @@
 import { promises as fs } from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
 import { dirname } from '#dsh-runtime/module-system/posix-path.ts'
 import type { WorkspaceFile } from '../shared/protocol.ts'
-import { DSH_HOME, WORKSPACES, volume, type OpfsVfs } from './opfs-vfs.ts'
+import { DSH_HOME, HOST_TMP, USER_HOME, WORKSPACES, volume, type OpfsVfs } from './opfs-vfs.ts'
 import { writeSharedFile } from './vm/guest-paths.ts'
 
 export const DEFAULT_WORKSPACE_DIR = WORKSPACES + '/default'
@@ -9,7 +9,7 @@ export const DEFAULT_WORKSPACE_DIR = WORKSPACES + '/default'
 function persistedDir(path = DEFAULT_WORKSPACE_DIR): string {
   const relative = safeRelativePath(path)
   const target = '/' + relative
-  if (!relative || !volume(target)) throw new Error(`dsh-browser: ${path} is not inside ${WORKSPACES} or ${DSH_HOME}`)
+  if (!relative || !volume(target)) throw new Error(`dsh-browser: ${path} is not inside ${WORKSPACES}, ${USER_HOME}, or ${HOST_TMP}`)
   return target
 }
 

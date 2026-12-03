@@ -93,7 +93,7 @@ npm run deploy           # upload R2 artifacts + deploy Cloudflare Worker
 <details>
 <summary><strong>Technical Architecture & Project Layout</strong></summary>
 
-DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated Worker (via `@deepseek-ai/dsh-experimental-webworker-runtime`), pairs it with the stock `dsh web` UI, and mounts shared OPFS volumes (`/workspaces` and `/root/.dsh`) into an in-browser Alpine Linux VM (`unkernel`) over 9p.
+DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated Worker (via `@deepseek-ai/dsh-experimental-webworker-runtime`), pairs it with the stock `dsh web` UI, and mounts shared host volumes (`/workspaces`, `/root`, `/tmp`, and read-only `/opt/dsh`) into an in-browser Alpine Linux VM (`unkernel`) over 9p.
 
 ```text
 src/shared/                  core-js polyfills, page↔Worker control protocol, distros/relay URL resolution
@@ -122,11 +122,11 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 <details>
 <summary><strong>Linux VM Details & Known Limitations</strong></summary>
 
-- `/workspaces` and `/root/.dsh` live in OPFS and are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links). The rest of `/root` lives on the guest's private ext4 disk.
-- LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under either shared volume.
+- `/workspaces`, `/root` (including `/root/.dsh`), and ephemeral `/tmp` live in OPFS and are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links); the packed runtime image (`/opt/dsh`) is mounted read-only over 9p so host tools and VM commands share identical paths.
+- LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under `/workspaces`, `/root`, or `/tmp`.
 - **Single-vCPU 9p contention**: heavy guest CPU jobs can add ~20 ms latency to concurrent 9p filesystem operations.
-- **Shared mmap**: shared 9p mounts do not support writable shared `mmap`; keep SQLite WAL, LMDB, and writable NumPy memory maps on guest ext4.
-- **Symlinks to private guest paths**: host file tools treat symlinks pointing outside `/workspaces` and `/root/.dsh` as missing, and ZIP exports omit symlinks.
+- **Shared mmap**: shared 9p mounts do not support writable shared `mmap`; keep SQLite WAL, LMDB, and writable NumPy memory maps on guest ext4/tmpfs (e.g. `/var/tmp` or `/run`).
+- **Symlinks to private guest paths**: host file tools treat symlinks pointing outside `/workspaces`, `/root`, `/tmp`, and `/opt/dsh` as missing, and ZIP exports omit symlinks.
 - **Startup diagnostics**: in DevTools → Performance, inspect `dsh:` marks under **Timings** (`dsh:mounted` marks UI handoff).
 
 </details>

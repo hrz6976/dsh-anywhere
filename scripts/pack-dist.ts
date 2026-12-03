@@ -151,6 +151,7 @@ const pageAssets: { url: string; revision: null }[] = []
 let packResult: ReturnType<typeof packVfsImage>
 try {
   packResult = packVfsImage({
+    root: '/opt/dsh',
     profile: 'web',
     roster: [...rosterSet],
     emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {

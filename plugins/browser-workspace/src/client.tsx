@@ -412,7 +412,7 @@ function absoluteDirectory(sessions: Sessions, target: DirectoryTarget): string 
   return relative === '' || relative === '.' ? cwd : `${cwd.replace(/\/+$/, '')}/${relative}`
 }
 
-const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/dsh\/home)(?:\/|$)/.test(dir)
+const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/root|\/tmp)(?:\/|$)/.test(dir)
 
 export const inject = ['slots', 'contextMenus', 'sessions', 'workspaces']
 

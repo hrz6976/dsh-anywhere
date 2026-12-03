@@ -51,6 +51,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
       log: () => {},
       onOutput: () => {},
     })
+    await shared.mountTmp(kernel)
     vm = kernel as unknown as typeof vm
   })
 

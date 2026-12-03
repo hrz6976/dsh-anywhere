@@ -115,14 +115,14 @@ export function packageCommands(
         await progress.flush()
       }
     },
-    'dsh-prefetch': async ctx => {
+    'dsh-get': async ctx => {
       const packageKeys = Object.keys(packages)
       const runtimeKeys = Object.keys(runtimes)
       const allKeys = [...packageKeys, ...runtimeKeys]
       const args = ctx.args
       if (args.length === 0 || args.includes('--help') || args.includes('-h') || args.includes('--list')) {
         const lines = [
-          'Usage: dsh-prefetch <component...> | all',
+          'Usage: dsh-get <component...> | all',
           '',
           'Components:',
         ]
@@ -134,7 +134,7 @@ export function packageCommands(
         for (const name of runtimeKeys) {
           lines.push(`  ${name.padEnd(18)} ${'wasm'.padStart(8)}  (host runtime cache)`)
         }
-        lines.push('', 'Examples:', '  dsh-prefetch python python-packages', '  dsh-prefetch ffmpeg', '  dsh-prefetch all', '')
+        lines.push('', 'Examples:', '  dsh-get python python-packages', '  dsh-get ffmpeg', '  dsh-get all', '')
         await writeStreamBytes(ctx.stdout, encoder.encode(lines.join('\n')))
         return 0
       }
@@ -146,7 +146,7 @@ export function packageCommands(
         } else if (Object.hasOwn(packages, arg) || Object.hasOwn(runtimes, arg)) {
           targets.add(arg)
         } else {
-          await writeStreamBytes(ctx.stderr, encoder.encode(`dsh-prefetch: unknown component "${arg}" (available: ${allKeys.join(', ')}, all)\n`))
+          await writeStreamBytes(ctx.stderr, encoder.encode(`dsh-get: unknown component "${arg}" (available: ${allKeys.join(', ')}, all)\n`))
           return 2
         }
       }

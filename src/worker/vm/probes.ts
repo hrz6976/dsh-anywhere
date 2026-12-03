@@ -156,6 +156,8 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
         rm -f /root/.local/bwrap-home-ok.txt
         printf "\\nETC:"
         touch /etc/bwrap-nope 2>&1 || true
+        printf "\\nOPT:"
+        test -f /opt/dsh/config/vfs-manifest.json && touch /opt/dsh/bwrap-nope 2>&1 || true
         printf "\\nDSH:"
         touch /root/.dsh/bwrap-nope 2>&1 || true
         printf "\\nATT:"
@@ -212,6 +214,7 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
         workspaceWriteOk: bwrapOut.includes('inside-ok'),
         homeWriteOk: bwrapOut.includes('HOME:home-ok'),
         etcReadOnly: /ETC:.*Read-only file system/i.test(bwrapOut),
+        optDshReadOnly: /OPT:.*Read-only file system/i.test(bwrapOut),
         dshReadOnly: /DSH:.*Read-only file system/i.test(bwrapOut),
         attachmentsReadOnly: /ATT:.*Read-only file system/i.test(bwrapOut),
       },

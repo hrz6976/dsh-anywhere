@@ -52,7 +52,7 @@ export class LinuxSandboxProvider extends SandboxProvider {
     ]
 
     if (policy.mode === 'workspace-write') {
-      const uniqueRoots = new Set<string>()
+      const uniqueRoots = new Set<string>(['/tmp'])
       for (const requiredRoot of [policy.workspaceRoot, tmpdir()]) {
         await mkdir(requiredRoot, { recursive: true })
         uniqueRoots.add(await realpath(requiredRoot))
@@ -60,13 +60,12 @@ export class LinuxSandboxProvider extends SandboxProvider {
       for (const root of policy.additionalWritableRoots ?? []) {
         if ((await stat(root).catch(() => undefined))?.isDirectory()) uniqueRoots.add(await realpath(root))
       }
-      baseArgs.push('--bind', '/tmp', '/tmp')
       baseArgs.push('--bind', '/root', '/root')
       baseArgs.push('--ro-bind', '/root/.dsh', '/root/.dsh')
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }
-      baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', ['/tmp', ...uniqueRoots].join(':'))
+      baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', [...uniqueRoots].join(':'))
     }
 
     return {

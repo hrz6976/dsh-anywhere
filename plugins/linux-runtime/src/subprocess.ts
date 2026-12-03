@@ -2,7 +2,7 @@
  * `LinuxSubprocessRuntime` (`ctx.subprocess`): Cordis SubprocessRuntime backed by `unkernel` `kwtty`.
  *
  * - `spawn()`: synchronous handle return wrapping `kernel.spawn(..., { pty: false })` pipes,
- *   bounded tail-keep output collection with guest spill files under `/root/.dsh/cache/tmp`, and
+ *   bounded tail-keep output collection with shared spill files under `/tmp`, and
  *   SIGTERM → graceMs → SIGKILL cancellation.
  * - `spawnTerminal()`: raw PTY over `kwtty` (`detachable: true`) with `unkernel.dev`-grade
  *   smoothness: 64 KiB pre-open input buffer, always-drain output loop yielding every 16 ms or
