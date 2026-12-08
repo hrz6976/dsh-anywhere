@@ -7,3 +7,9 @@
 [submodule "vendor/dsh-libreoffice-kit"]
 	path = vendor/dsh-libreoffice-kit
 	url = https://github.com/deepseek-ai/dsh-libreoffice-kit.git
+[submodule "vendor/dsh-go"]
+	path = vendor/dsh-go
+	url = https://github.com/ccch1mneyyy/dsh-Go.git
+[submodule "vendor/tailscale"]
+	path = vendor/tailscale
+	url = https://github.com/tailscale/tailscale.git
