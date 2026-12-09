@@ -281,9 +281,10 @@ test('both Python venv modes and a local pip install work in the shared workspac
     'test -L .venv/lib64 && test -L .venv/bin/python',
     '.venv/bin/python -m pip install --disable-pip-version-check --no-index --no-compile "$1"',
     '.venv/bin/python -c "import workspace_fixture; assert workspace_fixture.VALUE == 42"',
-    'python -m venv --copies .venv-copies',
+    // Bootstrapping pip again costs a minute of guest CPU; the first venv's pip installs into this one.
+    'python -m venv --copies --without-pip .venv-copies',
     'test -L .venv-copies/lib64 && test ! -L .venv-copies/bin/python',
-    '.venv-copies/bin/python -m pip install --disable-pip-version-check --no-index --no-compile "$1"',
+    '.venv/bin/python -m pip --python .venv-copies/bin/python install --disable-pip-version-check --no-index --no-compile "$1"',
     '.venv-copies/bin/python -c "import workspace_fixture; assert workspace_fixture.VALUE == 42"',
   ].join('\n'), 'venv', wheel], { cwd: '/workspaces/default', env: { PYTHONDONTWRITEBYTECODE: '1' } }), wheel)
   expect(result.exitCode, result.stderr).toBe(0)
