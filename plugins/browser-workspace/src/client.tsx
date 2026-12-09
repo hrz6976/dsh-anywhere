@@ -45,11 +45,14 @@ interface TailscaleStatus {
   }
   error: string | null
 }
+type RemoteTransportKind = 'wisp' | 'tailscale'
 type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
 type RemoteDshMode = 'managed' | 'attachOnly'
 interface RemoteHostConfig {
   id: string
   label: string
+  transport: RemoteTransportKind
+  wispUrl?: string
   host: string
   port: number
   username: string
@@ -103,6 +106,7 @@ interface BrowserApi {
     setSecret(hostId: string, secret: RemoteHostSecret | null, persist?: boolean): Promise<{ saved: true }>
     getSecret(hostId: string): Promise<RemoteHostSecret | null>
     getLinkStatus(): RemoteLinkStatus | null
+    onLinkStatus?(listener: (status: RemoteLinkStatus) => void): () => void
     restartManaged(): Promise<void>
   }
   resetStorage(): Promise<unknown>
@@ -601,6 +605,8 @@ const selectStyle: CSSProperties = {
 interface HostFormDraft {
   id: string
   label: string
+  transport: RemoteTransportKind
+  wispUrl: string
   host: string
   port: string
   username: string
@@ -617,13 +623,17 @@ interface HostFormDraft {
 }
 
 function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
+  const transport: RemoteTransportKind = prefill?.transport ?? 'wisp'
+  const defaultAuth: RemoteAuthMethod = transport === 'tailscale' ? 'tailscale' : 'privateKey'
   return {
     id: prefill?.id ?? `host-${Date.now().toString(36)}`,
     label: prefill?.label ?? '',
+    transport,
+    wispUrl: prefill?.wispUrl ?? '',
     host: prefill?.host ?? '',
     port: prefill?.port ?? '22',
     username: prefill?.username ?? 'root',
-    authMethod: prefill?.authMethod ?? 'tailscale',
+    authMethod: prefill?.authMethod ?? defaultAuth,
     mode: prefill?.mode ?? 'managed',
     launchCommand: prefill?.launchCommand ?? 'dsh web',
     remotePort: prefill?.remotePort ?? '3080',
@@ -639,6 +649,7 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
 function RemoteHostsGroup() {
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
   const [tsStatus, setTsStatus] = useState<TailscaleStatus | null>(null)
+  const [linkStatus, setLinkStatus] = useState<RemoteLinkStatus | null>(() => api()?.remoteHosts?.getLinkStatus() ?? null)
   const [draft, setDraft] = useState<HostFormDraft | null>(null)
   const [editingExisting, setEditingExisting] = useState(false)
   const { message, busy, run } = useAction()
@@ -646,7 +657,6 @@ function RemoteHostsGroup() {
   const browser = api()
   const isRemote = browser?.hostMode === 'remote'
   const activeHostId = browser?.activeHost?.kind === 'remote' ? browser.activeHost.hostId : null
-  const linkStatus = browser?.remoteHosts?.getLinkStatus() ?? null
 
   const reloadHosts = (): void => {
     void browser?.remoteHosts?.list().then(setHosts, () => {})
@@ -654,12 +664,19 @@ function RemoteHostsGroup() {
 
   useEffect(() => {
     reloadHosts()
+    const unsubLink = browser?.remoteHosts?.onLinkStatus?.(setLinkStatus)
     const ts = browser?.tailscale
-    if (!ts) return
-    void ts.getStatus().then(setTsStatus, () => {})
-    return ts.onEvent((evt) => {
-      if (evt.event === 'status' && evt.status) setTsStatus(evt.status)
-    })
+    let unsubTs: (() => void) | undefined
+    if (ts) {
+      void ts.getStatus().then(setTsStatus, () => {})
+      unsubTs = ts.onEvent((evt) => {
+        if (evt.event === 'status' && evt.status) setTsStatus(evt.status)
+      })
+    }
+    return () => {
+      unsubLink?.()
+      unsubTs?.()
+    }
   }, [])
 
   const openEdit = (h: RemoteHostConfig): void => {
@@ -667,6 +684,8 @@ function RemoteHostsGroup() {
     setDraft(emptyDraft({
       id: h.id,
       label: h.label,
+      transport: h.transport,
+      wispUrl: h.wispUrl ?? '',
       host: h.host,
       port: String(h.port),
       username: h.username,
@@ -688,13 +707,18 @@ function RemoteHostsGroup() {
 
     run(async () => {
       const existing = hosts.find(h => h.id === draft.id)
+      const authMethod: RemoteAuthMethod = draft.transport === 'wisp' && draft.authMethod === 'tailscale'
+        ? 'privateKey'
+        : draft.authMethod
       const cfg: RemoteHostConfig = {
         id: draft.id,
         label: draft.label.trim() || hostVal,
+        transport: draft.transport,
+        ...(draft.transport === 'wisp' && draft.wispUrl.trim() ? { wispUrl: draft.wispUrl.trim() } : {}),
         host: hostVal,
         port: portNum,
         username: userVal,
-        authMethod: draft.authMethod,
+        authMethod,
         mode: draft.mode,
         ...(draft.mode === 'managed' ? { launchCommand: draft.launchCommand.trim() || 'dsh web' } : { remotePort: remotePortNum }),
         ...(draft.workingDirectory.trim() ? { workingDirectory: draft.workingDirectory.trim() } : {}),
@@ -761,7 +785,7 @@ function RemoteHostsGroup() {
                     {h.label} {isCurrent ? `(${T.connectedBadge})` : ''}
                   </div>
                   <div style={desc}>
-                    {h.username}@{h.host}:{String(h.port)} · {h.authMethod} · {h.mode}
+                    {h.transport === 'tailscale' ? 'Tailscale' : 'Wisp'} · {h.username}@{h.host}:{String(h.port)} · {h.authMethod} · {h.mode}
                     {h.hostKeyFingerprint ? ` · ${h.hostKeyFingerprint}` : ''}
                   </div>
                 </div>
@@ -772,7 +796,8 @@ function RemoteHostsGroup() {
                     </Button>
                   ) : null}
                   <Button variant="outline" onClick={() => { openEdit(h) }}>{T.editHost}</Button>
-                  <Button variant="outline" disabled={busy} onClick={() => {
+                  <Button variant="outline" disabled={busy || isCurrent} onClick={() => {
+                    if (isCurrent) return
                     run(async () => {
                       await browser?.remoteHosts?.delete(h.id)
                       reloadHosts()
@@ -798,6 +823,7 @@ function RemoteHostsGroup() {
                   setEditingExisting(false)
                   setDraft(emptyDraft({
                     label: p.hostName || p.name,
+                    transport: 'tailscale',
                     host: p.name.replace(/\.$/, '') || p.addresses[0] || '',
                     authMethod: p.tailscaleSSHEnabled ? 'tailscale' : 'privateKey',
                   }))
@@ -825,8 +851,23 @@ function RemoteHostsGroup() {
         {draft ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <Input value={draft.label} placeholder="Label (e.g. Dev Server)" onChange={(e) => { setDraft({ ...draft, label: e.currentTarget.value }) }} />
+            <select value={draft.transport} style={selectStyle}
+              onChange={(e) => {
+                const nextTransport = e.currentTarget.value as RemoteTransportKind
+                const nextAuth: RemoteAuthMethod = nextTransport === 'wisp' && draft.authMethod === 'tailscale'
+                  ? 'privateKey'
+                  : draft.authMethod
+                setDraft({ ...draft, transport: nextTransport, authMethod: nextAuth })
+              }}>
+              <option value="wisp">Wisp (any public SSH host, no Tailscale needed)</option>
+              <option value="tailscale">Tailscale (tailnet peer)</option>
+            </select>
+            {draft.transport === 'wisp' ? (
+              <Input value={draft.wispUrl} placeholder="Optional custom Wisp URL (defaults to built-in relay)" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                onChange={(e) => { setDraft({ ...draft, wispUrl: e.currentTarget.value }) }} />
+            ) : null}
             <div style={{ display: 'flex', gap: 8 }}>
-              <Input value={draft.host} placeholder="Host / MagicDNS / 100.x.y.z" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              <Input value={draft.host} placeholder={draft.transport === 'tailscale' ? 'MagicDNS / 100.x.y.z' : 'Hostname or public IP'} autoCapitalize="off" autoCorrect="off" spellCheck={false}
                 onChange={(e) => { setDraft({ ...draft, host: e.currentTarget.value }) }} style={{ flex: 1 }} />
               <Input value={draft.port} placeholder="22" inputMode="numeric"
                 onChange={(e) => { setDraft({ ...draft, port: e.currentTarget.value }) }} style={{ width: 80 }} />
@@ -836,7 +877,9 @@ function RemoteHostsGroup() {
             <div style={{ display: 'flex', gap: 8 }}>
               <select value={draft.authMethod} style={{ ...selectStyle, flex: 1 }}
                 onChange={(e) => { setDraft({ ...draft, authMethod: e.currentTarget.value as RemoteAuthMethod }) }}>
-                <option value="tailscale">Tailscale SSH (no password/key)</option>
+                {draft.transport === 'tailscale' ? (
+                  <option value="tailscale">Tailscale SSH (no password/key)</option>
+                ) : null}
                 <option value="privateKey">OpenSSH Private Key</option>
                 <option value="password">OpenSSH Password</option>
               </select>

@@ -11,11 +11,17 @@
  *   connected (2 missed 15s keepalive pings) → reconnecting (1s → 30s backoff, max 8 attempts)
  */
 import type { RemoteSshWorkerClient } from '../worker/remote/client.ts'
-import type { RemoteTransportKind } from '../worker/remote/protocol.ts'
 import type { TailscaleWorkerClient } from '../worker/tailscale/client.ts'
-import type { RemoteHostConfig, RemoteHostSecret, TailscaleStatus } from '../worker/tailscale/protocol.ts'
+import type { TailscaleStatus } from '../worker/tailscale/protocol.ts'
 import { RemoteDshBootstrap, SharedInstanceConflictError } from './bootstrap.ts'
-import type { RemoteDshEndpoint, RemoteLinkPhase, RemoteLinkStatus } from './types.ts'
+import type {
+  RemoteDshEndpoint,
+  RemoteHostConfig,
+  RemoteHostSecret,
+  RemoteLinkPhase,
+  RemoteLinkStatus,
+  RemoteTransportKind,
+} from './types.ts'
 
 const PING_INTERVAL_MS = 15_000
 const PING_TIMEOUT_MS = 10_000
@@ -89,8 +95,8 @@ export class SshHostLink {
     this.remote = options.remote
     this.ts = options.ts ?? null
     this.host = options.host
-    this.transport = options.transport ?? 'tailscale'
-    this.wispUrl = options.wispUrl
+    this.transport = options.transport ?? options.host.transport
+    this.wispUrl = options.wispUrl ?? options.host.wispUrl
     this.loadSecret = options.loadSecret
     this.onHostKeyPinned = options.onHostKeyPinned
     this.timers = options.timers ?? defaultTimers

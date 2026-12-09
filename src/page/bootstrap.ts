@@ -23,13 +23,19 @@ import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { connectRemoteHost } from './remote-transport.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+import { RemoteHostStore } from '../remote/host-store.ts'
 import { SshHostLink } from '../remote/ssh-link.ts'
-import { readActiveHostRef, writeActiveHostRef, type ActiveHostRef, type RemoteLinkStatus } from '../remote/types.ts'
+import {
+  readActiveHostRef,
+  writeActiveHostRef,
+  type ActiveHostRef,
+  type RemoteHostConfig,
+  type RemoteHostSecret,
+  type RemoteLinkStatus,
+} from '../remote/types.ts'
 import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
 import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWorkerClient } from '../worker/tailscale/client.ts'
 import type {
-  RemoteHostConfig,
-  RemoteHostSecret,
   TailscaleStartOptions,
   TailscaleStatus,
   TailscaleWorkerEvent,
@@ -132,29 +138,33 @@ function switchHost(ref: ActiveHostRef): void {
   }
 }
 
-function createRemoteHostsApi(getLink: () => SshHostLink | null) {
+let remoteHostStorePromise: Promise<RemoteHostStore> | null = null
+function getRemoteHostStore(): Promise<RemoteHostStore> {
+  return (remoteHostStorePromise ??= RemoteHostStore.open())
+}
+
+function createRemoteHostsApi(
+  getLink: () => SshHostLink | null,
+  linkStatusListeners?: Set<(status: RemoteLinkStatus) => void>,
+) {
   return {
-    list: async (): Promise<RemoteHostConfig[]> => {
-      const { client } = ensureTailscaleWorker()
-      return await client.listHosts()
-    },
-    save: async (host: RemoteHostConfig): Promise<RemoteHostConfig> => {
-      const { client } = ensureTailscaleWorker()
-      return await client.saveHost(host)
-    },
+    list: async (): Promise<RemoteHostConfig[]> => (await getRemoteHostStore()).listHosts(),
+    save: async (host: RemoteHostConfig): Promise<RemoteHostConfig> => await (await getRemoteHostStore()).saveHost(host),
     delete: async (hostId: string): Promise<{ deleted: true }> => {
-      const { client } = ensureTailscaleWorker()
-      return await client.deleteHost(hostId)
+      await (await getRemoteHostStore()).deleteHost(hostId)
+      return { deleted: true }
     },
     setSecret: async (hostId: string, secret: RemoteHostSecret | null, persist = false): Promise<{ saved: true }> => {
-      const { client } = ensureTailscaleWorker()
-      return await client.setHostSecret(hostId, secret, persist)
+      await (await getRemoteHostStore()).setHostSecret(hostId, secret, persist)
+      return { saved: true }
     },
-    getSecret: async (hostId: string): Promise<RemoteHostSecret | null> => {
-      const { client } = ensureTailscaleWorker()
-      return await client.getHostSecret(hostId)
-    },
+    getSecret: async (hostId: string): Promise<RemoteHostSecret | null> => (await getRemoteHostStore()).getHostSecret(hostId),
     getLinkStatus: (): RemoteLinkStatus | null => getLink()?.status ?? null,
+    onLinkStatus: (listener: (status: RemoteLinkStatus) => void): (() => void) => {
+      if (!linkStatusListeners) return () => {}
+      linkStatusListeners.add(listener)
+      return () => { linkStatusListeners.delete(listener) }
+    },
     restartManaged: async (): Promise<void> => {
       const link = getLink()
       if (link) await link.restartManaged()
@@ -168,11 +178,10 @@ if (activeHost.kind === 'remote') {
   // ── Remote Host Mode (dsh-go model: no local dsh-host Worker, no local VM) ──
   const remoteWorker = new Worker(remoteWorkerUrl, { type: 'module', name: 'dsh-remote-ssh' })
   const remoteClient = new RemoteSshWorkerClient(remoteWorker)
-  const { worker: tsWorker, client: tsClient } = ensureTailscaleWorker()
-  void remoteClient.attachTailscalePort(createAttachedTailscalePort(tsWorker)).catch(() => {})
+  const linkStatusListeners = new Set<(status: RemoteLinkStatus) => void>()
   let activeLink: SshHostLink | null = null
   const progress = trackRemoteBoot(() => {
-    registerServiceWorker(async () => { await tsClient.flush() })
+    registerServiceWorker(async () => { await tailscaleClient?.flush() })
   })
 
   const chrome = createHostChrome({
@@ -180,14 +189,6 @@ if (activeHost.kind === 'remote') {
     onRetry: () => { activeLink?.retry() },
     onRestartManaged: () => { void activeLink?.restartManaged().catch(() => {}) },
     onRespondHostKey: (requestId, accepted) => { void remoteClient.sshRespondHostKey(requestId, accepted) },
-  })
-
-  tsClient.onEvent((evt) => {
-    if (evt.event === 'authUrl') {
-      chrome.showAuthUrl('Tailscale sign-in required', 'Authorize this browser node in Tailscale to connect to your remote host.', evt.url)
-    } else if (evt.event === 'state' && evt.state === 'Running') {
-      chrome.clearAuthUrl()
-    }
   })
 
   remoteClient.onEvent((evt) => {
@@ -205,14 +206,15 @@ if (activeHost.kind === 'remote') {
     activeHost,
     switchHost,
     tailscale: tailscaleApi,
-    remoteHosts: createRemoteHostsApi(() => activeLink),
+    remoteHosts: createRemoteHostsApi(() => activeLink, linkStatusListeners),
     runSandboxedJs,
     onEvent: () => () => {},
     resetStorage: async () => {
       try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
       writeActiveHostRef({ kind: 'local' })
       await activeLink?.close().catch(() => {})
-      await tsClient.resetState().catch(() => {})
+      await (await getRemoteHostStore()).clearAll().catch(() => {})
+      await tailscaleClient?.resetState().catch(() => {})
       location.reload()
     },
   }
@@ -220,24 +222,41 @@ if (activeHost.kind === 'remote') {
   window.addEventListener('online', () => { activeLink?.kick() })
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') activeLink?.kick()
-    else void tsClient.flush().catch(() => {})
+    else void tailscaleClient?.flush().catch(() => {})
   })
-  window.addEventListener('pagehide', () => { void tsClient.flush().catch(() => {}) })
+  window.addEventListener('pagehide', () => { void tailscaleClient?.flush().catch(() => {}) })
 
   try {
-    const hosts = await tsClient.listHosts()
-    const target = hosts.find(h => h.id === activeHost.hostId)
+    const hostStore = await getRemoteHostStore()
+    const target = hostStore.getHost(activeHost.hostId)
     if (!target) {
       throw new Error(`Saved remote host "${activeHost.hostId}" was not found.`)
     }
+
+    // Spawn Tailscale Worker ONLY when this host uses the Tailscale transport.
+    let tsClientForLink: TailscaleWorkerClient | null = null
+    if (target.transport === 'tailscale') {
+      const { worker: tsWorker, client: tsClient } = ensureTailscaleWorker()
+      tsClientForLink = tsClient
+      await remoteClient.attachTailscalePort(createAttachedTailscalePort(tsWorker))
+      tsClient.onEvent((evt) => {
+        if (evt.event === 'authUrl') {
+          chrome.showAuthUrl('Tailscale sign-in required', 'Authorize this browser node in Tailscale to connect to your remote host.', evt.url)
+        } else if (evt.event === 'state' && evt.state === 'Running') {
+          chrome.clearAuthUrl()
+        }
+      })
+    }
+
     const link = new SshHostLink({
       remote: remoteClient,
-      ts: tsClient,
+      ts: tsClientForLink,
       host: target,
-      transport: 'tailscale',
-      loadSecret: () => tsClient.getHostSecret(target.id),
+      transport: target.transport,
+      wispUrl: target.wispUrl,
+      loadSecret: async () => hostStore.getHostSecret(target.id),
       onHostKeyPinned: async (keyType, fingerprint) => {
-        await tsClient.setHostPin(target.id, keyType, fingerprint)
+        await hostStore.setHostPin(target.id, keyType, fingerprint)
       },
     })
     activeLink = link
@@ -245,6 +264,7 @@ if (activeHost.kind === 'remote') {
       if (evt.type === 'status') {
         progress.update(evt.status.hostLabel, evt.status.detail)
         chrome.setLinkStatus(evt.status)
+        for (const listener of linkStatusListeners) listener(evt.status)
       }
     })
     await connectRemoteHost({

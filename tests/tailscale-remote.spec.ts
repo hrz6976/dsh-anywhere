@@ -1,15 +1,92 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
+// @ts-expect-error untyped wisp-js server entrypoint used for test-only loopback Wisp
+import { logging, server as wisp } from '@mercuryworkshop/wisp-js/server'
 
-test.describe('Tailscale Worker & Remote Mode recovery (chrome-only)', () => {
-  test('saves remote hosts via Tailscale Worker, skips local VM in Remote Mode, and recovers to Local', async ({ page }) => {
+interface MockRemoteHostInfo {
+  readonly sshPort: number
+  readonly httpPort: number
+  readonly fingerprint: string
+  readonly keyType: string
+}
+
+async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo; close: () => void }> {
+  const cwd = resolve(process.cwd(), 'go/remote-core')
+  const proc: ChildProcess = spawn('go', ['run', './cmd/mock-remote-host'], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+  let stderr = ''
+  proc.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+
+  const info = await new Promise<MockRemoteHostInfo>((resolveInfo, rejectInfo) => {
+    let stdout = ''
+    const timer = setTimeout(() => {
+      proc.kill('SIGTERM')
+      rejectInfo(new Error(`Timed out starting mock-remote-host. stderr: ${stderr}`))
+    }, 30_000)
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+      const nl = stdout.indexOf('\n')
+      if (nl >= 0) {
+        clearTimeout(timer)
+        try {
+          resolveInfo(JSON.parse(stdout.slice(0, nl)) as MockRemoteHostInfo)
+        } catch (err) {
+          rejectInfo(err)
+        }
+      }
+    })
+    proc.on('exit', (code) => {
+      clearTimeout(timer)
+      rejectInfo(new Error(`mock-remote-host exited early (${String(code)}). stderr: ${stderr}`))
+    })
+  })
+
+  return {
+    info,
+    close: () => { proc.kill('SIGTERM') },
+  }
+}
+
+async function startLoopbackWispServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  logging.set_level(logging.ERROR)
+  Object.assign(wisp.options, {
+    allow_private_ips: true,
+    allow_loopback_ips: true,
+    allow_udp_streams: false,
+    allow_tcp_streams: true,
+    wisp_version: 1,
+  })
+  const srv: Server = createServer((_req, res) => {
+    res.writeHead(426, { 'content-type': 'text/plain' })
+    res.end('Upgrade Required')
+  })
+  srv.on('upgrade', (req, socket, head) => {
+    if (!req.url?.endsWith('/')) req.url = `${(req.url ?? '/').replace(/\/+$/, '')}/`
+    wisp.routeRequest(req, socket, head)
+  })
+  await new Promise<void>((resolveListen) => { srv.listen(0, '127.0.0.1', () => { resolveListen() }) })
+  const addr = srv.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  return {
+    url: `ws://127.0.0.1:${String(port)}/`,
+    close: () => new Promise<void>((resolveClose) => { srv.close(() => { resolveClose() }) }),
+  }
+}
+
+test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => {
+  test('stores hosts without spawning Tailscale, skips local VM in Remote Mode, and recovers via ?host=local', async ({ page }) => {
     const requestedUrls: string[] = []
     page.on('request', (req) => { requestedUrls.push(req.url()) })
 
     await page.goto('/')
-    // Wait for Local Mode UI to mount.
     await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { hostMode?: string } }).__DSH_BROWSER__?.hostMode === 'local'))
 
-    // Save and list a remote host via the Dedicated Tailscale Worker + IndexedDB.
     const saved = await page.evaluate(async () => {
       const api = (window as unknown as {
         __DSH_BROWSER__: {
@@ -23,12 +100,13 @@ test.describe('Tailscale Worker & Remote Mode recovery (chrome-only)', () => {
 
       const status = await api.tailscale.getStatus()
       await api.remoteHosts.save({
-        id: 'e2e-box',
-        label: 'E2E Dev Box',
-        host: 'devbox.tail.ts.net',
+        id: 'e2e-wisp-box',
+        label: 'E2E Wisp Box',
+        transport: 'wisp',
+        host: 'ssh.example.com',
         port: 22,
         username: 'alice',
-        authMethod: 'tailscale',
+        authMethod: 'password',
         mode: 'managed',
       })
       const list = await api.remoteHosts.list()
@@ -36,33 +114,197 @@ test.describe('Tailscale Worker & Remote Mode recovery (chrome-only)', () => {
     })
 
     expect(saved.status.phase).toBe('idle')
-    expect(saved.list.some(h => h.id === 'e2e-box')).toBe(true)
+    expect(saved.list.some(h => h.id === 'e2e-wisp-box')).toBe(true)
+    // Saving and listing remote hosts must NOT spawn tailscale-worker.js.
+    expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
 
-    // Switch active host to a missing remote host -> Remote Mode must NOT fetch local worker.js or vfs-image.
+    // Switch active host to a missing remote host -> Remote Mode skips worker.js, tailscale-worker.js, and vfs-image.
     requestedUrls.length = 0
     await page.evaluate(() => {
       localStorage.setItem('dsh-browser:active-host', 'remote:missing-host')
     })
     await page.reload()
 
-    // Outside-Cordis recovery banner appears with Switch to Local button.
     const banner = page.locator('#dsh-remote-host-banner')
     await expect(banner).toBeVisible()
     expect(requestedUrls.some(u => u.includes('/dsh-browser/worker.js'))).toBe(false)
+    expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
     expect(requestedUrls.some(u => u.includes('vfs-image.'))).toBe(false)
-    expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(true)
+    expect(requestedUrls.some(u => u.includes('/dsh-browser/remote-worker.js'))).toBe(true)
 
-    // Emergency `?host=local` escape hatch recovers directly to Local Mode.
+    // Emergency `?host=local` escape hatch recovers directly to Local Mode AND clears localStorage.
     await page.goto('/?host=local')
     await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { hostMode?: string } }).__DSH_BROWSER__?.hostMode === 'local'))
+    const storedAfterEscape = await page.evaluate(() => localStorage.getItem('dsh-browser:active-host'))
+    expect(storedAfterEscape).toBeNull()
 
-    // Clean up saved host and localStorage.
     await page.evaluate(async () => {
-      localStorage.removeItem('dsh-browser:active-host')
       const api = (window as unknown as {
         __DSH_BROWSER__: { remoteHosts: { delete(id: string): Promise<unknown> } }
       }).__DSH_BROWSER__
-      await api.remoteHosts.delete('e2e-box')
+      await api.remoteHosts.delete('e2e-wisp-box')
     })
+  })
+
+  test('boots Remote Mode end-to-end over SSH + Wisp (TOFU, bootstrap, HTTP cookie, FIFO WS mux, plugin mount, zero Tailscale/VM)', async ({ page }) => {
+    test.setTimeout(60_000)
+    const mockHost = await startMockRemoteHost()
+    const wispSrv = await startLoopbackWispServer()
+
+    try {
+      const requestedUrls: string[] = []
+      page.on('request', (req) => { requestedUrls.push(req.url()) })
+
+      await page.goto('/')
+      await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { hostMode?: string } }).__DSH_BROWSER__?.hostMode === 'local'))
+
+      // Save our Wisp SSH host and tab-ephemeral password in RemoteHostStore.
+      await page.evaluate(async ({ sshPort, wispUrl }) => {
+        const api = (window as unknown as {
+          __DSH_BROWSER__: {
+            remoteHosts: {
+              save(h: Record<string, unknown>): Promise<unknown>
+              setSecret(id: string, secret: Record<string, unknown>, persist?: boolean): Promise<unknown>
+            }
+          }
+        }).__DSH_BROWSER__
+
+        await api.remoteHosts.save({
+          id: 'e2e-live-wisp',
+          label: 'Live Wisp SSH',
+          transport: 'wisp',
+          wispUrl,
+          host: '127.0.0.1',
+          port: sshPort,
+          username: 'alice',
+          authMethod: 'password',
+          mode: 'managed',
+          launchCommand: 'dsh web',
+        })
+        await api.remoteHosts.setSecret('e2e-live-wisp', { password: 'e2e-ssh-password' }, false)
+        localStorage.setItem('dsh-browser:active-host', 'remote:e2e-live-wisp')
+      }, { sshPort: mockHost.info.sshPort, wispUrl: wispSrv.url })
+
+      requestedUrls.length = 0
+      await page.reload({ waitUntil: 'domcontentloaded' })
+
+      // 1. TOFU host-key modal appears with the exact Ed25519 SHA-256 fingerprint -> click Trust.
+      const modal = page.locator('#dsh-remote-host-modal')
+      await expect(modal).toBeVisible({ timeout: 20_000 })
+      await expect(modal).toContainText(mockHost.info.fingerprint)
+      await modal.getByRole('button', { name: /Trust and continue|信任并继续/ }).click()
+
+      // 2. Wait for Remote Mode boot to finish (GET / replayed + __DSH_BOOT_READY__ resolved).
+      await page.waitForFunction(
+        () => (window as unknown as { __REMOTE_INLINE_MARKER__?: string; __REMOTE_PLUGIN_SCRIPT_RAN__?: boolean }).__REMOTE_INLINE_MARKER__ === 'ok'
+          && (window as unknown as { __REMOTE_PLUGIN_SCRIPT_RAN__?: boolean }).__REMOTE_PLUGIN_SCRIPT_RAN__ === true,
+        { timeout: 20_000 },
+      )
+
+      // 3. Verify zero local VM / VFS / Tailscale requests occurred.
+      expect(requestedUrls.some(u => u.includes('/dsh-browser/remote-worker.js'))).toBe(true)
+      expect(requestedUrls.some(u => /\/ssh\.[a-f0-9]{16}\.wasm\.gz$/.test(new URL(u).pathname))).toBe(true)
+      expect(requestedUrls.some(u => u.includes('/dsh-browser/worker.js'))).toBe(false)
+      expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
+      expect(requestedUrls.some(u => u.includes('vfs-image.'))).toBe(false)
+
+      // 4. Verify cookie-authenticated HTTP POST, patched window.fetch('/api/*'),
+      //    strictly FIFO WebSocket /api/remote.mux (20 messages), TOFU pin persistence,
+      //    and @dsh-browser/browser-workspace mounting via loader.create.
+      const checks = await page.evaluate(async () => {
+        const win = window as unknown as {
+          __DSH_TRANSPORT__: {
+            fetch(input: string, init?: RequestInit): Promise<Response>
+            createWebSocket(url: string): {
+              send(data: string): void
+              close(code?: number, reason?: string): void
+              addEventListener(type: string, fn: (ev: { data?: unknown }) => void, opts?: { once?: boolean }): void
+            }
+          }
+          __ModuleLoader__: {
+            loaded: string[]
+            create(opts: unknown): {
+              entries: { start(loader: { create(i: { name: string }): Promise<unknown> }, manifest: unknown): Promise<void> }
+            }
+          }
+          __DSH_BROWSER__: {
+            remoteHosts: { list(): Promise<Array<{ id: string; hostKeyFingerprint?: string }>> }
+          }
+        }
+
+        const directRes = await win.__DSH_TRANSPORT__.fetch('/api/echo', { method: 'POST', body: 'hello-wisp-ssh' })
+        const directBody = await directRes.text()
+        const directHdr = directRes.headers.get('x-remote-echo')
+
+        const patchedRes = await window.fetch('/api/echo', { method: 'POST', body: 'patched-api' })
+        const patchedBody = await patchedRes.text()
+
+        const wsReceived = await new Promise<string[]>((resolveWs, rejectWs) => {
+          const ws = win.__DSH_TRANSPORT__.createWebSocket('/api/remote.mux')
+          const out: string[] = []
+          const timer = setTimeout(() => { rejectWs(new Error(`WS timed out after ${out.length} msgs`)) }, 10_000)
+          ws.addEventListener('close', (ev) => {
+            if (out.length < 20) {
+              clearTimeout(timer)
+              rejectWs(new Error(`WS closed early after ${out.length} msgs: ${JSON.stringify(ev)}`))
+            }
+          })
+          ws.addEventListener('message', (ev) => {
+            out.push(String(ev.data))
+            if (out.length === 20) {
+              clearTimeout(timer)
+              ws.close(1000, 'done')
+              resolveWs(out)
+            }
+          })
+          ws.addEventListener('open', () => {
+            for (let i = 0; i < 20; i++) ws.send(`frame-${String(i).padStart(2, '0')}`)
+          }, { once: true })
+        })
+
+        // Trigger the wrapped __ModuleLoader__.create().entries.start(...) hook.
+        const createdPlugins: string[] = []
+        const mod = win.__ModuleLoader__.create({})
+        await mod.entries.start({
+          async create(input: { name: string }) { createdPlugins.push(input.name) },
+        }, {})
+
+        const hosts = await win.__DSH_BROWSER__.remoteHosts.list()
+        const pinnedFp = hosts.find(h => h.id === 'e2e-live-wisp')?.hostKeyFingerprint ?? null
+
+        return {
+          directStatus: directRes.status,
+          directBody,
+          directHdr,
+          patchedBody,
+          wsReceived,
+          createdPlugins,
+          loadedBundles: win.__ModuleLoader__.loaded,
+          pinnedFp,
+        }
+      })
+
+      expect(checks.directStatus).toBe(200)
+      expect(checks.directBody).toBe('hello-wisp-ssh')
+      expect(checks.directHdr).toBe('1')
+      expect(checks.patchedBody).toBe('patched-api')
+      expect(checks.wsReceived).toEqual(Array.from({ length: 20 }, (_, i) => `mux:frame-${String(i).padStart(2, '0')}`))
+      expect(checks.createdPlugins).toContain('@dsh-browser/browser-workspace')
+      expect(checks.loadedBundles).toContain('@dsh-browser/browser-workspace')
+      expect(checks.pinnedFp).toBe(mockHost.info.fingerprint)
+
+      // Clean up back to Local Mode.
+      await page.goto('/?host=local')
+      await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { hostMode?: string } }).__DSH_BROWSER__?.hostMode === 'local'))
+      await page.evaluate(async () => {
+        const api = (window as unknown as {
+          __DSH_BROWSER__: { remoteHosts: { delete(id: string): Promise<unknown> } }
+        }).__DSH_BROWSER__
+        await api.remoteHosts.delete('e2e-live-wisp')
+      })
+    } finally {
+      mockHost.close()
+      await wispSrv.close()
+    }
   })
 })

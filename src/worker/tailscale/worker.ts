@@ -13,8 +13,6 @@ import {
 import { loadGoWasm } from '../go-wasm.ts'
 import {
   TAILSCALE_LOCK_NAME,
-  type RemoteHostConfig,
-  type RemoteHostSecret,
   type TailscaleAttachPortMessage,
   type TailscaleHttpRequestPayload,
   type TailscaleHttpResponseHeaders,
@@ -401,36 +399,6 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       releaseLock?.()
       broadcastStatus()
       return { reset: true }
-    }
-
-    case 'listHosts':
-      return store.listHosts()
-
-    case 'saveHost':
-      return await store.saveHost(req.payload as RemoteHostConfig)
-
-    case 'deleteHost':
-      await store.deleteHost((req.payload as { hostId: string }).hostId)
-      return { deleted: true }
-
-    case 'setHostPin': {
-      const { hostId, keyType, fingerprint } = req.payload as { hostId: string; keyType: string; fingerprint: string }
-      return await store.setHostPin(hostId, keyType, fingerprint)
-    }
-
-    case 'setHostSecret': {
-      const { hostId, secret, persist } = req.payload as {
-        hostId: string
-        secret: RemoteHostSecret | null
-        persist?: boolean
-      }
-      await store.setHostSecret(hostId, secret, persist ?? false)
-      return { saved: true }
-    }
-
-    case 'getHostSecret': {
-      const { hostId } = req.payload as { hostId: string }
-      return store.getHostSecret(hostId)
     }
 
     case 'httpFetch': {

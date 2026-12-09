@@ -74,31 +74,6 @@ export interface TailscaleStatus {
   readonly error: string | null
 }
 
-export type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
-export type RemoteDshMode = 'managed' | 'attachOnly'
-
-export interface RemoteHostConfig {
-  readonly id: string
-  readonly label: string
-  readonly host: string
-  readonly port: number
-  readonly username: string
-  readonly authMethod: RemoteAuthMethod
-  readonly mode: RemoteDshMode
-  readonly launchCommand?: string
-  readonly remotePort?: number
-  readonly workingDirectory?: string
-  readonly hostKeyType?: string
-  readonly hostKeyFingerprint?: string
-}
-
-export interface RemoteHostSecret {
-  readonly password?: string
-  readonly privateKeyPem?: string
-  readonly passphrase?: string
-  readonly attachToken?: string
-}
-
 export interface TailscaleHttpRequestPayload {
   readonly fetchId: number
   readonly method: string

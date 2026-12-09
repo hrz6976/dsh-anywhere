@@ -2,9 +2,9 @@
  * Typed wire contract between the Dedicated Remote SSH Worker
  * (`src/worker/remote/worker.ts`) and the browser Page (`RemoteSshWorkerClient`).
  */
-import type { RemoteAuthMethod } from '../tailscale/protocol.ts'
+import type { RemoteAuthMethod, RemoteTransportKind } from '../../remote/types.ts'
 
-export type RemoteTransportKind = 'wisp' | 'tailscale'
+export type { RemoteTransportKind }
 
 export interface RemoteHostKeyInfo {
   readonly requestId: string

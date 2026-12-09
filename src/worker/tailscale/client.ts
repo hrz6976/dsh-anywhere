@@ -4,8 +4,6 @@
  * `unkernel-worker`, and `remote-worker`.
  */
 import type {
-  RemoteHostConfig,
-  RemoteHostSecret,
   TailscaleAttachPortMessage,
   TailscaleHttpResponseHeaders,
   TailscaleNodeConfig,
@@ -281,32 +279,6 @@ export class TailscaleWorkerClient {
 
   resetState(): Promise<{ reset: true }> {
     return this.call('resetState')
-  }
-
-  // ── Remote Host Registry (moved to page-side host-store in Phase C) ─────
-
-  listHosts(): Promise<RemoteHostConfig[]> {
-    return this.call('listHosts')
-  }
-
-  saveHost(host: RemoteHostConfig): Promise<RemoteHostConfig> {
-    return this.call('saveHost', host)
-  }
-
-  deleteHost(hostId: string): Promise<{ deleted: true }> {
-    return this.call('deleteHost', { hostId })
-  }
-
-  setHostPin(hostId: string, keyType: string, fingerprint: string): Promise<RemoteHostConfig | null> {
-    return this.call('setHostPin', { hostId, keyType, fingerprint })
-  }
-
-  setHostSecret(hostId: string, secret: RemoteHostSecret | null, persist = false): Promise<{ saved: true }> {
-    return this.call('setHostSecret', { hostId, secret, persist })
-  }
-
-  getHostSecret(hostId: string): Promise<RemoteHostSecret | null> {
-    return this.call('getHostSecret', { hostId })
   }
 
   // ── Direct Stateless Tailscale HTTP/HTTPS Fetch ──────────────────────────

@@ -192,10 +192,12 @@ export async function connectRemoteHost(options: RemoteTransportOptions): Promis
   }
 
   const resolveAsset = (reference: string): string => {
-    // Route through SW proxy when active so remote-only third-party plugin assets also load.
+    // Route through SW proxy when active so remote-only third-party plugin assets also load,
+    // scoped under the app's base path (works identically on sub-path deployments like GitHub Pages).
     if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
       const clean = reference.replace(/^\/+/, '')
-      return `${REMOTE_ASSET_PREFIX}${clean}`
+      const basePath = new URL('./', document.baseURI).pathname
+      return `${basePath}__remote_asset__/${clean}`
     }
     return reference
   }

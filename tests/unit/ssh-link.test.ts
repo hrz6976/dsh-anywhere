@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { SshHostLink, type SshHostLinkEvent } from '../../src/remote/ssh-link.ts'
 import type { RemoteSshWorkerClient } from '../../src/worker/remote/client.ts'
 import type { TailscaleWorkerClient } from '../../src/worker/tailscale/client.ts'
-import type { RemoteHostConfig, TailscaleStatus } from '../../src/worker/tailscale/protocol.ts'
+import type { RemoteHostConfig } from '../../src/remote/types.ts'
+import type { TailscaleStatus } from '../../src/worker/tailscale/protocol.ts'
 
 function runningStatus(): TailscaleStatus {
   return {
@@ -18,6 +19,7 @@ function runningStatus(): TailscaleStatus {
 const managedHost: RemoteHostConfig = {
   id: 'box-1',
   label: 'Dev Box',
+  transport: 'tailscale',
   host: 'devbox.tail.ts.net',
   port: 22,
   username: 'alice',
@@ -106,6 +108,7 @@ describe('SshHostLink', () => {
   it('supports attachOnly mode over Wisp without touching Tailscale or running remote shell commands', async () => {
     const attachHost: RemoteHostConfig = {
       ...managedHost,
+      transport: 'wisp',
       host: 'ssh.example.com',
       authMethod: 'password',
       mode: 'attachOnly',

@@ -134,10 +134,12 @@ sw.addEventListener('fetch', (event) => {
   if (!url.href.startsWith(sw.registration.scope)) return
   if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
 
-  // Proxy remote-only third-party plugin assets via the requesting client's Tailscale tunnel;
+  // Proxy remote-only third-party plugin assets via the requesting client's SSH tunnel;
   // never persist remote host assets into the local static CacheStorage.
-  if (url.pathname.startsWith('/__remote_asset__/')) {
-    const assetPath = url.pathname.slice('/__remote_asset__/'.length) + url.search
+  const scopePath = new URL(sw.registration.scope).pathname
+  const remoteAssetPrefix = `${scopePath}__remote_asset__/`
+  if (url.pathname.startsWith(remoteAssetPrefix)) {
+    const assetPath = url.pathname.slice(remoteAssetPrefix.length) + url.search
     event.respondWith((async () => {
       const client = event.clientId ? await sw.clients.get(event.clientId) : undefined
       if (!client) return new Response('No active client for remote asset', { status: 503 })
@@ -175,7 +177,7 @@ sw.addEventListener('fetch', (event) => {
   }
 
   // Optional runtime downloads use the HTTP cache / VM_ASSET_CACHE. Boot assets below also support offline reloads.
-  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded|ts-wasm|ssh-wasm)\.[a-f0-9]{16}\./.test(url.pathname)) return
+  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded|ts-wasm|ssh)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
   // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')

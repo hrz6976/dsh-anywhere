@@ -8,9 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -274,5 +280,68 @@ func TestDialSSH_TailscaleAuthRejectsNonTailnetIP(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "not a tailnet IP") {
 		t.Fatalf("expected non-tailnet IP refusal, got %v", err)
+	}
+}
+
+func TestDialSSH_WebSocketOverDirectTCPIP(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		mt, data, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		_ = ws.WriteMessage(mt, append([]byte("ssh-ws:"), data...))
+	}))
+	defer httpSrv.Close()
+
+	u, _ := url.Parse(httpSrv.URL)
+	httpPort, _ := strconv.Atoi(u.Port())
+
+	sshSrv := startTestSSHServer(t, &ssh.ServerConfig{NoClientAuth: true}, httpSrv.Listener.Addr().String())
+	var dialer net.Dialer
+	localDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", sshSrv.ln.Addr().String())
+	}
+
+	conn, err := DialSSH(context.Background(), localDial, SSHConnectConfig{
+		Host:                "127.0.0.1",
+		Port:                2222,
+		Username:            "alice",
+		AuthMethod:          "password",
+		Password:            "",
+		ExpectedFingerprint: sshSrv.fingerprint,
+	})
+	if err != nil {
+		t.Fatalf("DialSSH: %v", err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := NewPinnedLoopbackHTTPSession(ctx, conn.DialContext, httpPort, "")
+	if err != nil {
+		t.Fatalf("NewPinnedLoopbackHTTPSession: %v", err)
+	}
+	defer sess.Close()
+
+	_, ws, err := sess.OpenWebSocket(ctx, "/api/remote.mux", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("OpenWebSocket over SSH direct-tcpip: %v", err)
+	}
+	if err := ws.Send(websocket.TextMessage, []byte("hello")); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	_, msg, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	if string(msg) != "ssh-ws:hello" {
+		t.Fatalf("unexpected message: %q", string(msg))
 	}
 }

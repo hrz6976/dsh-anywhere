@@ -1,6 +1,36 @@
 /**
  * Shared types and active-host persistence for Remote Server Backends (`dsh-go` model).
  */
+export type RemoteTransportKind = 'wisp' | 'tailscale'
+export type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
+export type RemoteDshMode = 'managed' | 'attachOnly'
+
+export interface RemoteHostConfig {
+  readonly id: string
+  readonly label: string
+  readonly transport: RemoteTransportKind
+  readonly wispUrl?: string
+  readonly host: string
+  readonly port: number
+  readonly username: string
+  readonly authMethod: RemoteAuthMethod
+  readonly mode: RemoteDshMode
+  readonly launchCommand?: string
+  readonly remotePort?: number
+  readonly workingDirectory?: string
+  readonly hostKeyType?: string
+  readonly hostKeyFingerprint?: string
+}
+
+export interface RemoteHostSecret {
+  readonly password?: string
+  readonly privateKeyPem?: string
+  readonly passphrase?: string
+  readonly attachToken?: string
+}
+
+export const REMOTE_DB_NAME = 'dsh-browser-remote-v1'
+
 export type ActiveHostRef =
   | { readonly kind: 'local' }
   | { readonly kind: 'remote'; readonly hostId: string }

@@ -319,6 +319,18 @@ func (c *SSHConn) Ping(ctx context.Context) error {
 	}
 }
 
+// sshChanConn wraps an SSH direct-tcpip net.Conn so Set*Deadline calls succeed.
+// golang.org/x/crypto/ssh's tcpChanConn returns "ssh: tcpChan: deadline not supported",
+// which causes gorilla/websocket's Dialer.DialContext (which always sets and clears a
+// handshake deadline) to abort before sending the HTTP upgrade request.
+type sshChanConn struct {
+	net.Conn
+}
+
+func (sshChanConn) SetDeadline(time.Time) error      { return nil }
+func (sshChanConn) SetReadDeadline(time.Time) error  { return nil }
+func (sshChanConn) SetWriteDeadline(time.Time) error { return nil }
+
 // DialContext opens a direct-tcpip channel through the SSH connection.
 func (c *SSHConn) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	type dialRes struct {
@@ -328,6 +340,9 @@ func (c *SSHConn) DialContext(ctx context.Context, network, addr string) (net.Co
 	ch := make(chan dialRes, 1)
 	go func() {
 		conn, err := c.Client.Dial(network, addr)
+		if conn != nil {
+			conn = sshChanConn{conn}
+		}
 		ch <- dialRes{conn, err}
 	}()
 	select {

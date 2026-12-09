@@ -2,7 +2,7 @@
  * Dedicated Remote SSH WASM Worker (`dist/dsh-browser/remote-worker.js`).
  *
  * Hosts the transport-neutral Go SSH + pinned loopback HTTP/WebSocket runtime
- * (`go/ssh`, compressed as `ssh-wasm.<hash>.wasm.gz`). Dials remote SSH servers
+ * (`go/ssh`, compressed as `ssh.<hash>.wasm.gz`). Dials remote SSH servers
  * over whichever `NetBackend` the host requires:
  *   - `'wisp'`: `wispBackend(wispUrl)` directly inside this Worker (never loads Tailscale)
  *   - `'tailscale'`: `createTailscaleNetBackend` over an attached Tailscale `MessagePort`
