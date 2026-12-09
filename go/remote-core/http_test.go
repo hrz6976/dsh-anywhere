@@ -1,7 +1,8 @@
-package main
+package remotecore
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -165,12 +166,12 @@ func TestPinnedLoopbackHTTPSession_TokenCookieHostAndWS(t *testing.T) {
 	// 4. WebSocket /api/remote.mux inherits auth cookie + Host header and omits Origin.
 	wsID, ws, err := sess.OpenWebSocket(ctx, "/api/remote.mux", nil, [][2]string{
 		{"Origin", "https://should-be-stripped.example"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("OpenWebSocket: %v", err)
 	}
-	if err := ws.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
-		t.Fatalf("ws write: %v", err)
+	if err := ws.Send(websocket.TextMessage, []byte("ping")); err != nil {
+		t.Fatalf("ws send: %v", err)
 	}
 	_, msg, err := ws.ReadMessage()
 	if err != nil {
@@ -181,6 +182,70 @@ func TestPinnedLoopbackHTTPSession_TokenCookieHostAndWS(t *testing.T) {
 	}
 	sess.ForgetWebSocket(wsID)
 	_ = ws.Close()
+}
+
+func TestWSConn_PreservesStrictFIFOOrdering(t *testing.T) {
+	const count = 200
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	gotCh := make(chan []string, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		received := make([]string, 0, count)
+		for len(received) < count {
+			_, data, err := ws.ReadMessage()
+			if err != nil {
+				break
+			}
+			received = append(received, string(data))
+		}
+		gotCh <- received
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	var dialer net.Dialer
+	sshDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+
+	sess, err := NewPinnedLoopbackHTTPSession(context.Background(), sshDial, port, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	_, ws, err := sess.OpenWebSocket(context.Background(), "/api/remote.mux", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < count; i++ {
+		if err := ws.Send(websocket.TextMessage, []byte(fmt.Sprintf("msg-%04d", i))); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+	}
+	ws.CloseWithCode(websocket.CloseNormalClosure, "done")
+
+	select {
+	case received := <-gotCh:
+		if len(received) != count {
+			t.Fatalf("expected %d messages, got %d", count, len(received))
+		}
+		for i, got := range received {
+			want := fmt.Sprintf("msg-%04d", i)
+			if got != want {
+				t.Fatalf("out-of-order frame at index %d: got %q want %q", i, got, want)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ordered frames")
+	}
 }
 
 func TestPinnedLoopbackHTTPSession_CloseAbortsActiveWebSocket(t *testing.T) {
@@ -211,7 +276,7 @@ func TestPinnedLoopbackHTTPSession_CloseAbortsActiveWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ws, err := sess.OpenWebSocket(context.Background(), "/api/remote.mux", nil, nil)
+	_, ws, err := sess.OpenWebSocket(context.Background(), "/api/remote.mux", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

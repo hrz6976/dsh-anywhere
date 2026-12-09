@@ -1,4 +1,4 @@
-package main
+package remotecore
 
 import (
 	"bytes"
@@ -14,8 +14,19 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"tailscale.com/net/tsaddr"
 )
+
+var (
+	tsCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+	tsULA   = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// IsTailscaleIP reports whether ip falls within Tailscale's CGNAT (100.64.0.0/10)
+// or Tailscale IPv6 ULA (fd7a:115c:a1e0::/48) range.
+func IsTailscaleIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return tsCGNAT.Contains(ip) || tsULA.Contains(ip)
+}
 
 // HostKeyInfo describes a remote SSH server's host key for TOFU verification or audit.
 type HostKeyInfo struct {
@@ -37,8 +48,11 @@ type SSHConnectConfig struct {
 	ExpectedFingerprint string
 	ConnectTimeout      time.Duration
 	CheckModeTimeout    time.Duration
-	OnVerifyHostKey     func(info HostKeyInfo) (bool, error)
-	OnBanner            func(banner string, checkURL string)
+	// IsTailscaleRemote overrides the check guarding AuthMethod == "tailscale".
+	// When nil, Tailscale SSH requires port == 22 and IsTailscaleIP(remote).
+	IsTailscaleRemote func(remote net.Addr, port int) bool
+	OnVerifyHostKey   func(info HostKeyInfo) (bool, error)
+	OnBanner          func(banner string, checkURL string)
 }
 
 // ExecResult holds stdout, stderr, and exit code from a non-interactive SSH exec.
@@ -67,7 +81,7 @@ func ExtractCheckModeURL(banner string) string {
 	return strings.TrimRight(m, ".,;)")
 }
 
-// DialSSH opens an SSH connection over dial (typically Tailscale UserDial).
+// DialSSH opens an SSH connection over dial.
 func DialSSH(ctx context.Context, dial DialFunc, cfg SSHConnectConfig) (*SSHConn, error) {
 	if strings.TrimSpace(cfg.Host) == "" {
 		return nil, errors.New("ssh host is required")
@@ -110,6 +124,11 @@ func DialSSH(ctx context.Context, dial DialFunc, cfg SSHConnectConfig) (*SSHConn
 	// check-mode delivers an auth banner URL requiring interactive approval.
 	_ = rawConn.SetDeadline(time.Now().Add(connectTimeout))
 
+	checkTailscaleRemote := cfg.IsTailscaleRemote
+	if checkTailscaleRemote == nil {
+		checkTailscaleRemote = defaultIsTailscaleSSHRemote
+	}
+
 	var recordedKeyType, recordedFingerprint string
 	hostKeyCallback := func(_ string, remote net.Addr, key ssh.PublicKey) error {
 		keyType := key.Type()
@@ -118,7 +137,7 @@ func DialSSH(ctx context.Context, dial DialFunc, cfg SSHConnectConfig) (*SSHConn
 		recordedFingerprint = fp
 
 		if cfg.AuthMethod == "tailscale" {
-			if !isTailscaleSSHRemote(remote, port) {
+			if !checkTailscaleRemote(remote, port) {
 				return fmt.Errorf("tailscale ssh auth refused: remote %v (port %d) is not a tailnet IP on port 22", remote, port)
 			}
 			// Peer is WireGuard-authenticated on the tailnet; still record key for audit.
@@ -230,7 +249,7 @@ func buildSSHAuthMethods(cfg SSHConnectConfig) ([]ssh.AuthMethod, error) {
 	}
 }
 
-func isTailscaleSSHRemote(remote net.Addr, port int) bool {
+func defaultIsTailscaleSSHRemote(remote net.Addr, port int) bool {
 	if port != 22 || remote == nil {
 		return false
 	}
@@ -242,7 +261,7 @@ func isTailscaleSSHRemote(remote net.Addr, port int) bool {
 	if err != nil {
 		return false
 	}
-	return tsaddr.IsTailscaleIP(ip)
+	return IsTailscaleIP(ip)
 }
 
 // Exec runs a non-interactive command over a new SSH session and collects stdout, stderr, and exit code.

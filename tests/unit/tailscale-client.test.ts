@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { RemoteSshWorkerClient } from '../../src/worker/remote/client.ts'
+import type { RemoteRpcRequest, RemoteWorkerOutbound } from '../../src/worker/remote/protocol.ts'
 import { TailscaleWorkerClient } from '../../src/worker/tailscale/client.ts'
 import type { TailscaleRpcRequest, TailscaleWorkerOutbound } from '../../src/worker/tailscale/protocol.ts'
 
-function createTestPair(
+function createTailscaleTestPair(
   onReq: (req: TailscaleRpcRequest, reply: (msg: TailscaleWorkerOutbound) => void) => void,
 ): { client: TailscaleWorkerClient; sendEvent: (evt: TailscaleWorkerOutbound) => void; close: () => void } {
   const { port1, port2 } = new MessageChannel()
@@ -22,10 +24,29 @@ function createTestPair(
   }
 }
 
+function createRemoteTestPair(
+  onReq: (req: RemoteRpcRequest, reply: (msg: RemoteWorkerOutbound) => void) => void,
+): { client: RemoteSshWorkerClient; close: () => void } {
+  const { port1, port2 } = new MessageChannel()
+  const reply = (msg: RemoteWorkerOutbound) => { port2.postMessage(msg) }
+  port2.addEventListener('message', (ev: MessageEvent<RemoteRpcRequest>) => {
+    onReq(ev.data, reply)
+  })
+  port2.start()
+  const client = new RemoteSshWorkerClient(port1)
+  return {
+    client,
+    close: () => {
+      client.close()
+      port2.close()
+    },
+  }
+}
+
 describe('TailscaleWorkerClient', () => {
   it('streams HTTP response chunks, headers, and supports AbortSignal', async () => {
     let abortedFetchId: number | null = null
-    const { client, close } = createTestPair((req, reply) => {
+    const { client, close } = createTailscaleTestPair((req, reply) => {
       if (req.op === 'httpFetch') {
         const { fetchId, url } = req.payload as { fetchId: number; url: string }
         reply({ kind: 'res', id: req.id, ok: true, result: { started: true } })
@@ -47,16 +68,15 @@ describe('TailscaleWorkerClient', () => {
     })
 
     try {
-      const res = await client.fetch(0, 'https://peer.ts.net/stream')
+      const res = await client.fetch('https://peer.ts.net/stream')
       expect(res.status).toBe(200)
       expect(res.headers.get('content-type')).toBe('text/plain')
       expect(await res.text()).toBe('hello tailscale')
 
       const ac = new AbortController()
-      const slowPromise = client.fetch(0, 'https://peer.ts.net/hang', { signal: ac.signal })
+      const slowPromise = client.fetch('https://peer.ts.net/hang', { signal: ac.signal })
       ac.abort(new Error('cancelled by user'))
       await expect(slowPromise).rejects.toThrow('cancelled by user')
-      // Give the abort RPC a tick to arrive.
       await new Promise(r => setTimeout(r, 10))
       expect(abortedFetchId).toBe(2)
     } finally {
@@ -64,10 +84,60 @@ describe('TailscaleWorkerClient', () => {
     }
   })
 
+  it('bridges raw TCP/UDP dial and DNS lookup events', async () => {
+    const { client, close } = createTailscaleTestPair((req, reply) => {
+      if (req.op === 'netLookup') {
+        reply({ kind: 'res', id: req.id, ok: true, result: ['100.64.0.42'] })
+      } else if (req.op === 'netTcpOpen') {
+        const { streamId } = req.payload as { streamId: number }
+        reply({ kind: 'res', id: req.id, ok: true, result: { opened: true } })
+        reply({ kind: 'evt', event: 'tcpConnect', streamId })
+        reply({ kind: 'evt', event: 'tcpData', streamId, data: new Uint8Array([1, 2, 3]) })
+        reply({ kind: 'evt', event: 'tcpEnd', streamId })
+        reply({ kind: 'evt', event: 'tcpClose', streamId, error: null })
+      } else if (req.op === 'netUdpOpen') {
+        const { flowId } = req.payload as { flowId: number }
+        reply({ kind: 'res', id: req.id, ok: true, result: { opened: true } })
+        reply({ kind: 'evt', event: 'udpMessage', flowId, data: new Uint8Array([9, 8]) })
+      }
+    })
+
+    try {
+      expect(await client.netLookup('devbox')).toEqual(['100.64.0.42'])
+
+      const tcpEvents: string[] = []
+      await new Promise<void>((resolve) => {
+        client.netDialTcp('100.64.0.42', 8080, {
+          onConnect: () => { tcpEvents.push('connect') },
+          onData: (d) => { tcpEvents.push(`data:${d.length}`) },
+          onEnd: () => { tcpEvents.push('end') },
+          onDrain: () => {},
+          onClose: (err) => {
+            tcpEvents.push(`close:${err === null ? 'ok' : err.message}`)
+            resolve()
+          },
+        })
+      })
+      expect(tcpEvents).toEqual(['connect', 'data:3', 'end', 'close:ok'])
+
+      const udpData = await new Promise<Uint8Array>((resolve) => {
+        client.netDialUdp('100.64.0.42', 53, {
+          onMessage: (d) => { resolve(d) },
+          onClose: () => {},
+        })
+      })
+      expect([...udpData]).toEqual([9, 8])
+    } finally {
+      close()
+    }
+  })
+})
+
+describe('RemoteSshWorkerClient', () => {
   it('adapts ConnectionWebSocket open, send, message, once listeners, and close', async () => {
     const sent: string[] = []
     let closeReceived = false
-    const { client, close } = createTestPair((req, reply) => {
+    const { client, close } = createRemoteTestPair((req, reply) => {
       if (req.op === 'wsOpen') {
         const { wsId } = req.payload as { wsId: number }
         reply({ kind: 'res', id: req.id, ok: true, result: { opened: true } })
@@ -114,54 +184,6 @@ describe('TailscaleWorkerClient', () => {
       expect(closeReceived).toBe(true)
       expect(ws.readyState).toBe(3)
       expect(ev.code).toBe(1000)
-    } finally {
-      close()
-    }
-  })
-
-  it('bridges raw TCP/UDP dial and DNS lookup events', async () => {
-    const { client, close } = createTestPair((req, reply) => {
-      if (req.op === 'netLookup') {
-        reply({ kind: 'res', id: req.id, ok: true, result: ['100.64.0.42'] })
-      } else if (req.op === 'netTcpOpen') {
-        const { streamId } = req.payload as { streamId: number }
-        reply({ kind: 'res', id: req.id, ok: true, result: { opened: true } })
-        reply({ kind: 'evt', event: 'tcpConnect', streamId })
-        reply({ kind: 'evt', event: 'tcpData', streamId, data: new Uint8Array([1, 2, 3]) })
-        reply({ kind: 'evt', event: 'tcpEnd', streamId })
-        reply({ kind: 'evt', event: 'tcpClose', streamId, error: null })
-      } else if (req.op === 'netUdpOpen') {
-        const { flowId } = req.payload as { flowId: number }
-        reply({ kind: 'res', id: req.id, ok: true, result: { opened: true } })
-        reply({ kind: 'evt', event: 'udpMessage', flowId, data: new Uint8Array([9, 8]) })
-      }
-    })
-
-    try {
-      expect(await client.netLookup('devbox')).toEqual(['100.64.0.42'])
-
-      const tcpEvents: string[] = []
-      await new Promise<void>((resolve) => {
-        client.netDialTcp('100.64.0.42', 8080, {
-          onConnect: () => { tcpEvents.push('connect') },
-          onData: (d) => { tcpEvents.push(`data:${d.length}`) },
-          onEnd: () => { tcpEvents.push('end') },
-          onDrain: () => {},
-          onClose: (err) => {
-            tcpEvents.push(`close:${err === null ? 'ok' : err.message}`)
-            resolve()
-          },
-        })
-      })
-      expect(tcpEvents).toEqual(['connect', 'data:3', 'end', 'close:ok'])
-
-      const udpData = await new Promise<Uint8Array>((resolve) => {
-        client.netDialUdp('100.64.0.42', 53, {
-          onMessage: (d) => { resolve(d) },
-          onClose: () => {},
-        })
-      })
-      expect([...udpData]).toEqual([9, 8])
     } finally {
       close()
     }

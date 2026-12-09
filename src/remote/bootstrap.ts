@@ -214,14 +214,11 @@ export function buildStopScript(environment?: Readonly<Record<string, string>>):
 }
 
 /**
- * Wrap a POSIX script in `sh -lc` with a clean EXIT marker so the command
- * returns cleanly even on login shells with noisy `~/.profile` output.
+ * Wrap a POSIX script in `sh -lc` so PATH / login environment is loaded;
+ * `taggedLines` ignores any noisy `~/.profile` output outside `DSHAPP ` lines.
  */
-export function wrapPosixCommand(script: string, nonce?: string): { command: string; doneMarker: string } {
-  const token = nonce ?? `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-  const doneMarker = `DSHAPP_DONE_${token}`
-  const wrapped = `( trap 'rc=$?; printf "\\n${doneMarker} %s\\n" "$rc"' EXIT; ${script} )`
-  return { command: `sh -lc ${shQuote(wrapped)}`, doneMarker }
+export function wrapPosixCommand(script: string): string {
+  return `sh -lc ${shQuote(script)}`
 }
 
 function* taggedLines(stdout: string): Generator<[string, string]> {
@@ -376,7 +373,7 @@ export class RemoteDshBootstrap {
   }
 
   async probe(): Promise<RemoteProbe> {
-    const { command } = wrapPosixCommand(buildProbeScript(this.launchCommand, this.environment))
+    const command = wrapPosixCommand(buildProbeScript(this.launchCommand, this.environment))
     const res = await this.shell.exec(command, 20_000)
     return parseProbe(res.stdout)
   }
@@ -405,7 +402,7 @@ export class RemoteDshBootstrap {
     }
 
     options?.onDetail?.('Starting remote dsh web…')
-    const { command } = wrapPosixCommand(buildStartScript({
+    const command = wrapPosixCommand(buildStartScript({
       launchCommand: this.launchCommand,
       workingDirectory: this.workingDirectory,
       forceRestart: options?.forceRestart,
@@ -420,7 +417,7 @@ export class RemoteDshBootstrap {
   }
 
   async stop(): Promise<void> {
-    const { command } = wrapPosixCommand(buildStopScript(this.environment))
+    const command = wrapPosixCommand(buildStopScript(this.environment))
     await this.shell.exec(command, 15_000)
   }
 }

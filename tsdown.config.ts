@@ -165,7 +165,7 @@ export default defineConfig([
     deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
     outputOptions: { codeSplitting: false },
   },
-  // 1e. Dedicated Tailscale WASM Worker (single shared Tailscale node for fetch, VM net & remote SSH)
+  // 1e. Dedicated Tailscale WASM Worker (single shared Tailscale node for fetch & VM overlay)
   {
     entry: { 'tailscale-worker': 'src/worker/tailscale/worker.ts' },
     outDir: 'dist/dsh-browser',
@@ -178,6 +178,23 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { codeSplitting: false },
+  },
+  // 1f. Dedicated Remote SSH WASM Worker (transport-neutral SSH + pinned loopback HTTP/WS)
+  {
+    entry: { 'remote-worker': 'src/worker/remote/worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    plugins: [unkernelAliasPlugin],
+    define,
     outputOptions: { codeSplitting: false },
   },
   // 2. Pre-Cordis page bootstrap

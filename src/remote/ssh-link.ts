@@ -1,18 +1,19 @@
 /**
  * Connection, health watchdog, and reconnect state machine for a Remote Host
- * over Tailscale SSH (`dsh-go` model — mirrors `ssh_link.dart`).
+ * over SSH (`dsh-go` model — mirrors `ssh_link.dart`).
+ *
+ * Transport-neutral: delegates SSH + pinned loopback HTTP/WebSocket to
+ * `RemoteSshWorkerClient`, and only waits on `TailscaleWorkerClient` when the
+ * host uses the `'tailscale'` transport.
  *
  * Lifecycle:
- *   idle → tailscaleStarting → connecting → (verifyHostKey) → startDsh → tunnel → login → connected
+ *   idle → (tailscaleStarting) → connecting → (verifyHostKey) → startDsh → login → connected
  *   connected (2 missed 15s keepalive pings) → reconnecting (1s → 30s backoff, max 8 attempts)
- *
- * On reconnect:
- * - If remote `dsh web` is still on the same `port` & `token`, rebinds `sessionId`
- *   transparently so upstream `ConnectionController` reopens `/api/remote.mux` without page reload.
- * - If `port` or `token` changed, emits `'endpoint-changed'` with the new `sessionId`.
  */
+import type { RemoteSshWorkerClient } from '../worker/remote/client.ts'
+import type { RemoteTransportKind } from '../worker/remote/protocol.ts'
 import type { TailscaleWorkerClient } from '../worker/tailscale/client.ts'
-import type { RemoteHostConfig, TailscaleStatus } from '../worker/tailscale/protocol.ts'
+import type { RemoteHostConfig, RemoteHostSecret, TailscaleStatus } from '../worker/tailscale/protocol.ts'
 import { RemoteDshBootstrap, SharedInstanceConflictError } from './bootstrap.ts'
 import type { RemoteDshEndpoint, RemoteLinkPhase, RemoteLinkStatus } from './types.ts'
 
@@ -22,6 +23,7 @@ const MAX_MISSED_PINGS = 2
 const INITIAL_BACKOFF_MS = 1_000
 const MAX_BACKOFF_MS = 30_000
 const MAX_RECONNECT_ATTEMPTS = 8
+const TAILSCALE_START_TIMEOUT_MS = 120_000
 
 export type SshHostLinkEvent =
   | { readonly type: 'status'; readonly status: RemoteLinkStatus }
@@ -42,9 +44,25 @@ const defaultTimers: SshHostLinkTimers = {
   clearTimeout: (id) => { globalThis.clearTimeout(id) },
 }
 
+export interface SshHostLinkOptions {
+  readonly remote: RemoteSshWorkerClient
+  readonly host: RemoteHostConfig
+  readonly transport?: RemoteTransportKind
+  readonly wispUrl?: string
+  readonly ts?: TailscaleWorkerClient | null
+  readonly loadSecret?: () => Promise<RemoteHostSecret | null>
+  readonly onHostKeyPinned?: (keyType: string, fingerprint: string) => Promise<void>
+  readonly timers?: SshHostLinkTimers
+}
+
 export class SshHostLink {
-  private readonly ts: TailscaleWorkerClient
+  private readonly remote: RemoteSshWorkerClient
+  private readonly ts: TailscaleWorkerClient | null
   private readonly host: RemoteHostConfig
+  private readonly transport: RemoteTransportKind
+  private readonly wispUrl?: string
+  private readonly loadSecret?: () => Promise<RemoteHostSecret | null>
+  private readonly onHostKeyPinned?: (keyType: string, fingerprint: string) => Promise<void>
   private readonly timers: SshHostLinkTimers
   private readonly listeners = new Set<(evt: SshHostLinkEvent) => void>()
 
@@ -67,16 +85,17 @@ export class SshHostLink {
   private reconnectAttempt = 0
   private reconnecting = false
 
-  constructor(
-    ts: TailscaleWorkerClient,
-    host: RemoteHostConfig,
-    timers: SshHostLinkTimers = defaultTimers,
-  ) {
-    this.ts = ts
-    this.host = host
-    this.timers = timers
-    this.hostKeyType = host.hostKeyType ?? null
-    this.hostKeyFingerprint = host.hostKeyFingerprint ?? null
+  constructor(options: SshHostLinkOptions) {
+    this.remote = options.remote
+    this.ts = options.ts ?? null
+    this.host = options.host
+    this.transport = options.transport ?? 'tailscale'
+    this.wispUrl = options.wispUrl
+    this.loadSecret = options.loadSecret
+    this.onHostKeyPinned = options.onHostKeyPinned
+    this.timers = options.timers ?? defaultTimers
+    this.hostKeyType = options.host.hostKeyType ?? null
+    this.hostKeyFingerprint = options.host.hostKeyFingerprint ?? null
   }
 
   get sessionId(): number {
@@ -122,43 +141,80 @@ export class SshHostLink {
   }
 
   private async waitForTailscaleRunning(): Promise<void> {
-    let st: TailscaleStatus = await this.ts.getStatus()
-    if (st.phase === 'idle') {
-      st = await this.ts.start()
-    }
-    if (st.phase === 'locked-by-other-tab') {
-      throw new Error(st.error ?? 'Tailscale is active in another browser tab.')
-    }
-    if (st.ipnState === 'Running') return
-
-    this.setStatus('tailscaleStarting', 'Connecting to Tailscale tailnet…')
-    if (st.ipnState === 'NeedsLogin' && !st.authUrl) {
-      await this.ts.login()
+    if (this.transport !== 'tailscale') return
+    const ts = this.ts
+    if (ts === null) {
+      throw new Error('Tailscale client is required for Tailscale transport')
     }
 
-    await new Promise<void>((resolve, reject) => {
-      const unsub = this.ts.onEvent((evt) => {
-        if (this.closed) {
-          unsub()
-          reject(new Error('Remote link closed'))
-          return
-        }
-        if (evt.event === 'status') {
-          if (evt.status.phase === 'locked-by-other-tab' || evt.status.phase === 'error') {
-            unsub()
-            reject(new Error(evt.status.error ?? 'Tailscale failed to start'))
-          } else if (evt.status.ipnState === 'NeedsLogin' && !evt.status.authUrl) {
-            void this.ts.login().catch(() => {})
-          } else if (evt.status.ipnState === 'Running') {
-            unsub()
-            resolve()
-          }
-        }
-      })
+    // Subscribe BEFORE checking status so a `Running` transition cannot be missed.
+    let settled = false
+    let resolveReady!: () => void
+    let rejectReady!: (err: Error) => void
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve
+      rejectReady = reject
     })
+
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+    let unsub: (() => void) | null = null
+    const cleanup = (): void => {
+      unsub?.()
+      unsub = null
+      if (timeoutId !== null) {
+        this.timers.clearTimeout(timeoutId)
+        timeoutId = null
+      }
+    }
+    const finishOk = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolveReady()
+    }
+    const finishErr = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectReady(err)
+    }
+
+    const inspectStatus = (st: TailscaleStatus): void => {
+      if (this.closed) {
+        finishErr(new Error('Remote link closed'))
+      } else if (st.phase === 'locked-by-other-tab' || st.phase === 'error') {
+        finishErr(new Error(st.error ?? 'Tailscale failed to start'))
+      } else if (st.ipnState === 'Running') {
+        finishOk()
+      } else if (st.ipnState === 'NeedsLogin' && !st.authUrl) {
+        void ts.login().catch(() => {})
+      }
+    }
+
+    unsub = ts.onEvent((evt) => {
+      if (evt.event === 'status') inspectStatus(evt.status)
+    })
+    timeoutId = this.timers.setTimeout(() => {
+      finishErr(new Error('Timed out waiting for Tailscale to connect'))
+    }, TAILSCALE_START_TIMEOUT_MS)
+
+    try {
+      let st = await ts.getStatus()
+      if (st.phase === 'idle') {
+        this.setStatus('tailscaleStarting', 'Connecting to Tailscale tailnet…')
+        st = await ts.start()
+      }
+      inspectStatus(st)
+      if (!settled) {
+        this.setStatus('tailscaleStarting', 'Connecting to Tailscale tailnet…')
+      }
+      await readyPromise
+    } finally {
+      cleanup()
+    }
   }
 
-  async open(options?: { forceRestart?: boolean }): Promise<{ sessionId: number; endpoint: RemoteDshEndpoint }> {
+  async open(options?: { forceRestart?: boolean; suppressFailedStatus?: boolean }): Promise<{ sessionId: number; endpoint: RemoteDshEndpoint }> {
     if (this.closed) throw new Error('Remote link is closed')
     this.stopPingWatchdog()
     this.clearReconnectTimer()
@@ -166,23 +222,33 @@ export class SshHostLink {
     try {
       await this.waitForTailscaleRunning()
 
+      const secret = this.loadSecret ? await this.loadSecret() : null
+
       this.setStatus('connecting', `Connecting to ${this.host.username}@${this.host.host}:${String(this.host.port)}…`)
-      const conn = await this.ts.sshConnect({
-        hostId: this.host.id,
+      const conn = await this.remote.sshConnect({
+        transport: this.transport,
+        wispUrl: this.wispUrl,
         host: this.host.host,
         port: this.host.port,
         username: this.host.username,
         authMethod: this.host.authMethod,
+        password: secret?.password,
+        privateKeyPem: secret?.privateKeyPem,
+        passphrase: secret?.passphrase,
         expectedFingerprint: this.hostKeyFingerprint ?? undefined,
       })
       if (this.closed) {
-        await this.ts.sshClose(conn.connId).catch(() => {})
+        await this.remote.sshClose(conn.connId).catch(() => {})
         throw new Error('Remote link closed')
       }
 
       this.connId = conn.connId
+      const prevFp = this.hostKeyFingerprint
       this.hostKeyType = conn.hostKeyType || this.hostKeyType
       this.hostKeyFingerprint = conn.hostKeyFingerprint || this.hostKeyFingerprint
+      if (conn.hostKeyFingerprint && conn.hostKeyFingerprint !== prevFp) {
+        await this.onHostKeyPinned?.(conn.hostKeyType, conn.hostKeyFingerprint).catch(() => {})
+      }
 
       let endpoint: RemoteDshEndpoint
       if (this.host.mode === 'attachOnly') {
@@ -190,7 +256,6 @@ export class SshHostLink {
         if (!remotePort || remotePort <= 0 || remotePort > 65535) {
           throw new Error('Attach-only mode requires a valid remote port.')
         }
-        const secret = await this.ts.getHostSecret(this.host.id)
         endpoint = {
           port: remotePort,
           token: secret?.attachToken ?? '',
@@ -200,7 +265,7 @@ export class SshHostLink {
       } else {
         this.setStatus('startDsh', 'Checking remote dsh web…')
         const bootstrap = new RemoteDshBootstrap(
-          { exec: (command, timeoutMs) => this.ts.sshExec(conn.connId, command, timeoutMs) },
+          { exec: (command, timeoutMs) => this.remote.sshExec(conn.connId, command, timeoutMs) },
           {
             launchCommand: this.host.launchCommand,
             workingDirectory: this.host.workingDirectory,
@@ -213,12 +278,12 @@ export class SshHostLink {
       }
 
       if (this.closed) {
-        await this.ts.sshClose(conn.connId).catch(() => {})
+        await this.remote.sshClose(conn.connId).catch(() => {})
         throw new Error('Remote link closed')
       }
 
       this.setStatus('login', `Authenticating with ${endpoint.authority}…`)
-      const { sessionId } = await this.ts.sshOpenHttpSession(conn.connId, endpoint.port, endpoint.token)
+      const { sessionId } = await this.remote.sshOpenHttpSession(conn.connId, endpoint.port, endpoint.token)
 
       const prevEndpoint = this.currentEndpoint
       this.currentSessionId = sessionId
@@ -242,7 +307,9 @@ export class SshHostLink {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       const conflict = err instanceof SharedInstanceConflictError
-      this.setStatus('failed', conflict ? 'Conflicting managed dsh web instance' : 'Connection failed', msg, conflict)
+      if (!options?.suppressFailedStatus || conflict) {
+        this.setStatus('failed', conflict ? 'Conflicting managed dsh web instance' : 'Connection failed', msg, conflict)
+      }
       throw err
     }
   }
@@ -252,12 +319,16 @@ export class SshHostLink {
     return await this.open({ forceRestart: true })
   }
 
-  /** Interrupt backoff or immediately verify liveness (called on `online` / `visibilitychange`). */
+  /** Interrupt backoff, recover from failed state, or verify liveness (called on `online` / `visibilitychange`). */
   kick(): void {
     if (this.closed) return
     if (this.reconnectTimer !== null) {
       this.clearReconnectTimer()
       void this.attemptReconnect()
+      return
+    }
+    if (this.phase === 'failed' && !this.sharedInstanceConflict) {
+      this.retry()
       return
     }
     if (this.phase === 'connected') {
@@ -292,7 +363,7 @@ export class SshHostLink {
     this.pingInFlight = true
     const id = this.connId
     try {
-      await this.ts.sshPing(id, PING_TIMEOUT_MS)
+      await this.remote.sshPing(id, PING_TIMEOUT_MS)
       this.missedPings = 0
     } catch {
       this.missedPings += 1
@@ -333,7 +404,7 @@ export class SshHostLink {
   private async attemptReconnect(): Promise<void> {
     if (this.closed) return
     try {
-      await this.open()
+      await this.open({ suppressFailedStatus: true })
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       if (err instanceof SharedInstanceConflictError) {
@@ -355,7 +426,7 @@ export class SshHostLink {
     const id = this.connId
     this.connId = null
     if (id !== null) {
-      await this.ts.sshClose(id).catch(() => {})
+      await this.remote.sshClose(id).catch(() => {})
     }
   }
 

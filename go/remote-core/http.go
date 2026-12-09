@@ -1,4 +1,4 @@
-package main
+package remotecore
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// DialFunc dials a network connection over Tailscale UserDial or an SSH tunnel.
+// DialFunc dials a network connection over an SSH tunnel or transport backend.
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // FetchRequest describes an HTTP request executed by an HTTPSession.
@@ -38,6 +38,109 @@ type FetchResponse struct {
 	Body       io.ReadCloser
 }
 
+type wsWriteMsg struct {
+	msgType int
+	data    []byte
+	isClose bool
+	code    int
+	reason  string
+}
+
+// WSConn wraps a gorilla/websocket connection with a single writer goroutine so
+// frames queued by callers (such as JS `ws.send()`) are always written strictly
+// in FIFO order without concurrent WriteMessage calls.
+type WSConn struct {
+	conn    *websocket.Conn
+	writeCh chan wsWriteMsg
+	done    chan struct{}
+	onError func(error)
+
+	closeOnce sync.Once
+}
+
+func newWSConn(conn *websocket.Conn, onError func(error)) *WSConn {
+	w := &WSConn{
+		conn:    conn,
+		writeCh: make(chan wsWriteMsg, 256),
+		done:    make(chan struct{}),
+		onError: onError,
+	}
+	go w.writeLoop()
+	return w
+}
+
+func (w *WSConn) writeLoop() {
+	defer func() {
+		_ = w.conn.Close()
+	}()
+	for {
+		select {
+		case <-w.done:
+			return
+		case msg := <-w.writeCh:
+			if msg.isClose {
+				_ = w.conn.WriteMessage(
+					websocket.CloseMessage,
+					websocket.FormatCloseMessage(msg.code, msg.reason),
+				)
+				w.closeOnce.Do(func() { close(w.done) })
+				return
+			}
+			if err := w.conn.WriteMessage(msg.msgType, msg.data); err != nil {
+				if w.onError != nil {
+					w.onError(err)
+				}
+				w.closeOnce.Do(func() { close(w.done) })
+				return
+			}
+		}
+	}
+}
+
+// Send enqueues a text or binary frame in FIFO order. Returns an error if the
+// connection is closed or the outbound queue is full.
+func (w *WSConn) Send(msgType int, data []byte) error {
+	// Make a defensive copy so caller reuse cannot race with the writer goroutine.
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	select {
+	case <-w.done:
+		return errors.New("websocket closed")
+	default:
+	}
+	select {
+	case <-w.done:
+		return errors.New("websocket closed")
+	case w.writeCh <- wsWriteMsg{msgType: msgType, data: cp}:
+		return nil
+	}
+}
+
+// ReadMessage reads the next message from the underlying websocket.Conn.
+// Must be called from a single reader goroutine.
+func (w *WSConn) ReadMessage() (int, []byte, error) {
+	return w.conn.ReadMessage()
+}
+
+// CloseWithCode enqueues an RFC 6455 close frame after any already-queued data
+// frames and tears down the connection.
+func (w *WSConn) CloseWithCode(code int, reason string) {
+	select {
+	case <-w.done:
+		return
+	case w.writeCh <- wsWriteMsg{isClose: true, code: code, reason: reason}:
+		return
+	default:
+		w.Close()
+	}
+}
+
+// Close immediately shuts down the writer goroutine and closes the underlying socket.
+func (w *WSConn) Close() error {
+	w.closeOnce.Do(func() { close(w.done) })
+	return w.conn.Close()
+}
+
 // HTTPSession owns an http.Client, CookieJar, optional pinned loopback target,
 // and all active WebSocket connections so Close() tears everything down cleanly.
 type HTTPSession struct {
@@ -49,28 +152,8 @@ type HTTPSession struct {
 
 	mu     sync.Mutex
 	closed bool
-	wsMap  map[int]*websocket.Conn
+	wsMap  map[int]*WSConn
 	nextWS int
-}
-
-// NewDirectHTTPSession creates a general HTTP/HTTPS + WebSocket session backed
-// by dial (e.g. Tailscale tsdial.Dialer.UserDial).
-func NewDirectHTTPSession(dial DialFunc) *HTTPSession {
-	jar, _ := cookiejar.New(nil)
-	tr := &http.Transport{
-		DialContext:           dial,
-		ForceAttemptHTTP2:     false,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	return &HTTPSession{
-		dial:      dial,
-		transport: tr,
-		jar:       jar,
-		wsMap:     make(map[int]*websocket.Conn),
-	}
 }
 
 // NewPinnedLoopbackHTTPSession creates an HTTP + WebSocket session pinned strictly
@@ -102,7 +185,7 @@ func NewPinnedLoopbackHTTPSession(ctx context.Context, sshDial DialFunc, remoteP
 		jar:            jar,
 		pinnedHost:     pinnedAddr,
 		pinnedDialAddr: pinnedAddr,
-		wsMap:          make(map[int]*websocket.Conn),
+		wsMap:          make(map[int]*WSConn),
 	}
 
 	if token != "" {
@@ -270,8 +353,8 @@ func (s *HTTPSession) resolveURL(raw string) (string, error) {
 }
 
 // OpenWebSocket opens a pure-Go RFC 6455 WebSocket using gorilla/websocket over
-// this session's DialFunc and CookieJar. Returns an opaque handle ID and the conn.
-func (s *HTTPSession) OpenWebSocket(ctx context.Context, pathOrURL string, subprotocols []string, extraHeaders [][2]string) (int, *websocket.Conn, error) {
+// this session's DialFunc and CookieJar. Returns an opaque handle ID and a FIFO-writing WSConn.
+func (s *HTTPSession) OpenWebSocket(ctx context.Context, pathOrURL string, subprotocols []string, extraHeaders [][2]string, onWriteError func(error)) (int, *WSConn, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -319,18 +402,20 @@ func (s *HTTPSession) OpenWebSocket(ctx context.Context, pathOrURL string, subpr
 		return 0, nil, err
 	}
 
+	ws := newWSConn(conn, onWriteError)
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		_ = conn.Close()
+		_ = ws.Close()
 		return 0, nil, errors.New("http session closed")
 	}
 	s.nextWS++
 	id := s.nextWS
-	s.wsMap[id] = conn
+	s.wsMap[id] = ws
 	s.mu.Unlock()
 
-	return id, conn, nil
+	return id, ws, nil
 }
 
 // ForgetWebSocket removes a WebSocket ID from the session registry after close.
@@ -385,7 +470,7 @@ func (s *HTTPSession) Close() {
 		return
 	}
 	s.closed = true
-	conns := make([]*websocket.Conn, 0, len(s.wsMap))
+	conns := make([]*WSConn, 0, len(s.wsMap))
 	for _, c := range s.wsMap {
 		conns = append(conns, c)
 	}

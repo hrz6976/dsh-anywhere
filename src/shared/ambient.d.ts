@@ -1,4 +1,5 @@
 declare module 'core-js/actual/*' {}
+declare module '../../prebuilds/wasm_exec.js' {}
 
 declare module '#unkernel/core/worker-protocol.ts' {
   export interface ToWorker {

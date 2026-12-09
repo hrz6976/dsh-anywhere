@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"sync"
 	"syscall/js"
@@ -49,17 +50,13 @@ type tsNode struct {
 	lb     *ipnlocal.LocalBackend
 	eng    wgengine.Engine
 
-	directHTTP *HTTPSession
+	httpTransport *http.Transport
 
-	mu           sync.Mutex
-	closed       bool
-	watchCancel  context.CancelFunc
-	exitNodeID   tailcfg.StableNodeID
-	sshConns     map[int]*SSHConn
-	nextSSHID    int
-	httpSessions map[int]*HTTPSession
-	nextHTTPID   int
-	funcs        funcPool
+	mu          sync.Mutex
+	closed      bool
+	watchCancel context.CancelFunc
+	exitNodeID  tailcfg.StableNodeID
+	funcs       funcPool
 }
 
 func createTSNode(jsConfig js.Value) (*tsNode, error) {
@@ -151,16 +148,21 @@ func createTSNode(jsConfig js.Value) (*tsNode, error) {
 	}
 
 	node := &tsNode{
-		controlURL:   controlURL,
-		authKey:      authKey,
-		hostname:     hostname,
-		ephemeral:    ephemeral,
-		dialer:       dialer,
-		lb:           lb,
-		eng:          eng,
-		directHTTP:   NewDirectHTTPSession(dialer.UserDial),
-		sshConns:     make(map[int]*SSHConn),
-		httpSessions: make(map[int]*HTTPSession),
+		controlURL: controlURL,
+		authKey:    authKey,
+		hostname:   hostname,
+		ephemeral:  ephemeral,
+		dialer:     dialer,
+		lb:         lb,
+		eng:        eng,
+		httpTransport: &http.Transport{
+			DialContext:           dialer.UserDial,
+			ForceAttemptHTTP2:     false,
+			MaxIdleConns:          16,
+			IdleConnTimeout:       60 * time.Second,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
 	}
 	return node, nil
 }
@@ -197,24 +199,6 @@ func (n *tsNode) jsObject() map[string]any {
 		}),
 		"fetch": n.funcs.add(func(_ js.Value, args []js.Value) any {
 			return n.jsFetch(args)
-		}),
-		"openWebSocket": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsOpenWebSocket(args)
-		}),
-		"sshConnect": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsSSHConnect(args)
-		}),
-		"sshExec": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsSSHExec(args)
-		}),
-		"sshPing": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsSSHPing(args)
-		}),
-		"sshOpenHttpSession": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsSSHOpenHTTPSession(args)
-		}),
-		"sshClose": n.funcs.add(func(_ js.Value, args []js.Value) any {
-			return n.jsSSHClose(args)
 		}),
 		"lookup": n.funcs.add(func(_ js.Value, args []js.Value) any {
 			return n.jsLookup(args)
@@ -350,19 +334,6 @@ func (n *tsNode) jsSetPrefs(jsPrefs js.Value) js.Value {
 	})
 }
 
-func (n *tsNode) getHTTPSession(sessionID int) (*HTTPSession, error) {
-	if sessionID == 0 {
-		return n.directHTTP, nil
-	}
-	n.mu.Lock()
-	s := n.httpSessions[sessionID]
-	n.mu.Unlock()
-	if s == nil {
-		return nil, fmt.Errorf("unknown http session %d", sessionID)
-	}
-	return s, nil
-}
-
 func (n *tsNode) close() {
 	n.mu.Lock()
 	if n.closed {
@@ -372,28 +343,12 @@ func (n *tsNode) close() {
 	n.closed = true
 	cancel := n.watchCancel
 	n.watchCancel = nil
-	sshConns := make([]*SSHConn, 0, len(n.sshConns))
-	for _, c := range n.sshConns {
-		sshConns = append(sshConns, c)
-	}
-	clear(n.sshConns)
-	httpSessions := make([]*HTTPSession, 0, len(n.httpSessions))
-	for _, s := range n.httpSessions {
-		httpSessions = append(httpSessions, s)
-	}
-	clear(n.httpSessions)
 	n.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
-	for _, s := range httpSessions {
-		s.Close()
-	}
-	for _, c := range sshConns {
-		_ = c.Close()
-	}
-	n.directHTTP.Close()
+	n.httpTransport.CloseIdleConnections()
 	n.lb.Shutdown()
 	n.funcs.releaseAll()
 }

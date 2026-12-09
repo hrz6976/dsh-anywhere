@@ -8,13 +8,16 @@ export type ActiveHostRef =
 export const ACTIVE_HOST_STORAGE_KEY = 'dsh-browser:active-host'
 
 export function readActiveHostRef(
-  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+  storage: (Pick<Storage, 'getItem'> & Partial<Pick<Storage, 'removeItem'>>) | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
   search: string = typeof location !== 'undefined' ? location.search : '',
 ): ActiveHostRef {
-  // Emergency escape hatch: `?host=local` always forces Local Mode even if a remote host is broken.
+  // Emergency escape hatch: `?host=local` always forces Local Mode and clears the broken remote pin.
   try {
     const params = new URLSearchParams(search)
-    if (params.get('host') === 'local') return { kind: 'local' }
+    if (params.get('host') === 'local') {
+      storage?.removeItem?.(ACTIVE_HOST_STORAGE_KEY)
+      return { kind: 'local' }
+    }
   } catch { /* ignore */ }
 
   if (!storage) return { kind: 'local' }

@@ -263,19 +263,24 @@ async function packLinuxVmAssets() {
   const onnx = {
     wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
   }
-  const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ts-wasm.wasm')
-  const tsWasmExecPath = join(PROJECT_ROOT, 'prebuilds', 'wasm_exec.js')
-  const tailscale = existsSync(tsWasmPath) && existsSync(tsWasmExecPath)
-    ? (() => {
-        const tsWasmBytes = readFileSync(tsWasmPath)
-        const tsWasmExecBytes = readFileSync(tsWasmExecPath)
-        return {
-          wasm: publish(tsWasmPath, 'ts-wasm.wasm', createHash('sha256').update(tsWasmBytes).digest('hex')),
-          wasmBytes: tsWasmBytes.byteLength,
-          wasmExecJs: publish(tsWasmExecPath, 'wasm_exec.js', createHash('sha256').update(tsWasmExecBytes).digest('hex')),
-        }
-      })()
-    : undefined
+  const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ts-wasm.wasm.gz')
+  const sshWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ssh-wasm.wasm.gz')
+  if (!existsSync(tsWasmPath)) {
+    throw new Error(`Missing ${tsWasmPath}. Run \`npm run prebuilds:tailscale\` first.`)
+  }
+  if (!existsSync(sshWasmPath)) {
+    throw new Error(`Missing ${sshWasmPath}. Run \`npm run prebuilds:ssh\` first.`)
+  }
+  const tsWasmBytes = readFileSync(tsWasmPath)
+  const tailscale = {
+    wasm: publish(tsWasmPath, 'ts-wasm.wasm.gz', createHash('sha256').update(tsWasmBytes).digest('hex')),
+    wasmBytes: tsWasmBytes.byteLength,
+  }
+  const sshWasmBytes = readFileSync(sshWasmPath)
+  const ssh = {
+    wasm: publish(sshWasmPath, 'ssh-wasm.wasm.gz', createHash('sha256').update(sshWasmBytes).digest('hex')),
+    wasmBytes: sshWasmBytes.byteLength,
+  }
 
   // Read `version` from the first tar entry (`libreoffice.json`) without decompressing the full 126 MiB WASM.
   const libreofficeVersion = await new Promise<string>((resolveVersion, rejectVersion) => {
@@ -325,7 +330,8 @@ async function packLinuxVmAssets() {
       ffmpeg,
       libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
       onnx,
-      ...(tailscale ? { tailscale } : {}),
+      tailscale,
+      ssh,
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
@@ -355,6 +361,7 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))
   .update(readFileSync(join(outAssetDir, 'onnx-worker.js')))
   .update(readFileSync(join(outAssetDir, 'tailscale-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'remote-worker.js')))
   .update(readFileSync(join(outAssetDir, 'browser-workspace.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')

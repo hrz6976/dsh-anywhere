@@ -25,6 +25,7 @@ import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
 import { SshHostLink } from '../remote/ssh-link.ts'
 import { readActiveHostRef, writeActiveHostRef, type ActiveHostRef, type RemoteLinkStatus } from '../remote/types.ts'
+import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
 import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWorkerClient } from '../worker/tailscale/client.ts'
 import type {
   RemoteHostConfig,
@@ -41,6 +42,7 @@ const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
+const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
 const browserWorkspaceUrl = new URL(`./browser-workspace.js${buildQuery}`, import.meta.url).href
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
@@ -164,7 +166,10 @@ const activeHost = readActiveHostRef()
 
 if (activeHost.kind === 'remote') {
   // ── Remote Host Mode (dsh-go model: no local dsh-host Worker, no local VM) ──
-  const { client: tsClient } = ensureTailscaleWorker()
+  const remoteWorker = new Worker(remoteWorkerUrl, { type: 'module', name: 'dsh-remote-ssh' })
+  const remoteClient = new RemoteSshWorkerClient(remoteWorker)
+  const { worker: tsWorker, client: tsClient } = ensureTailscaleWorker()
+  void remoteClient.attachTailscalePort(createAttachedTailscalePort(tsWorker)).catch(() => {})
   let activeLink: SshHostLink | null = null
   const progress = trackRemoteBoot(() => {
     registerServiceWorker(async () => { await tsClient.flush() })
@@ -174,18 +179,22 @@ if (activeHost.kind === 'remote') {
     onSwitchToLocal: () => { switchHost({ kind: 'local' }) },
     onRetry: () => { activeLink?.retry() },
     onRestartManaged: () => { void activeLink?.restartManaged().catch(() => {}) },
-    onRespondHostKey: (requestId, accepted) => { void tsClient.sshRespondHostKey(requestId, accepted) },
+    onRespondHostKey: (requestId, accepted) => { void remoteClient.sshRespondHostKey(requestId, accepted) },
   })
 
   tsClient.onEvent((evt) => {
     if (evt.event === 'authUrl') {
       chrome.showAuthUrl('Tailscale sign-in required', 'Authorize this browser node in Tailscale to connect to your remote host.', evt.url)
-    } else if (evt.event === 'sshCheckUrl') {
+    } else if (evt.event === 'state' && evt.state === 'Running') {
+      chrome.clearAuthUrl()
+    }
+  })
+
+  remoteClient.onEvent((evt) => {
+    if (evt.event === 'sshCheckUrl') {
       chrome.showAuthUrl('Tailscale SSH check mode', `Approve SSH access to ${evt.host}:\n${evt.banner}`, evt.url)
     } else if (evt.event === 'hostKeyVerify') {
       chrome.showHostKeyPrompt(evt.info)
-    } else if (evt.event === 'state' && evt.state === 'Running') {
-      chrome.clearAuthUrl()
     }
   })
 
@@ -221,7 +230,16 @@ if (activeHost.kind === 'remote') {
     if (!target) {
       throw new Error(`Saved remote host "${activeHost.hostId}" was not found.`)
     }
-    const link = new SshHostLink(tsClient, target)
+    const link = new SshHostLink({
+      remote: remoteClient,
+      ts: tsClient,
+      host: target,
+      transport: 'tailscale',
+      loadSecret: () => tsClient.getHostSecret(target.id),
+      onHostKeyPinned: async (keyType, fingerprint) => {
+        await tsClient.setHostPin(target.id, keyType, fingerprint)
+      },
+    })
     activeLink = link
     link.onEvent((evt) => {
       if (evt.type === 'status') {
@@ -230,7 +248,7 @@ if (activeHost.kind === 'remote') {
       }
     })
     await connectRemoteHost({
-      tsClient,
+      remoteClient,
       link,
       browserWorkspaceUrl,
       onProgress: (detail) => { progress.update(target.label || target.host, detail) },

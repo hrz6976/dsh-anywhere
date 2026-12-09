@@ -14,7 +14,8 @@
  * - Never boots the local `dsh-host` Worker or `unkernel` Alpine Linux VM.
  */
 import type { SshHostLink } from '../remote/ssh-link.ts'
-import type { TailscaleConnectionWebSocket, TailscaleWorkerClient } from '../worker/tailscale/client.ts'
+import type { RemoteSshWorkerClient } from '../worker/remote/client.ts'
+import type { RemoteConnectionWebSocket } from '../worker/remote/protocol.ts'
 
 export const REMOTE_ASSET_PREFIX = '/__remote_asset__/'
 const BROWSER_WORKSPACE_PLUGIN_ID = '@dsh-browser/browser-workspace'
@@ -135,7 +136,7 @@ function hookBrowserWorkspaceRegistration(staticPluginUrl: string, nativeFetch: 
 }
 
 export interface RemoteTransportOptions {
-  readonly tsClient: TailscaleWorkerClient
+  readonly remoteClient: RemoteSshWorkerClient
   readonly link: SshHostLink
   readonly browserWorkspaceUrl: string
   readonly nativeFetch?: typeof fetch
@@ -174,14 +175,14 @@ export async function connectRemoteHost(options: RemoteTransportOptions): Promis
           signal: init?.signal ?? req.signal,
         }
       : (init ?? {})
-    return await options.tsClient.fetch(options.link.sessionId, remotePath, mergedInit)
+    return await options.remoteClient.fetch(options.link.sessionId, remotePath, mergedInit)
   }
 
-  const createWebSocket = (url: string): TailscaleConnectionWebSocket => {
+  const createWebSocket = (url: string): RemoteConnectionWebSocket => {
     // `openConnectionWebSocket` resolves `/api/remote.mux` against `document.baseURI`
     // (dsh-browser's origin). Forward ONLY `pathname + search` to the pinned SSH session.
     const parsed = new URL(url, document.baseURI)
-    return options.tsClient.createWebSocket(options.link.sessionId, `${parsed.pathname}${parsed.search}`)
+    return options.remoteClient.createWebSocket(options.link.sessionId, `${parsed.pathname}${parsed.search}`)
   }
 
   const loadBundle = async (url: string): Promise<void> => {
@@ -216,7 +217,7 @@ export async function connectRemoteHost(options: RemoteTransportOptions): Promis
   navigator.serviceWorker?.addEventListener('message', onSwMessage)
 
   try {
-    options.onProgress?.('Connecting to remote host over Tailscale SSH…')
+    options.onProgress?.('Connecting to remote host over SSH…')
     await options.link.open()
 
     // Install upstream transport hooks BEFORE replaying remote index scripts.

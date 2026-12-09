@@ -1,7 +1,7 @@
 /**
  * Typed client for communicating with the Dedicated Tailscale Worker over a
- * `MessagePort`. Usable from the browser Page (Remote Mode + Settings UI),
- * the local `dsh-host` Worker (Host `fetch()`), and unit tests.
+ * `MessagePort`. Usable from the browser Page, the local `dsh-host` Worker,
+ * `unkernel-worker`, and `remote-worker`.
  */
 import type {
   RemoteHostConfig,
@@ -10,37 +10,11 @@ import type {
   TailscaleHttpResponseHeaders,
   TailscaleNodeConfig,
   TailscaleRpcRequest,
-  TailscaleSshConnectOptions,
-  TailscaleSshConnectResult,
-  TailscaleSshExecResult,
   TailscaleStartOptions,
   TailscaleStatus,
   TailscaleWorkerEvent,
   TailscaleWorkerOutbound,
 } from './protocol.ts'
-
-/** Minimal WebSocket shape consumed by upstream `@deepseek-ai/dsh-client-connection`. */
-export interface TailscaleConnectionWebSocketEventMap {
-  readonly open: object
-  readonly error: object
-  readonly close: { readonly code?: number; readonly reason?: string }
-  readonly message: { readonly data: unknown }
-}
-
-export interface TailscaleConnectionWebSocket {
-  readonly readyState: number
-  send(data: string): void
-  close(code?: number, reason?: string): void
-  addEventListener<K extends keyof TailscaleConnectionWebSocketEventMap>(
-    event: K,
-    listener: (event: TailscaleConnectionWebSocketEventMap[K]) => void,
-    options?: { readonly once?: boolean },
-  ): void
-  removeEventListener<K extends keyof TailscaleConnectionWebSocketEventMap>(
-    event: K,
-    listener: (event: TailscaleConnectionWebSocketEventMap[K]) => void,
-  ): void
-}
 
 interface PendingRpc {
   resolve: (value: unknown) => void
@@ -54,13 +28,6 @@ interface ActiveFetchStream {
   headersReceived: boolean
   settled: boolean
   abortCleanup?: () => void
-}
-
-interface ActiveWsBridge {
-  onOpen: () => void
-  onMessage: (data: string | Uint8Array, isBinary: boolean) => void
-  onClose: (code: number, reason: string) => void
-  onError: (error: string) => void
 }
 
 export interface TcpClientCallbacks {
@@ -87,11 +54,6 @@ export interface UdpClientHandle {
   close(): void
 }
 
-const WS_CONNECTING = 0
-const WS_OPEN = 1
-const WS_CLOSING = 2
-const WS_CLOSED = 3
-
 /** Attach a fresh `MessagePort` to a Tailscale Dedicated Worker and return the client. */
 export function attachToTailscaleWorker(worker: Worker): TailscaleWorkerClient {
   const { port1, port2 } = new MessageChannel()
@@ -112,13 +74,11 @@ export class TailscaleWorkerClient {
   private readonly port: MessagePort
   private nextRpcId = 1
   private nextFetchId = 1
-  private nextWsId = 1
   private nextTcpId = 1
   private nextUdpId = 1
 
   private readonly pending = new Map<number, PendingRpc>()
   private readonly fetches = new Map<number, ActiveFetchStream>()
-  private readonly sockets = new Map<number, ActiveWsBridge>()
   private readonly tcpStreams = new Map<number, TcpClientCallbacks>()
   private readonly udpFlows = new Map<number, UdpClientCallbacks>()
   private readonly listeners = new Set<(evt: TailscaleWorkerEvent) => void>()
@@ -201,21 +161,6 @@ export class TailscaleWorkerClient {
         }
         return
       }
-      case 'wsOpen':
-        this.sockets.get(msg.wsId)?.onOpen()
-        return
-      case 'wsMessage':
-        this.sockets.get(msg.wsId)?.onMessage(msg.data, msg.isBinary)
-        return
-      case 'wsClose': {
-        const ws = this.sockets.get(msg.wsId)
-        this.sockets.delete(msg.wsId)
-        ws?.onClose(msg.code, msg.reason)
-        return
-      }
-      case 'wsError':
-        this.sockets.get(msg.wsId)?.onError(msg.error)
-        return
       case 'tcpConnect':
         this.tcpStreams.get(msg.streamId)?.onConnect()
         return
@@ -338,7 +283,7 @@ export class TailscaleWorkerClient {
     return this.call('resetState')
   }
 
-  // ── Remote Host Registry ─────────────────────────────────────────────────
+  // ── Remote Host Registry (moved to page-side host-store in Phase C) ─────
 
   listHosts(): Promise<RemoteHostConfig[]> {
     return this.call('listHosts')
@@ -364,35 +309,9 @@ export class TailscaleWorkerClient {
     return this.call('getHostSecret', { hostId })
   }
 
-  // ── SSH Operations ───────────────────────────────────────────────────────
+  // ── Direct Stateless Tailscale HTTP/HTTPS Fetch ──────────────────────────
 
-  sshConnect(opts: TailscaleSshConnectOptions): Promise<TailscaleSshConnectResult> {
-    return this.call('sshConnect', opts)
-  }
-
-  sshRespondHostKey(requestId: string, accepted: boolean): Promise<{ ok: true }> {
-    return this.call('sshRespondHostKey', { requestId, accepted })
-  }
-
-  sshExec(connId: number, command: string, timeoutMs?: number): Promise<TailscaleSshExecResult> {
-    return this.call('sshExec', { connId, command, timeoutMs })
-  }
-
-  sshPing(connId: number, timeoutMs?: number): Promise<boolean> {
-    return this.call('sshPing', { connId, timeoutMs })
-  }
-
-  sshOpenHttpSession(connId: number, remotePort: number, token?: string): Promise<{ sessionId: number }> {
-    return this.call('sshOpenHttpSession', { connId, remotePort, token })
-  }
-
-  sshClose(connId: number): Promise<{ closed: true }> {
-    return this.call('sshClose', { connId })
-  }
-
-  // ── HTTP & WebSocket (Direct Tailscale sessionId=0 or SSH sessionId>0) ───
-
-  async fetch(sessionId: number, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const req = input instanceof Request ? input : null
     const url = typeof input === 'string'
       ? input
@@ -452,7 +371,6 @@ export class TailscaleWorkerClient {
       const transfer: Transferable[] = body ? [body.buffer] : []
       void this.call('httpFetch', {
         fetchId,
-        sessionId,
         method,
         url,
         headers,
@@ -468,101 +386,7 @@ export class TailscaleWorkerClient {
     })
   }
 
-  /**
-   * Create a `ConnectionWebSocket`-compatible client socket backed by Go WASM's
-   * `gorilla/websocket` over `sessionId`.
-   */
-  createWebSocket(
-    sessionId: number,
-    url: string,
-    protocols?: readonly string[],
-    headers?: readonly (readonly [string, string])[],
-  ): TailscaleConnectionWebSocket {
-    const wsId = this.nextWsId++
-    let state = WS_CONNECTING
-    const listeners: {
-      [K in keyof TailscaleConnectionWebSocketEventMap]: Set<{
-        fn: (event: TailscaleConnectionWebSocketEventMap[K]) => void
-        once: boolean
-      }>
-    } = {
-      open: new Set(),
-      error: new Set(),
-      close: new Set(),
-      message: new Set(),
-    }
-
-    const emit = <K extends keyof TailscaleConnectionWebSocketEventMap>(
-      type: K,
-      ev: TailscaleConnectionWebSocketEventMap[K],
-    ): void => {
-      for (const item of [...listeners[type]]) {
-        if (item.once) listeners[type].delete(item)
-        item.fn(ev)
-      }
-    }
-
-    this.sockets.set(wsId, {
-      onOpen: () => {
-        if (state !== WS_CONNECTING) return
-        state = WS_OPEN
-        emit('open', {})
-      },
-      onMessage: (data) => {
-        if (state !== WS_OPEN) return
-        emit('message', { data })
-      },
-      onClose: (code, reason) => {
-        if (state === WS_CLOSED) return
-        state = WS_CLOSED
-        emit('close', { code, reason })
-      },
-      onError: () => {
-        emit('error', {})
-      },
-    })
-
-    void this.call('wsOpen', { wsId, sessionId, url, protocols, headers }).catch((err: unknown) => {
-      if (state === WS_CLOSED) return
-      state = WS_CLOSED
-      this.sockets.delete(wsId)
-      emit('error', {})
-      emit('close', { code: 1006, reason: err instanceof Error ? err.message : String(err) })
-    })
-
-    return {
-      get readyState() { return state },
-      send: (data: string) => {
-        if (state !== WS_OPEN) throw new Error('WebSocket is not open')
-        void this.call('wsSend', { wsId, data }).catch(() => {})
-      },
-      close: (code?: number, reason?: string) => {
-        if (state === WS_CLOSING || state === WS_CLOSED) return
-        state = WS_CLOSING
-        void this.call('wsClose', { wsId, code, reason }).catch(() => {})
-      },
-      addEventListener: <K extends keyof TailscaleConnectionWebSocketEventMap>(
-        event: K,
-        listener: (ev: TailscaleConnectionWebSocketEventMap[K]) => void,
-        options?: { readonly once?: boolean },
-      ) => {
-        listeners[event].add({ fn: listener, once: options?.once ?? false })
-      },
-      removeEventListener: <K extends keyof TailscaleConnectionWebSocketEventMap>(
-        event: K,
-        listener: (ev: TailscaleConnectionWebSocketEventMap[K]) => void,
-      ) => {
-        for (const item of listeners[event]) {
-          if (item.fn === listener) {
-            listeners[event].delete(item)
-            break
-          }
-        }
-      },
-    }
-  }
-
-  // ── Raw TCP / UDP / DNS (for unkernel VM NetBackend) ─────────────────────
+  // ── Raw TCP / UDP / DNS (for unkernel VM & Remote SSH NetBackend) ────────
 
   netLookup(name: string): Promise<string[]> {
     return this.call('netLookup', { name })

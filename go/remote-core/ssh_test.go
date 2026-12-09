@@ -1,4 +1,4 @@
-package main
+package remotecore
 
 import (
 	"context"
@@ -143,7 +143,6 @@ func TestExtractCheckModeURL(t *testing.T) {
 }
 
 func TestDialSSH_PasswordKeyTOFUExecPingAndBanner(t *testing.T) {
-	// Generate a client Ed25519 key pair for private-key auth testing.
 	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +262,6 @@ func TestDialSSH_TailscaleAuthRejectsNonTailnetIP(t *testing.T) {
 	serverCfg := &ssh.ServerConfig{NoClientAuth: true}
 	srv := startTestSSHServer(t, serverCfg, "")
 	var dialer net.Dialer
-	// Remote addr is 127.0.0.1:<ephemeral>, NOT a 100.64.0.0/10 Tailscale IP on port 22.
 	localDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp", srv.ln.Addr().String())
 	}

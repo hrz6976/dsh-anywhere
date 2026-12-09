@@ -74,7 +74,7 @@ describe('createTailscaleSmartFetch', () => {
   it('routes tailnet hosts through Tailscale, loopback native, and public hosts to the Wisp egress', async () => {
     const nativeFetch = vi.fn(async (input: RequestInfo | URL) => new Response(`native:${String(input)}`, { status: 200 }))
     const wispFetch = vi.fn(async (input: RequestInfo | URL) => new Response(`wisp:${String(input)}`, { status: 200 }))
-    const tsFetch = vi.fn(async (_sid: number, input: RequestInfo | URL) => new Response(`ts:${String(input)}`, { status: 200 }))
+    const tsFetch = vi.fn(async (input: RequestInfo | URL) => new Response(`ts:${String(input)}`, { status: 200 }))
     const status = runningStatus()
 
     const smart = createTailscaleSmartFetch({

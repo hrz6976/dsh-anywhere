@@ -1,31 +1,27 @@
 /**
  * Dedicated Tailscale Worker (`dist/dsh-browser/tailscale-worker.js`).
  *
- * Hosts a single Go WASM Tailscale node (`go/ts-wasm`), coordinates multi-tab
- * ownership via `navigator.locks`, persists state in IndexedDB (zero OPFS lock
- * contention with `dsh-host`), and serves multiple attached `MessagePort`
- * clients (Page, local `dsh-host` Worker, and `unkernel` VM Worker).
+ * Hosts a single Go WASM Tailscale node (`go/ts-wasm`, compressed as
+ * `ts-wasm.<hash>.wasm.gz`), coordinates multi-tab ownership via `navigator.locks`,
+ * persists node state in IndexedDB, and serves multiple attached `MessagePort`
+ * clients (Page, local `dsh-host` Worker, `unkernel` VM Worker, and Remote SSH Worker).
  */
 import {
   resolveDistrosUrl,
-  VM_ASSET_CACHE,
   type DistroManifest,
 } from '../../shared/protocol.ts'
+import { loadGoWasm } from '../go-wasm.ts'
 import {
   TAILSCALE_LOCK_NAME,
   type RemoteHostConfig,
   type RemoteHostSecret,
   type TailscaleAttachPortMessage,
-  type TailscaleHostKeyInfo,
   type TailscaleHttpRequestPayload,
   type TailscaleHttpResponseHeaders,
   type TailscaleIpnState,
   type TailscaleNetMap,
   type TailscaleNodeConfig,
   type TailscaleRpcRequest,
-  type TailscaleSshConnectOptions,
-  type TailscaleSshConnectResult,
-  type TailscaleSshExecResult,
   type TailscaleStartOptions,
   type TailscaleStatus,
   type TailscaleWorkerEvent,
@@ -34,20 +30,8 @@ import {
 } from './protocol.ts'
 import { TailscaleStateStore } from './state-store.ts'
 
-interface GoRuntimeConstructor {
-  new (): {
-    importObject: WebAssembly.Imports
-    run(instance: WebAssembly.Instance): Promise<void>
-  }
-}
-
 interface GoWasmFetchHandle {
   abort(): void
-}
-
-interface GoWasmWsHandle {
-  send(data: string | Uint8Array): void
-  close(code?: number, reason?: string): void
 }
 
 interface GoWasmTcpHandle {
@@ -74,7 +58,6 @@ interface GoWasmTSNode {
   setPrefs(prefs: { exitNodeId?: string; routeAll?: boolean }): Promise<{ exitNodeId: string; routeAll: boolean }>
   close(): void
   fetch(
-    sessionId: number,
     req: { method: string; url: string; headers: readonly (readonly [string, string])[]; body?: Uint8Array; redirect?: string },
     callbacks: {
       onHeaders: (h: TailscaleHttpResponseHeaders) => void
@@ -83,27 +66,6 @@ interface GoWasmTSNode {
       onError: (err: string) => void
     },
   ): GoWasmFetchHandle
-  openWebSocket(
-    sessionId: number,
-    req: { url: string; protocols?: readonly string[]; headers?: readonly (readonly [string, string])[] },
-    callbacks: {
-      onOpen: () => void
-      onMessage: (data: string | Uint8Array, isBinary: boolean) => void
-      onClose: (code: number, reason: string) => void
-      onError: (err: string) => void
-    },
-  ): GoWasmWsHandle
-  sshConnect(
-    cfg: Record<string, unknown>,
-    callbacks: {
-      onVerifyHostKey: (info: { host: string; port: number; keyType: string; fingerprint: string }) => Promise<boolean>
-      onBanner: (banner: string, checkUrl: string) => void
-    },
-  ): Promise<TailscaleSshConnectResult>
-  sshExec(connId: number, command: string, timeoutMs?: number): Promise<TailscaleSshExecResult>
-  sshPing(connId: number, timeoutMs?: number): Promise<boolean>
-  sshOpenHttpSession(connId: number, remotePort: number, token?: string): Promise<{ sessionId: number }>
-  sshClose(connId: number): void
   lookup(name: string): Promise<string[]>
   dialTcp(
     host: string,
@@ -127,16 +89,13 @@ interface GoWasmTSNode {
 }
 
 const globals = globalThis as unknown as {
-  Go?: GoRuntimeConstructor
   __tsWasmCreateNode?: (config: Record<string, unknown>) => GoWasmTSNode | Error
 }
 
 const ports = new Set<MessagePort>()
 const activeFetches = new Map<number, GoWasmFetchHandle>()
-const activeSockets = new Map<number, GoWasmWsHandle>()
 const activeTcp = new Map<number, GoWasmTcpHandle>()
 const activeUdp = new Map<number, GoWasmUdpHandle>()
-const pendingHostKeys = new Map<string, { resolve: (ok: boolean) => void; reject: (err: Error) => void }>()
 
 let storePromise: Promise<TailscaleStateStore> | undefined
 let wasmReadyPromise: Promise<void> | undefined
@@ -215,79 +174,10 @@ async function acquireSingleOwnerLock(): Promise<boolean> {
   })
 }
 
-async function fetchCachedText(url: string): Promise<string> {
-  if (typeof caches !== 'undefined') {
-    const cache = await caches.open(VM_ASSET_CACHE)
-    const cached = await cache.match(url)
-    if (cached?.ok) return await cached.text()
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
-    await cache.put(url, res.clone()).catch(() => {})
-    return await res.text()
-  }
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
-  return await res.text()
-}
-
-async function fetchCachedBytesWithProgress(url: string, expectedBytes: number): Promise<ArrayBuffer> {
-  if (typeof caches !== 'undefined') {
-    const cache = await caches.open(VM_ASSET_CACHE)
-    const cached = await cache.match(url)
-    if (cached?.ok) {
-      const buf = await cached.arrayBuffer()
-      broadcast({ kind: 'evt', event: 'wasmProgress', loaded: buf.byteLength, total: buf.byteLength })
-      return buf
-    }
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
-    const buf = await readWithProgress(res, expectedBytes)
-    await cache.put(url, new Response(buf.slice(0), {
-      headers: { 'content-type': 'application/wasm' },
-    })).catch(() => {})
-    return buf
-  }
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
-  return await readWithProgress(res, expectedBytes)
-}
-
-async function readWithProgress(res: Response, expectedBytes: number): Promise<ArrayBuffer> {
-  const total = Number(res.headers.get('content-length') || expectedBytes || 0)
-  if (!res.body) {
-    const buf = await res.arrayBuffer()
-    broadcast({ kind: 'evt', event: 'wasmProgress', loaded: buf.byteLength, total: buf.byteLength })
-    return buf
-  }
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
-  let loaded = 0
-  let lastEmit = -Infinity
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    chunks.push(value)
-    loaded += value.byteLength
-    const now = performance.now()
-    if (now - lastEmit >= 100) {
-      broadcast({ kind: 'evt', event: 'wasmProgress', loaded, total: total || loaded })
-      lastEmit = now
-    }
-  }
-  broadcast({ kind: 'evt', event: 'wasmProgress', loaded, total: total || loaded })
-  const out = new Uint8Array(loaded)
-  let offset = 0
-  for (const c of chunks) {
-    out.set(c, offset)
-    offset += c.byteLength
-  }
-  return out.buffer
-}
-
 async function loadDistroManifest(): Promise<DistroManifest> {
   const manifestUrl = new URL('../vm/distro-manifest.json', self.location.href)
   const res = await fetch(manifestUrl)
-  if (!res.ok) throw new Error(`Failed to fetch distro-manifest.json: HTTP ${res.status}`)
+  if (!res.ok) throw new Error(`Failed to fetch distro-manifest.json: HTTP ${String(res.status)}`)
   return await res.json() as DistroManifest
 }
 
@@ -300,32 +190,23 @@ async function ensureWasmRuntimeLoaded(): Promise<void> {
 
     const manifest = await loadDistroManifest()
     if (!manifest.tailscale) {
-      throw new Error('distro-manifest.json is missing Tailscale WASM asset entries')
+      throw new Error('distro-manifest.json is missing Tailscale WASM asset entry')
     }
-    const wasmExecUrl = resolveDistrosUrl(manifest.tailscale.wasmExecJs, self.location.href, manifest.distrosBase ?? '')
     const wasmUrl = resolveDistrosUrl(manifest.tailscale.wasm, self.location.href, manifest.distrosBase ?? '')
-
-    const [wasmExecSource, wasmBuffer] = await Promise.all([
-      fetchCachedText(wasmExecUrl),
-      fetchCachedBytesWithProgress(wasmUrl, manifest.tailscale.wasmBytes),
-    ])
-
-    if (typeof globals.Go !== 'function') {
-      // Execute Go's `"use strict"; (() => { ... globalThis.Go = ... })()` in ESM Worker scope.
-      new Function(wasmExecSource)()
-    }
-    if (typeof globals.Go !== 'function') {
-      throw new Error('wasm_exec.js did not install globalThis.Go')
-    }
-    const go = new globals.Go()
-    const { instance } = await WebAssembly.instantiate(wasmBuffer, go.importObject)
-    void go.run(instance).catch((err: unknown) => {
-      phase = 'error'
-      lastError = err instanceof Error ? err.message : String(err)
-      broadcastStatus()
+    await loadGoWasm({
+      url: wasmUrl,
+      expectedBytes: manifest.tailscale.wasmBytes,
+      onProgress: (loaded, total) => {
+        broadcast({ kind: 'evt', event: 'wasmProgress', loaded, total })
+      },
+      onExitError: (err) => {
+        phase = 'error'
+        lastError = err instanceof Error ? err.message : String(err)
+        broadcastStatus()
+      },
     })
     if (typeof globals.__tsWasmCreateNode !== 'function') {
-      throw new Error('ts-wasm.wasm did not install globalThis.__tsWasmCreateNode')
+      throw new Error('ts-wasm did not install globalThis.__tsWasmCreateNode')
     }
   })().catch((err: unknown) => {
     wasmReadyPromise = undefined
@@ -432,21 +313,17 @@ function requireNode(): GoWasmTSNode {
 function abortAllActiveStreams(): void {
   for (const h of activeFetches.values()) h.abort()
   activeFetches.clear()
-  for (const h of activeSockets.values()) h.close(1001, 'reset')
-  activeSockets.clear()
   for (const h of activeTcp.values()) h.destroy()
   activeTcp.clear()
   for (const h of activeUdp.values()) h.close()
   activeUdp.clear()
-  for (const p of pendingHostKeys.values()) p.reject(new Error('Tailscale worker reset'))
-  pendingHostKeys.clear()
 }
 
 async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promise<unknown> {
   const store = await getStore()
   switch (req.op) {
     case 'createPort': {
-      // A fresh client port for another worker (e.g. each unkernel VM boot).
+      // A fresh client port for another worker (e.g. unkernel VM or remote SSH worker).
       const channel = new MessageChannel()
       attachPort(channel.port2)
       return channel.port1
@@ -556,82 +433,9 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       return store.getHostSecret(hostId)
     }
 
-    case 'sshConnect': {
-      const opts = req.payload as TailscaleSshConnectOptions
-      const ts = requireNode()
-      const storedSecret = opts.hostId ? store.getHostSecret(opts.hostId) : null
-      const storedHost = opts.hostId ? store.getHost(opts.hostId) : null
-      const expectedFingerprint = opts.expectedFingerprint ?? storedHost?.hostKeyFingerprint ?? ''
-
-      const result = await ts.sshConnect(
-        {
-          host: opts.host,
-          port: opts.port ?? 22,
-          username: opts.username,
-          authMethod: opts.authMethod,
-          password: opts.password ?? storedSecret?.password ?? '',
-          privateKeyPem: opts.privateKeyPem ?? storedSecret?.privateKeyPem ?? '',
-          passphrase: opts.passphrase ?? storedSecret?.passphrase ?? '',
-          expectedFingerprint,
-          connectTimeoutMs: opts.connectTimeoutMs ?? 20_000,
-          checkModeTimeoutMs: opts.checkModeTimeoutMs ?? 300_000,
-        },
-        {
-          onVerifyHostKey: (info) => new Promise<boolean>((resolve, reject) => {
-            const requestId = `hk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-            pendingHostKeys.set(requestId, { resolve, reject })
-            const payload: TailscaleHostKeyInfo = { requestId, ...info }
-            broadcast({ kind: 'evt', event: 'hostKeyVerify', info: payload })
-          }),
-          onBanner: (banner, checkUrl) => {
-            if (checkUrl) {
-              broadcast({ kind: 'evt', event: 'sshCheckUrl', host: opts.host, banner, url: checkUrl })
-            }
-          },
-        },
-      )
-
-      if (opts.hostId && result.hostKeyFingerprint) {
-        await store.setHostPin(opts.hostId, result.hostKeyType, result.hostKeyFingerprint)
-      }
-      return result
-    }
-
-    case 'sshRespondHostKey': {
-      const { requestId, accepted } = req.payload as { requestId: string; accepted: boolean }
-      const pending = pendingHostKeys.get(requestId)
-      if (pending !== undefined) {
-        pendingHostKeys.delete(requestId)
-        pending.resolve(accepted)
-      }
-      return { ok: true }
-    }
-
-    case 'sshExec': {
-      const { connId, command, timeoutMs } = req.payload as { connId: number; command: string; timeoutMs?: number }
-      return await requireNode().sshExec(connId, command, timeoutMs)
-    }
-
-    case 'sshPing': {
-      const { connId, timeoutMs } = req.payload as { connId: number; timeoutMs?: number }
-      return await requireNode().sshPing(connId, timeoutMs)
-    }
-
-    case 'sshOpenHttpSession': {
-      const { connId, remotePort, token } = req.payload as { connId: number; remotePort: number; token?: string }
-      return await requireNode().sshOpenHttpSession(connId, remotePort, token ?? '')
-    }
-
-    case 'sshClose': {
-      const { connId } = req.payload as { connId: number }
-      requireNode().sshClose(connId)
-      return { closed: true }
-    }
-
     case 'httpFetch': {
       const p = req.payload as TailscaleHttpRequestPayload
       const handle = requireNode().fetch(
-        p.sessionId,
         {
           method: p.method,
           url: p.url,
@@ -669,56 +473,6 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
         h.abort()
       }
       return { aborted: true }
-    }
-
-    case 'wsOpen': {
-      const { wsId, sessionId, url, protocols, headers } = req.payload as {
-        wsId: number
-        sessionId: number
-        url: string
-        protocols?: readonly string[]
-        headers?: readonly (readonly [string, string])[]
-      }
-      const handle = requireNode().openWebSocket(
-        sessionId,
-        { url, protocols, headers },
-        {
-          onOpen: () => { send(port, { kind: 'evt', event: 'wsOpen', wsId }) },
-          onMessage: (data, isBinary) => {
-            if (isBinary && data instanceof Uint8Array) {
-              const copy = new Uint8Array(data)
-              send(port, { kind: 'evt', event: 'wsMessage', wsId, data: copy, isBinary: true }, [copy.buffer])
-            } else {
-              send(port, { kind: 'evt', event: 'wsMessage', wsId, data: String(data), isBinary: false })
-            }
-          },
-          onClose: (code, reason) => {
-            activeSockets.delete(wsId)
-            send(port, { kind: 'evt', event: 'wsClose', wsId, code, reason })
-          },
-          onError: (error) => {
-            send(port, { kind: 'evt', event: 'wsError', wsId, error })
-          },
-        },
-      )
-      activeSockets.set(wsId, handle)
-      return { opened: true }
-    }
-
-    case 'wsSend': {
-      const { wsId, data } = req.payload as { wsId: number; data: string | Uint8Array }
-      activeSockets.get(wsId)?.send(data)
-      return { sent: true }
-    }
-
-    case 'wsClose': {
-      const { wsId, code, reason } = req.payload as { wsId: number; code?: number; reason?: string }
-      const h = activeSockets.get(wsId)
-      if (h !== undefined) {
-        activeSockets.delete(wsId)
-        h.close(code, reason)
-      }
-      return { closed: true }
     }
 
     case 'netLookup': {
@@ -799,43 +553,40 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
     }
 
     default:
-      throw new Error(`tailscale-worker: unknown op "${req.op}"`)
+      throw new Error(`Unknown tailscale-worker op: ${req.op}`)
   }
 }
 
 function attachPort(port: MessagePort): void {
   ports.add(port)
   port.addEventListener('message', (event: MessageEvent<TailscaleRpcRequest>) => {
-    const req = event.data
-    if (req?.kind !== 'req' || typeof req.id !== 'number') return
-    handleRequest(port, req).then(
+    const data = event.data
+    if (!data || typeof data !== 'object' || data.kind !== 'req') return
+    void handleRequest(port, data).then(
       (result) => {
-        send(port, { kind: 'res', id: req.id, ok: true, result }, result instanceof MessagePort ? [result] : undefined)
+        const transfer = result instanceof MessagePort ? [result] : undefined
+        send(port, { kind: 'res', id: data.id, ok: true, result }, transfer)
       },
-      (error: unknown) => {
-        send(port, {
-          kind: 'res',
-          id: req.id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        })
+      (err: unknown) => {
+        send(port, { kind: 'res', id: data.id, ok: false, error: err instanceof Error ? err.message : String(err) })
       },
     )
   })
   port.start()
   void getStore().then(() => {
     send(port, { kind: 'evt', event: 'status', status: snapshotStatus() })
+  }).catch(() => {
+    send(port, { kind: 'evt', event: 'status', status: snapshotStatus() })
   })
 }
 
-function isAttachPortMessage(data: unknown): data is TailscaleAttachPortMessage {
-  return data !== null && typeof data === 'object'
-    && (data as Partial<TailscaleAttachPortMessage>).t === 'tailscale-attach-port'
-    && (data as Partial<TailscaleAttachPortMessage>).port instanceof MessagePort
+const workerScope = self as unknown as {
+  addEventListener(type: 'message', listener: (event: MessageEvent<TailscaleAttachPortMessage>) => void): void
 }
 
-self.addEventListener('message', (event: MessageEvent) => {
-  if (isAttachPortMessage(event.data)) {
-    attachPort(event.data.port)
+workerScope.addEventListener('message', (event) => {
+  const data = event.data
+  if (data && typeof data === 'object' && data.t === 'tailscale-attach-port' && data.port instanceof MessagePort) {
+    attachPort(data.port)
   }
 })

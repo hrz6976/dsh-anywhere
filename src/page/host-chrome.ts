@@ -8,7 +8,7 @@
  * the Cordis UI mounts.
  */
 import type { RemoteLinkStatus } from '../remote/types.ts'
-import type { TailscaleHostKeyInfo } from '../worker/tailscale/protocol.ts'
+import type { RemoteHostKeyInfo } from '../worker/remote/protocol.ts'
 
 export interface HostChromeCallbacks {
   onSwitchToLocal(): void
@@ -21,7 +21,7 @@ export interface HostChromeController {
   setLinkStatus(status: RemoteLinkStatus): void
   showAuthUrl(title: string, description: string, url: string): void
   clearAuthUrl(): void
-  showHostKeyPrompt(info: TailscaleHostKeyInfo): void
+  showHostKeyPrompt(info: RemoteHostKeyInfo): void
   dispose(): void
 }
 

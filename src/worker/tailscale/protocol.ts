@@ -1,7 +1,7 @@
 /**
  * Typed MessagePort wire contract between the Dedicated Tailscale Worker
  * (`src/worker/tailscale/worker.ts`) and its clients (Page, local Host Worker,
- * and unkernel VM Worker).
+ * unkernel VM Worker, and Remote SSH Worker).
  */
 
 export type TailscaleIpnState =
@@ -99,43 +99,8 @@ export interface RemoteHostSecret {
   readonly attachToken?: string
 }
 
-export interface TailscaleHostKeyInfo {
-  readonly requestId: string
-  readonly host: string
-  readonly port: number
-  readonly keyType: string
-  readonly fingerprint: string
-}
-
-export interface TailscaleSshConnectOptions {
-  readonly hostId?: string
-  readonly host: string
-  readonly port?: number
-  readonly username: string
-  readonly authMethod: RemoteAuthMethod
-  readonly password?: string
-  readonly privateKeyPem?: string
-  readonly passphrase?: string
-  readonly expectedFingerprint?: string
-  readonly connectTimeoutMs?: number
-  readonly checkModeTimeoutMs?: number
-}
-
-export interface TailscaleSshConnectResult {
-  readonly connId: number
-  readonly hostKeyType: string
-  readonly hostKeyFingerprint: string
-}
-
-export interface TailscaleSshExecResult {
-  readonly stdout: string
-  readonly stderr: string
-  readonly exitCode: number
-}
-
 export interface TailscaleHttpRequestPayload {
   readonly fetchId: number
-  readonly sessionId: number
   readonly method: string
   readonly url: string
   readonly headers: readonly (readonly [string, string])[]
@@ -172,17 +137,11 @@ export type TailscaleWorkerEvent =
   | { readonly kind: 'evt'; readonly event: 'state'; readonly state: TailscaleIpnState }
   | { readonly kind: 'evt'; readonly event: 'netmap'; readonly netMap: TailscaleNetMap }
   | { readonly kind: 'evt'; readonly event: 'authUrl'; readonly url: string }
-  | { readonly kind: 'evt'; readonly event: 'sshCheckUrl'; readonly host: string; readonly banner: string; readonly url: string }
-  | { readonly kind: 'evt'; readonly event: 'hostKeyVerify'; readonly info: TailscaleHostKeyInfo }
   | { readonly kind: 'evt'; readonly event: 'wasmProgress'; readonly loaded: number; readonly total: number }
   | { readonly kind: 'evt'; readonly event: 'httpHeaders'; readonly fetchId: number; readonly headers: TailscaleHttpResponseHeaders }
   | { readonly kind: 'evt'; readonly event: 'httpChunk'; readonly fetchId: number; readonly chunk: Uint8Array }
   | { readonly kind: 'evt'; readonly event: 'httpDone'; readonly fetchId: number }
   | { readonly kind: 'evt'; readonly event: 'httpError'; readonly fetchId: number; readonly error: string }
-  | { readonly kind: 'evt'; readonly event: 'wsOpen'; readonly wsId: number }
-  | { readonly kind: 'evt'; readonly event: 'wsMessage'; readonly wsId: number; readonly data: string | Uint8Array; readonly isBinary: boolean }
-  | { readonly kind: 'evt'; readonly event: 'wsClose'; readonly wsId: number; readonly code: number; readonly reason: string }
-  | { readonly kind: 'evt'; readonly event: 'wsError'; readonly wsId: number; readonly error: string }
   | { readonly kind: 'evt'; readonly event: 'tcpConnect'; readonly streamId: number }
   | { readonly kind: 'evt'; readonly event: 'tcpData'; readonly streamId: number; readonly data: Uint8Array }
   | { readonly kind: 'evt'; readonly event: 'tcpEnd'; readonly streamId: number }

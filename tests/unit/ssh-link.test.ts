@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SshHostLink, type SshHostLinkEvent } from '../../src/remote/ssh-link.ts'
+import type { RemoteSshWorkerClient } from '../../src/worker/remote/client.ts'
 import type { TailscaleWorkerClient } from '../../src/worker/tailscale/client.ts'
 import type { RemoteHostConfig, TailscaleStatus } from '../../src/worker/tailscale/protocol.ts'
 
@@ -36,6 +37,9 @@ describe('SshHostLink', () => {
       start: vi.fn(async () => runningStatus()),
       login: vi.fn(async () => ({ ok: true as const })),
       onEvent: vi.fn(() => () => {}),
+    } as unknown as TailscaleWorkerClient
+
+    const mockRemote = {
       sshConnect: vi.fn(async () => ({
         connId: 1,
         hostKeyType: 'ssh-ed25519',
@@ -49,8 +53,7 @@ describe('SshHostLink', () => {
       sshPing: vi.fn(async () => await pingFn()),
       sshOpenHttpSession: vi.fn(async () => ({ sessionId: ++sessionCounter })),
       sshClose: vi.fn(async () => ({ closed: true as const })),
-      getHostSecret: vi.fn(async () => null),
-    } as unknown as TailscaleWorkerClient
+    } as unknown as RemoteSshWorkerClient
 
     const timers = {
       setInterval: vi.fn((fn: () => void) => { intervalCb = fn; return 1 as unknown as ReturnType<typeof setInterval> }),
@@ -59,7 +62,15 @@ describe('SshHostLink', () => {
       clearTimeout: vi.fn(() => { timeoutCb = null }),
     }
 
-    const link = new SshHostLink(mockTs, managedHost, timers)
+    const onHostKeyPinned = vi.fn(async () => {})
+    const link = new SshHostLink({
+      remote: mockRemote,
+      ts: mockTs,
+      host: managedHost,
+      transport: 'tailscale',
+      onHostKeyPinned,
+      timers,
+    })
     const events: SshHostLinkEvent[] = []
     link.onEvent((e) => { events.push(e) })
 
@@ -68,6 +79,7 @@ describe('SshHostLink', () => {
     expect(first.endpoint.port).toBe(41234)
     expect(link.status.phase).toBe('connected')
     expect(link.status.hostKeyFingerprint).toBe('SHA256:auditfp')
+    expect(onHostKeyPinned).toHaveBeenCalledWith('ssh-ed25519', 'SHA256:auditfp')
 
     // Trigger 2 missed keepalive pings -> enters reconnecting.
     pingFn = async () => { throw new Error('timeout') }
@@ -91,29 +103,40 @@ describe('SshHostLink', () => {
     await link.close()
   })
 
-  it('supports attachOnly mode without running any remote shell command', async () => {
+  it('supports attachOnly mode over Wisp without touching Tailscale or running remote shell commands', async () => {
     const attachHost: RemoteHostConfig = {
       ...managedHost,
+      host: 'ssh.example.com',
+      authMethod: 'password',
       mode: 'attachOnly',
       remotePort: 3080,
     }
     const sshExec = vi.fn()
-    const mockTs = {
-      getStatus: vi.fn(async () => runningStatus()),
-      onEvent: vi.fn(() => () => {}),
-      sshConnect: vi.fn(async () => ({ connId: 7, hostKeyType: 'ssh-ed25519', hostKeyFingerprint: 'SHA256:fp' })),
+    const sshConnect = vi.fn(async () => ({ connId: 7, hostKeyType: 'ssh-ed25519', hostKeyFingerprint: 'SHA256:fp' }))
+    const mockRemote = {
+      sshConnect,
       sshExec,
       sshPing: vi.fn(async () => true),
       sshOpenHttpSession: vi.fn(async () => ({ sessionId: 99 })),
       sshClose: vi.fn(async () => ({ closed: true as const })),
-      getHostSecret: vi.fn(async () => ({ attachToken: 'manual-token' })),
-    } as unknown as TailscaleWorkerClient
+    } as unknown as RemoteSshWorkerClient
 
-    const link = new SshHostLink(mockTs, attachHost)
+    const link = new SshHostLink({
+      remote: mockRemote,
+      host: attachHost,
+      transport: 'wisp',
+      wispUrl: 'wss://wisp.example/wisp/',
+      loadSecret: async () => ({ password: 'pw', attachToken: 'manual-token' }),
+    })
     const opened = await link.open()
     expect(opened.sessionId).toBe(99)
     expect(opened.endpoint.port).toBe(3080)
     expect(opened.endpoint.token).toBe('manual-token')
+    expect(sshConnect).toHaveBeenCalledWith(expect.objectContaining({
+      transport: 'wisp',
+      wispUrl: 'wss://wisp.example/wisp/',
+      password: 'pw',
+    }))
     expect(sshExec).not.toHaveBeenCalled()
     await link.close()
   })

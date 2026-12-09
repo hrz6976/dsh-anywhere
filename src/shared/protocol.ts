@@ -85,10 +85,13 @@ export interface DistroManifest {
   readonly onnx: {
     readonly wasm: string
   }
-  readonly tailscale?: {
+  readonly tailscale: {
     readonly wasm: string
     readonly wasmBytes: number
-    readonly wasmExecJs: string
+  }
+  readonly ssh: {
+    readonly wasm: string
+    readonly wasmBytes: number
   }
 }
 
