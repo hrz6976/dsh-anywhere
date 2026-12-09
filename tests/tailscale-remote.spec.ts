@@ -75,7 +75,10 @@ async function startLoopbackWispServer(): Promise<{ url: string; close: () => Pr
   const port = typeof addr === 'object' && addr ? addr.port : 0
   return {
     url: `ws://127.0.0.1:${String(port)}/`,
-    close: () => new Promise<void>((resolveClose) => { srv.close(() => { resolveClose() }) }),
+    close: () => new Promise<void>((resolveClose) => {
+      srv.closeAllConnections()
+      srv.close(() => { resolveClose() })
+    }),
   }
 }
 
@@ -119,11 +122,13 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
 
     // Switch active host to a missing remote host -> Remote Mode skips worker.js, tailscale-worker.js, and vfs-image.
-    requestedUrls.length = 0
     await page.evaluate(() => {
       localStorage.setItem('dsh-browser:active-host', 'remote:missing-host')
     })
-    await page.reload()
+    // Unload the Local Mode page and its dsh-host Worker before resetting the request log.
+    await page.goto('about:blank')
+    requestedUrls.length = 0
+    await page.goto('/')
 
     const banner = page.locator('#dsh-remote-host-banner')
     await expect(banner).toBeVisible()
@@ -185,8 +190,10 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
         localStorage.setItem('dsh-browser:active-host', 'remote:e2e-live-wisp')
       }, { sshPort: mockHost.info.sshPort, wispUrl: wispSrv.url })
 
+      // Unload the Local Mode page and its dsh-host Worker before recording Remote Mode requests.
+      await page.goto('about:blank')
       requestedUrls.length = 0
-      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.goto('/', { waitUntil: 'domcontentloaded' })
 
       // 1. TOFU host-key modal appears with the exact Ed25519 SHA-256 fingerprint -> click Trust.
       const modal = page.locator('#dsh-remote-host-modal')
@@ -201,11 +208,12 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
         { timeout: 20_000 },
       )
 
-      // 3. Verify zero local VM / VFS / Tailscale requests occurred.
+      // 3. Verify zero local VM / VFS / Tailscale / EasyTier requests occurred.
       expect(requestedUrls.some(u => u.includes('/dsh-browser/remote-worker.js'))).toBe(true)
       expect(requestedUrls.some(u => /\/ssh\.[a-f0-9]{16}\.wasm\.gz$/.test(new URL(u).pathname))).toBe(true)
       expect(requestedUrls.some(u => u.includes('/dsh-browser/worker.js'))).toBe(false)
       expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
+      expect(requestedUrls.some(u => u.includes('/dsh-browser/easytier-worker.js'))).toBe(false)
       expect(requestedUrls.some(u => u.includes('vfs-image.'))).toBe(false)
 
       // 4. Verify cookie-authenticated HTTP POST, patched window.fetch('/api/*'),
@@ -309,6 +317,9 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
   })
 
   test('toggles Settings → Sandbox off/on and switches Network backend preference cleanly', async ({ page }) => {
+    await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async (dialog) => {
+      await dialog.getByRole('button', { name: '继续' }).click()
+    })
     await page.goto('/')
     await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
     const addKey = page.getByRole('button', { name: '添加 API Key' })
