@@ -997,7 +997,7 @@ export async function ensureStockAlpineErofs(projectRoot: string, unkernelVersio
   mkdirSync(cacheDir, { recursive: true })
   const alpineCache = join(cacheDir, 'alpine.erofs')
   const url = `https://github.com/pithings/unkernel/releases/download/${tag}/alpine.erofs`
-  await fetchVerified(url, alpineCache, 'b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af')
+  await fetchVerified(url, alpineCache, 'dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a')
   return alpineCache
 }
 
