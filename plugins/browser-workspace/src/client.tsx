@@ -464,12 +464,16 @@ type WispMode = 'default' | 'local' | 'custom'
 const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
 
 function WispProxyRow({ prefs, onSaved }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void }) {
-  const [draft, setDraft] = useState('')
-  const { message, busy, run } = useAction()
   const saved = prefs?.wispUrl ?? null
-  const mode = wispMode(saved)
+  const [mode, setMode] = useState<WispMode>(() => wispMode(saved))
+  const [draft, setDraft] = useState(() => wispMode(saved) === 'custom' ? saved ?? '' : '')
+  const { message, busy, run } = useAction()
 
-  useEffect(() => { setDraft(wispMode(saved) === 'custom' ? saved ?? '' : '') }, [saved])
+  useEffect(() => {
+    const next = wispMode(saved)
+    setMode(next)
+    setDraft(next === 'custom' ? saved ?? '' : '')
+  }, [saved])
 
   const save = (url: string | null, okText: string): void => {
     run(async () => { onSaved(await api()!.setPreferences({ wispUrl: url })); return okText })
@@ -483,6 +487,7 @@ function WispProxyRow({ prefs, onSaved }: { prefs: HostPreferencesStatus | null;
       <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || prefs === null}
         options={[{ value: 'default', label: T.wispDefault }, { value: 'local', label: T.wispLocal }, { value: 'custom', label: T.wispCustom }]}
         onChange={(next) => {
+          setMode(next)
           if (next === 'default' && saved !== null) save(null, T.wispResetDone)
           else if (next === 'local' && saved !== WISP_LOCAL_URL) save(WISP_LOCAL_URL, T.wispLocalDone)
           else if (next === 'custom') setDraft(saved ?? '')

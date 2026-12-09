@@ -533,7 +533,7 @@ test.describe('chrome-only', () => {
       await wispInput.fill(customWispBase)
       await netRegion.getByRole('button', { name: '保存' }).click()
       await page.getByText('已保存 Wisp 代理地址').waitFor()
-      const savedNet = JSON.parse((await readText(page, '/root/.dsh/network.json')) ?? '{}') as { wispUrl?: string }
+      const savedNet = JSON.parse((await readText(page, '/root/.dsh/dsh-browser.json')) ?? '{}') as { wispUrl?: string | null }
       expect(savedNet.wispUrl).toBe(`${customWispBase}/`)
 
       await page.getByText('模型', { exact: true }).first().click()
@@ -562,12 +562,13 @@ test.describe('chrome-only', () => {
       await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(apiHitsBeforeFollowUp + 1)
       expect(nativeFailedCount).toBe(countAfterFirst)
 
-      // Verify resetting custom Wisp proxy back to built-in default removes `/root/.dsh/network.json`.
+      // Verify resetting custom Wisp proxy back to built-in default clears `wispUrl` in `/root/.dsh/dsh-browser.json`.
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
       await page.getByRole('region', { name: '网络' }).getByRole('tab', { name: '默认' }).click()
       await page.getByText('已恢复默认 Wisp 代理节点').waitFor()
-      expect(await readText(page, '/root/.dsh/network.json')).toBeNull()
+      const resetNet = JSON.parse((await readText(page, '/root/.dsh/dsh-browser.json')) ?? '{}') as { wispUrl?: string | null }
+      expect(resetNet.wispUrl).toBeNull()
     } finally {
       for (const c of wss.clients) c.terminate()
       await new Promise<void>(resolve => wss.close(() => resolve()))

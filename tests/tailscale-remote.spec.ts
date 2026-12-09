@@ -307,4 +307,74 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
       await wispSrv.close()
     }
   })
+
+  test('toggles Settings → Sandbox off/on and switches Network backend preference cleanly', async ({ page }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
+    const addKey = page.getByRole('button', { name: '添加 API Key' })
+    if (await addKey.waitFor({ timeout: 10_000 }).then(() => true, () => false)) {
+      await addKey.click()
+      await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
+      await page.getByRole('button', { name: '保存并继续' }).click()
+    }
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+
+    // Open Settings → General.
+    await page.getByText('更多').last().click()
+    await page.getByText('设置', { exact: true }).click()
+
+    // 1. Network backend selector: Wisp active, EasyTier disabled, Tailscale selectable and persists across reload.
+    const netRegion = page.getByRole('region', { name: '网络' })
+    await expect(netRegion.getByRole('tab', { name: 'EasyTier' })).toBeDisabled()
+    await netRegion.getByRole('tab', { name: 'Tailscale' }).click()
+    await expect.poll(() => page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
+      }).__DSH_BROWSER__
+      return (await api.getPreferences()).networkBackend
+    })).toBe('tailscale')
+    await netRegion.getByRole('tab', { name: 'Wisp' }).click()
+    await expect.poll(() => page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
+      }).__DSH_BROWSER__
+      return (await api.getPreferences()).networkBackend
+    })).toBe('wisp')
+
+    // 2. Sandbox switch: turning it off persists and blocks vmExec with an actionable message.
+    const sandboxRegion = page.getByRole('region', { name: '沙箱' })
+    const sandboxSwitch = sandboxRegion.getByRole('switch')
+    await expect(sandboxSwitch).toBeChecked()
+    await sandboxSwitch.click()
+    await expect(sandboxSwitch).not.toBeChecked()
+
+    const execErr = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: { vmExec(cmd: string, args?: string[]): Promise<unknown> }
+      }).__DSH_BROWSER__
+      try {
+        await api.vmExec('echo', ['hi'])
+        return null
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err)
+      }
+    })
+    expect(execErr).toMatch(/Linux sandbox is off/i)
+
+    // Persists across reload, then restore back to enabled.
+    await page.reload()
+    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    const afterReload = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: {
+          getPreferences(): Promise<{ sandbox: boolean }>
+          setPreferences(p: { sandbox: boolean }): Promise<{ sandbox: boolean }>
+        }
+      }).__DSH_BROWSER__
+      const before = (await api.getPreferences()).sandbox
+      const after = (await api.setPreferences({ sandbox: true })).sandbox
+      return { before, after }
+    })
+    expect(afterReload).toEqual({ before: false, after: true })
+  })
 })

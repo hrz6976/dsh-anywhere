@@ -93,6 +93,8 @@ jobs:
             !dist/poppler-utils.*.tar.gz
             !dist/python.*.tar.gz
             !dist/python-packages.*.tar.gz
+            !dist/ts-wasm.*.wasm.gz
+            !dist/ssh.*.wasm.gz
             !dist/ffmpeg-core.*.wasm
             !dist/ort-wasm-simd-threaded.*.jspi.wasm
           include-hidden-files: true
@@ -111,12 +113,19 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/remote-core/go.mod
+          cache-dependency-path: |
+            go/remote-core/go.sum
+            go/ssh/go.sum
       - run: npm ci
       - uses: actions/download-artifact@v8.0.1
         with:
           name: dist
           path: dist
       - run: node scripts/link-dist-assets.mjs
+      - run: (cd go/remote-core && go test -race ./...) && (cd go/ssh && go test -race ./...)
       - run: npm run test:unit
       - run: npm run test:cloudflare
 
@@ -167,6 +176,12 @@ jobs:
           name: dist
           path: dist
       - run: node scripts/link-dist-assets.mjs
+
+      - if: matrix.project == 'chrome'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/remote-core/go.mod
+          cache-dependency-path: go/remote-core/go.sum
 
       - name: Ensure Chrome
         if: matrix.project == 'chrome'
