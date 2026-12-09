@@ -9,11 +9,10 @@
  * 2. Tailnet destinations (`*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`,
  *    or any MagicDNS peer name from `netMap`) always route through Tailscale
  *    (`client.fetch(0, ...)` — full WireGuard + Go TLS, zero CORS).
- * 3. Public cross-origin HTTP(S) tries native `fetch` first (so `api.deepseek.com`
- *    and CORS-enabled APIs work directly without Tailscale). Only when the user
- *    has **explicitly opted in** (`routeBrowserFetchThroughExitNode === true` and
- *    an Exit Node is configured) are preset CORS-blocked origins or CORS/redirect
- *    failures replayed through the Tailscale Exit Node.
+ * 3. Public HTTP(S) goes to `next` (the Wisp direct-first fetch, the default
+ *    public egress) unless the user has **explicitly opted in** to the Tailscale
+ *    Exit Node (`routeBrowserFetchThroughExitNode`), in which case native fetch is
+ *    tried first and preset / CORS-blocked origins replay through the Exit Node.
  */
 import type { TailscaleWorkerClient } from './tailscale/client.ts'
 import type { TailscaleNetMap, TailscaleStatus } from './tailscale/protocol.ts'
@@ -65,6 +64,8 @@ export function isTailnetHost(hostname: string, netMap: TailscaleNetMap | null):
 
 export interface TailscaleSmartFetchDeps {
   nativeFetch: typeof fetch
+  /** Public egress used when the Exit Node is not opted in (the Wisp direct-first fetch). */
+  nextFetch: typeof fetch
   pageOrigin: string
   getClient: () => TailscaleWorkerClient | null
   getStatus: () => TailscaleStatus | null
@@ -119,10 +120,12 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
       return await client.fetch(0, input, init)
     }
 
-    const canUseExitNode = client !== null && exitNodeBrowserFetchAllowed(status)
+    if (client === null || !exitNodeBrowserFetchAllowed(status)) {
+      return await deps.nextFetch(input, init)
+    }
     const cached = originModes.get(url.origin)
 
-    if (canUseExitNode && (cached === 'tailscale' || PRESET_PROXY_ORIGINS.has(url.origin))) {
+    if ((cached === 'tailscale' || PRESET_PROXY_ORIGINS.has(url.origin))) {
       return await client.fetch(0, input, init)
     }
 
@@ -133,7 +136,7 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
     let replayBody: Uint8Array<ArrayBuffer> | undefined
     let nativeInput: RequestInfo | URL = input
     let nativeInit: RequestInit | undefined = init
-    if (canUseExitNode && reqMethod !== 'GET' && reqMethod !== 'HEAD') {
+    if (reqMethod !== 'GET' && reqMethod !== 'HEAD') {
       const rawBody = init?.body !== undefined ? init.body : (input instanceof Request ? input.body : undefined)
       if (rawBody !== undefined && rawBody !== null) {
         const buf = await new Response(rawBody).arrayBuffer()
@@ -159,12 +162,9 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
     try {
       const res = await deps.nativeFetch(nativeInput, nativeInit)
       if (reqRedirect === 'manual' && res.type === 'opaqueredirect') {
-        if (canUseExitNode) {
-          originModes.set(url.origin, 'tailscale')
-          const replayInit = replayBody ? { ...nativeInit, body: replayBody } : nativeInit
-          return await client.fetch(0, nativeInput, replayInit)
-        }
-        return res
+        originModes.set(url.origin, 'tailscale')
+        const replayInit = replayBody ? { ...nativeInit, body: replayBody } : nativeInit
+        return await client.fetch(0, nativeInput, replayInit)
       }
       if (cached === undefined) originModes.set(url.origin, 'direct')
       return res
@@ -173,12 +173,9 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
       if (signal?.aborted) throw err
       if (!(err instanceof TypeError)) throw err
 
-      if (canUseExitNode) {
-        originModes.set(url.origin, 'tailscale')
-        const replayInit = replayBody ? { ...nativeInit, body: replayBody } : nativeInit
-        return await client.fetch(0, nativeInput, replayInit)
-      }
-      throw err
+      originModes.set(url.origin, 'tailscale')
+      const replayInit = replayBody ? { ...nativeInit, body: replayBody } : nativeInit
+      return await client.fetch(0, nativeInput, replayInit)
     }
   }
 
@@ -223,11 +220,13 @@ export function resetTailscaleFetchCache(): void {
   installedClearCache?.()
 }
 
-export function installTailscaleFetch(): void {
-  const nativeFetch = globalThis.fetch.bind(globalThis)
+/** Layer the Tailscale overlay over the already-installed (Wisp) `globalThis.fetch`. */
+export function installTailscaleFetch(nativeFetch: typeof fetch): void {
+  const nextFetch = globalThis.fetch
   const pageOrigin = typeof self !== 'undefined' && self.location?.origin ? self.location.origin : ''
   const smart = createTailscaleSmartFetch({
     nativeFetch,
+    nextFetch,
     pageOrigin,
     getClient: () => activeClient,
     getStatus: () => activeStatus,

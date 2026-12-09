@@ -14,5 +14,10 @@ export default defineConfig({
     include: ['tests/unit/**/*.test.ts'],
     testTimeout: 120_000,
     hookTimeout: 120_000,
+    server: {
+      deps: {
+        external: [/^@mercuryworkshop\/epoxy-tls/],
+      },
+    },
   },
 })

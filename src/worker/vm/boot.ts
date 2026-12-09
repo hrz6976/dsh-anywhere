@@ -26,6 +26,8 @@ import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
 import type { UnkernelTailscalePortMessage } from './unkernel-worker.ts'
+import type { TailscaleWorkerClient } from '../tailscale/client.ts'
+import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -38,14 +40,24 @@ export function setVmMemoryMiB(value: number): void {
 
 let store: OpfsVfs | undefined
 let imageStore: MemoryVfs | undefined
-let vmTailscalePort: MessagePort | null = null
+let vmTailscale: TailscaleWorkerClient | null = null
+let kernelWorker: Worker | null = null
 const imageReady = Promise.withResolvers<MemoryVfs>()
 
-export function setVmTailscalePort(port: MessagePort | null): void {
-  if (vmTailscalePort && vmTailscalePort !== port) {
-    try { vmTailscalePort.close() } catch { /* ignore */ }
-  }
-  vmTailscalePort = port
+/**
+ * Share the Tailscale node with the VM. The kernel worker routes tailnet traffic (and all traffic
+ * while an Exit Node is selected) to it; everything else keeps using Wisp. Attaching never
+ * restarts the VM: a running kernel worker receives a fresh port immediately.
+ */
+export function setVmTailscaleClient(client: TailscaleWorkerClient | null): void {
+  vmTailscale = client
+  if (kernelWorker !== null) void sendTailscalePort(kernelWorker)
+}
+
+async function sendTailscalePort(w: Worker): Promise<void> {
+  const port = vmTailscale !== null ? await vmTailscale.createPort().catch(() => null) : null
+  const msg: UnkernelTailscalePortMessage = { t: 'dsh-tailscale-port', port }
+  w.postMessage(msg, port !== null ? [port] : [])
 }
 
 export function setVmStore(vfs: OpfsVfs): void {
@@ -224,10 +236,12 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
 }
 
 function buildNetSpec(): NetSpec {
+  const wispUrl = getEffectiveWispUrl()
   return {
     kind: 'net',
     backend: {
-      kind: 'tailscale-port',
+      kind: 'dsh-routed',
+      wispServers: wispUrl === '' ? [] : [wispUrl],
       routes: {
         'registry.npmjs.org': 'https://registry.npmjs.org',
         'pypi.org': 'https://pypi.org',
@@ -240,12 +254,8 @@ function spawnDshUnkernelWorker(): WorkerEndpoint {
   const buildQuery = new URL(import.meta.url).search
   const workerUrl = new URL(`./unkernel-worker.js${buildQuery}`, import.meta.url)
   const w = new Worker(workerUrl, { type: 'module', name: 'unkernel' })
-  if (vmTailscalePort !== null) {
-    const port = vmTailscalePort
-    vmTailscalePort = null
-    const msg: UnkernelTailscalePortMessage = { t: 'dsh-tailscale-port', port }
-    w.postMessage(msg, [port])
-  }
+  kernelWorker = w
+  if (vmTailscale !== null) void sendTailscalePort(w)
   return {
     post: (msg, transfer) => { w.postMessage(msg, transfer ?? []) },
     listen(h) {
@@ -256,7 +266,10 @@ function spawnDshUnkernelWorker(): WorkerEndpoint {
         h.error(new Error(e.message || 'the kernel worker failed to start'))
       })
     },
-    terminate: () => { w.terminate() },
+    terminate: () => {
+      if (kernelWorker === w) kernelWorker = null
+      w.terminate()
+    },
   }
 }
 

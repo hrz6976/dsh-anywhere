@@ -13,6 +13,7 @@ import type {
   TailscaleSshConnectOptions,
   TailscaleSshConnectResult,
   TailscaleSshExecResult,
+  TailscaleStartOptions,
   TailscaleStatus,
   TailscaleWorkerEvent,
   TailscaleWorkerOutbound,
@@ -291,7 +292,7 @@ export class TailscaleWorkerClient {
     })
   }
 
-  start(config?: Partial<TailscaleNodeConfig>): Promise<TailscaleStatus> {
+  start(config?: TailscaleStartOptions): Promise<TailscaleStatus> {
     return this.call<TailscaleStatus>('start', config).then((s) => {
       this.lastStatus = s
       return s
@@ -322,6 +323,11 @@ export class TailscaleWorkerClient {
       this.lastStatus = s
       return s
     })
+  }
+
+  /** A new port attached to the same Tailscale node, transferable to another worker. */
+  createPort(): Promise<MessagePort> {
+    return this.call('createPort')
   }
 
   flush(): Promise<{ flushed: true }> {

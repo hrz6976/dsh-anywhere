@@ -29,7 +29,7 @@ import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWor
 import type {
   RemoteHostConfig,
   RemoteHostSecret,
-  TailscaleNodeConfig,
+  TailscaleStartOptions,
   TailscaleStatus,
   TailscaleWorkerEvent,
 } from '../worker/tailscale/protocol.ts'
@@ -81,6 +81,42 @@ function ensureTailscaleWorker(): { worker: Worker; client: TailscaleWorkerClien
   tailscaleWorker = tsWorker
   tailscaleClient = tsClient
   return { worker: tsWorker, client: tsClient }
+}
+
+const IDLE_TAILSCALE_STATUS: TailscaleStatus = { phase: 'idle', ipnState: 'NoState', netMap: null, authUrl: null, config: {}, error: null }
+
+function setTailscaleAutostart(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(TAILSCALE_AUTOSTART_KEY, '1')
+    else localStorage.removeItem(TAILSCALE_AUTOSTART_KEY)
+  } catch { /* ignore */ }
+}
+
+/** Page API for the shared Tailscale node. `attach` runs before the node is first used (Local Mode hands it to `dsh-host`). */
+function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
+  const ready = async (): Promise<TailscaleWorkerClient> => {
+    const { client } = ensureTailscaleWorker()
+    await attach()
+    return client
+  }
+  return {
+    getStatus: async (): Promise<TailscaleStatus> => await tailscaleClient?.getStatus() ?? IDLE_TAILSCALE_STATUS,
+    start: async (cfg?: TailscaleStartOptions): Promise<TailscaleStatus> => {
+      setTailscaleAutostart(true)
+      return await (await ready()).start(cfg)
+    },
+    login: async () => await (await ready()).login(),
+    logout: async (): Promise<{ ok: true }> => {
+      setTailscaleAutostart(false)
+      return await tailscaleClient?.logout() ?? { ok: true }
+    },
+    setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean; routeBrowserFetchThroughExitNode?: boolean }) =>
+      await (await ready()).setPrefs(prefs),
+    onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
+      tailscaleListeners.add(listener)
+      return () => { tailscaleListeners.delete(listener) }
+    },
+  }
 }
 
 function switchHost(ref: ActiveHostRef): void {
@@ -153,17 +189,7 @@ if (activeHost.kind === 'remote') {
     }
   })
 
-  const tailscaleApi = {
-    getStatus: () => tsClient.getStatus(),
-    start: (cfg?: Partial<TailscaleNodeConfig>) => tsClient.start(cfg),
-    login: () => tsClient.login(),
-    logout: () => tsClient.logout(),
-    setPrefs: (prefs: { exitNodeId?: string; routeAll?: boolean; routeBrowserFetchThroughExitNode?: boolean }) => tsClient.setPrefs(prefs),
-    onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
-      tailscaleListeners.add(listener)
-      return () => { tailscaleListeners.delete(listener) }
-    },
-  }
+  const tailscaleApi = createTailscaleApi()
 
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     hostMode: 'remote' as const,
@@ -234,26 +260,20 @@ if (activeHost.kind === 'remote') {
   }
 
   const config = resolveHostConfig()
-  let tailscaleAttachedToHost = false
-
   const autoStartTailscale = (() => {
     try { return localStorage.getItem(TAILSCALE_AUTOSTART_KEY) === '1' } catch { return false }
   })()
-
-  const initialTailscalePorts = autoStartTailscale
+  let tailscaleAttachedToHost = autoStartTailscale
+  const initialTailscalePort = autoStartTailscale
     ? (() => {
         const { worker: tsW, client: tsC } = ensureTailscaleWorker()
-        tailscaleAttachedToHost = true
         void tsC.start().catch(() => {})
-        return {
-          tailscaleFetchPort: createAttachedTailscalePort(tsW),
-          tailscaleVmPort: createAttachedTailscalePort(tsW),
-        }
+        return createAttachedTailscalePort(tsW)
       })()
     : undefined
 
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
-  const ctrl = createControlClient(worker, config, initialTailscalePorts)
+  const ctrl = createControlClient(worker, config, initialTailscalePort)
   const api = createBrowserApi(ctrl)
   const progress = trackBoot(ctrl, worker, () => {
     registerServiceWorker(async () => { await api.flush() })
@@ -273,51 +293,11 @@ if (activeHost.kind === 'remote') {
   })
   const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)
 
-  async function ensureTailscaleAttached(restartVmIfRunning = false): Promise<TailscaleWorkerClient> {
-    const { worker: tsW, client: tsC } = ensureTailscaleWorker()
-    if (!tailscaleAttachedToHost) {
-      tailscaleAttachedToHost = true
-      const fetchPort = createAttachedTailscalePort(tsW)
-      const vmPort = createAttachedTailscalePort(tsW)
-      await api.setTailscalePorts(fetchPort, vmPort, restartVmIfRunning)
-    }
-    return tsC
-  }
-
-  const tailscaleApi = {
-    getStatus: async (): Promise<TailscaleStatus> => {
-      if (tailscaleClient === null) {
-        return { phase: 'idle', ipnState: 'NoState', netMap: null, authUrl: null, config: {}, error: null }
-      }
-      return await tailscaleClient.getStatus()
-    },
-    start: async (cfg?: Partial<TailscaleNodeConfig>): Promise<TailscaleStatus> => {
-      try { localStorage.setItem(TAILSCALE_AUTOSTART_KEY, '1') } catch { /* ignore */ }
-      const tsC = await ensureTailscaleAttached(true)
-      return await tsC.start(cfg)
-    },
-    login: async (): Promise<{ ok: true }> => {
-      const tsC = await ensureTailscaleAttached(false)
-      return await tsC.login()
-    },
-    logout: async (): Promise<{ ok: true }> => {
-      try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
-      if (tailscaleClient === null) return { ok: true }
-      return await tailscaleClient.logout()
-    },
-    setPrefs: async (prefs: {
-      exitNodeId?: string
-      routeAll?: boolean
-      routeBrowserFetchThroughExitNode?: boolean
-    }): Promise<TailscaleStatus> => {
-      const tsC = await ensureTailscaleAttached(false)
-      return await tsC.setPrefs(prefs)
-    },
-    onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
-      tailscaleListeners.add(listener)
-      return () => { tailscaleListeners.delete(listener) }
-    },
-  }
+  const tailscaleApi = createTailscaleApi(async () => {
+    if (tailscaleAttachedToHost) return
+    tailscaleAttachedToHost = true
+    await api.setTailscalePort(createAttachedTailscalePort(ensureTailscaleWorker().worker))
+  })
 
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,

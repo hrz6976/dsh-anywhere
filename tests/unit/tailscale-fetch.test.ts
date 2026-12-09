@@ -71,20 +71,22 @@ describe('tailscale-fetch host classification', () => {
 })
 
 describe('createTailscaleSmartFetch', () => {
-  it('routes tailnet hosts through Tailscale and keeps loopback & CORS-enabled public hosts direct', async () => {
+  it('routes tailnet hosts through Tailscale, loopback native, and public hosts to the Wisp egress', async () => {
     const nativeFetch = vi.fn(async (input: RequestInfo | URL) => new Response(`native:${String(input)}`, { status: 200 }))
+    const wispFetch = vi.fn(async (input: RequestInfo | URL) => new Response(`wisp:${String(input)}`, { status: 200 }))
     const tsFetch = vi.fn(async (_sid: number, input: RequestInfo | URL) => new Response(`ts:${String(input)}`, { status: 200 }))
     const status = runningStatus()
 
     const smart = createTailscaleSmartFetch({
       nativeFetch: nativeFetch as unknown as typeof fetch,
+      nextFetch: wispFetch as unknown as typeof fetch,
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
     })
 
     expect(await (await smart.fetch('http://127.0.0.1:8080/health')).text()).toBe('native:http://127.0.0.1:8080/health')
-    expect(await (await smart.fetch('https://api.deepseek.com/v1/models')).text()).toBe('native:https://api.deepseek.com/v1/models')
+    expect(await (await smart.fetch('https://api.deepseek.com/v1/models')).text()).toBe('wisp:https://api.deepseek.com/v1/models')
     expect(await (await smart.fetch('http://devbox:3080/api/ping')).text()).toBe('ts:http://devbox:3080/api/ping')
     expect(await (await smart.fetch('http://100.64.0.42:8080/')).text()).toBe('ts:http://100.64.0.42:8080/')
     expect(await (await smart.fetch('https://[fd7a:115c:a1e0::42]/status')).text()).toBe('ts:https://[fd7a:115c:a1e0::42]/status')
@@ -93,18 +95,20 @@ describe('createTailscaleSmartFetch', () => {
 
   it('requires explicit opt-in before routing CORS-blocked public fetches through an Exit Node', async () => {
     const nativeFetch = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+    const wispFetch = vi.fn(async () => new Response('via-wisp', { status: 200 }))
     const tsFetch = vi.fn(async () => new Response('via-exit', { status: 200 }))
 
-    // Exit Node selected, but routeBrowserFetchThroughExitNode is false (default) -> does NOT silently tunnel.
+    // Exit Node selected, but not opted in for browser fetches -> public traffic stays on Wisp.
     let status = runningStatus({ exitNodeId: 'peer-1', routeAll: true, routeBrowserFetchThroughExitNode: false })
     const smart = createTailscaleSmartFetch({
       nativeFetch: nativeFetch as unknown as typeof fetch,
+      nextFetch: wispFetch as unknown as typeof fetch,
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
     })
 
-    await expect(smart.fetch('https://nocors.example/data')).rejects.toThrow(TypeError)
+    expect(await (await smart.fetch('https://nocors.example/data')).text()).toBe('via-wisp')
     expect(tsFetch).not.toHaveBeenCalled()
 
     // Once user explicitly enables Exit Node browser fetch, CORS-failed POST replays body and caches origin.
@@ -125,6 +129,7 @@ describe('createTailscaleSmartFetch', () => {
   it('throws an actionable error when reaching a tailnet host while disconnected', async () => {
     const smart = createTailscaleSmartFetch({
       nativeFetch: vi.fn() as unknown as typeof fetch,
+      nextFetch: vi.fn() as unknown as typeof fetch,
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => null,
       getStatus: () => null,

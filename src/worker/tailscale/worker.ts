@@ -26,6 +26,7 @@ import {
   type TailscaleSshConnectOptions,
   type TailscaleSshConnectResult,
   type TailscaleSshExecResult,
+  type TailscaleStartOptions,
   type TailscaleStatus,
   type TailscaleWorkerEvent,
   type TailscaleWorkerOutbound,
@@ -336,9 +337,10 @@ async function ensureWasmRuntimeLoaded(): Promise<void> {
   await wasmReadyPromise
 }
 
-async function startNode(overrides?: Partial<TailscaleNodeConfig>): Promise<TailscaleStatus> {
+async function startNode(options?: TailscaleStartOptions): Promise<TailscaleStatus> {
   const store = await getStore()
-  if (overrides !== undefined) {
+  const { authKey = '', ...overrides } = options ?? {}
+  if (options !== undefined) {
     currentConfig = await store.setConfig(overrides)
   } else {
     currentConfig = store.getConfig()
@@ -359,7 +361,7 @@ async function startNode(overrides?: Partial<TailscaleNodeConfig>): Promise<Tail
   const created = globals.__tsWasmCreateNode!({
     stateStorage: store.asGoStateStorage(),
     controlURL: currentConfig.controlURL ?? '',
-    authKey: currentConfig.authKey ?? '',
+    authKey,
     hostname: currentConfig.hostname || 'dsh-browser',
     ephemeral: currentConfig.ephemeral ?? false,
   })
@@ -383,7 +385,7 @@ async function startNode(overrides?: Partial<TailscaleNodeConfig>): Promise<Tail
       broadcast({ kind: 'evt', event: 'state', state })
       broadcastStatus()
       // Match tsconnect: on fresh state with an authKey, NeedsLogin requires StartLoginInteractive.
-      if (state === 'NeedsLogin' && currentConfig.authKey && !autoLoginTriggered) {
+      if (state === 'NeedsLogin' && authKey && !autoLoginTriggered) {
         autoLoginTriggered = true
         created.login()
       }
@@ -443,11 +445,18 @@ function abortAllActiveStreams(): void {
 async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promise<unknown> {
   const store = await getStore()
   switch (req.op) {
+    case 'createPort': {
+      // A fresh client port for another worker (e.g. each unkernel VM boot).
+      const channel = new MessageChannel()
+      attachPort(channel.port2)
+      return channel.port1
+    }
+
     case 'getStatus':
       return snapshotStatus()
 
     case 'start':
-      return await startNode(req.payload as Partial<TailscaleNodeConfig> | undefined)
+      return await startNode(req.payload as TailscaleStartOptions | undefined)
 
     case 'login':
       requireNode().login()
@@ -800,7 +809,9 @@ function attachPort(port: MessagePort): void {
     const req = event.data
     if (req?.kind !== 'req' || typeof req.id !== 'number') return
     handleRequest(port, req).then(
-      (result) => { send(port, { kind: 'res', id: req.id, ok: true, result }) },
+      (result) => {
+        send(port, { kind: 'res', id: req.id, ok: true, result }, result instanceof MessagePort ? [result] : undefined)
+      },
       (error: unknown) => {
         send(port, {
           kind: 'res',

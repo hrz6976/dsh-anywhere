@@ -5,14 +5,15 @@
  *
  * - General → Data: upload a ZIP as a new workspace, export a workspace as ZIP, clear this
  *   browser's data.
- * - General → Network: Wisp proxy server (default, local or custom).
+ * - General → Network: Wisp proxy server (default public egress) and the optional Tailscale overlay.
+ * - General → Remote hosts: run the UI against a `dsh web` on another machine over SSH.
  * - Overlay: when a sign-in redirect lands on a loopback address nothing listens on (GitHub Pages,
  *   Home Screen app), a native modal asks for that address and finishes the sign-in.
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -78,7 +79,10 @@ interface RemoteLinkStatus {
 }
 type ActiveHostRef = { kind: 'local' } | { kind: 'remote'; hostId: string }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
+interface NetworkConfigStatus { customWispUrl: string | null; effectiveWispUrl: string; defaultWispUrl: string }
 interface BrowserApi {
+  getNetworkConfig(): Promise<NetworkConfigStatus>
+  setNetworkConfig(wispUrl: string | null): Promise<NetworkConfigStatus>
   hostMode?: 'local' | 'remote'
   activeHost?: ActiveHostRef
   switchHost?: (ref: ActiveHostRef) => void
@@ -117,6 +121,9 @@ interface Workspaces {
 
 const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: BrowserApi }).__DSH_BROWSER__
 
+const WISP_LOCAL_URL = 'ws://127.0.0.1:5001/'
+const WISP_LOCAL_COMMAND = 'npx -p @mercuryworkshop/wisp-js wisp-js-server'
+
 const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const T = zh
   ? {
@@ -134,6 +141,14 @@ const T = zh
       jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
       gotIt: '知道了',
       networkGroup: '网络',
+      wispTitle: 'Wisp 代理服务器',
+      wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发。',
+      wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
+      wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
+      wispSave: '保存',
+      wispSaved: '已保存 Wisp 代理地址',
+      wispLocalDone: '已切换到本地 Wisp 代理',
+      wispResetDone: '已恢复默认 Wisp 代理节点',
       tsTitle: 'Tailscale 网络',
       tsDesc: '连接你的 Tailscale tailnet，访问局域网/远程主机、Exit Node 出口及远程 SSH 后端。',
       tsConnect: '连接 Tailscale',
@@ -183,6 +198,14 @@ const T = zh
       jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
       gotIt: 'Got it',
       networkGroup: 'Network',
+      wispTitle: 'Wisp proxy server',
+      wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy.',
+      wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
+      wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
+      wispSave: 'Save',
+      wispSaved: 'Saved Wisp proxy URL',
+      wispLocalDone: 'Switched to the local Wisp proxy',
+      wispResetDone: 'Restored built-in Wisp proxy',
       tsTitle: 'Tailscale network',
       tsDesc: 'Join your Tailscale tailnet for private peer access, Exit Node egress, and remote SSH backends.',
       tsConnect: 'Connect Tailscale',
@@ -502,8 +525,67 @@ function TailscaleNetworkRows() {
   )
 }
 
+// ── General → Network row (Wisp proxy server) ───────────────────────────────
+type WispMode = 'default' | 'local' | 'custom'
+const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
+
+function WispProxyRow() {
+  const [net, setNet] = useState<NetworkConfigStatus | null>(null)
+  const [mode, setMode] = useState<WispMode>('default')
+  const [draft, setDraft] = useState('')
+  const { message, busy, run } = useAction()
+
+  const show = (status: NetworkConfigStatus): void => {
+    setNet(status)
+    setMode(wispMode(status.customWispUrl))
+    setDraft(wispMode(status.customWispUrl) === 'custom' ? status.customWispUrl ?? '' : '')
+  }
+  useEffect(() => { void api()?.getNetworkConfig().then(show, () => {}) }, [])
+
+  const save = (url: string | null, okText: string): void => {
+    run(async () => {
+      try { show(await api()!.setNetworkConfig(url)) }
+      catch (error) { if (net !== null) show(net); throw error }
+      return okText
+    })
+  }
+  const saved = net?.customWispUrl ?? null
+  const trimmed = draft.trim()
+  const dirty = trimmed !== '' && trimmed !== saved
+  const saveDraft = (): void => { if (dirty && !busy) save(trimmed, T.wispSaved) }
+
+  return (
+    <Row heading={T.wispTitle} description={T.wispDesc} message={message}>
+      <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || net === null}
+        options={[{ value: 'default', label: T.wispDefault }, { value: 'local', label: T.wispLocal }, { value: 'custom', label: T.wispCustom }]}
+        onChange={(next) => {
+          setMode(next)
+          if (next === 'default' && saved !== null) save(null, T.wispResetDone)
+          else if (next === 'local' && saved !== WISP_LOCAL_URL) save(WISP_LOCAL_URL, T.wispLocalDone)
+        }} />
+      {mode === 'default' ? null : (
+        <div id={`dsh-browser-wisp-${mode}-panel`} role="tabpanel" aria-labelledby={`dsh-browser-wisp-${mode}`} style={{ flex: '1 1 100%' }}>
+          {mode === 'local'
+            ? <div style={desc}>{T.wispLocalHint}</div>
+            : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: 460 }}>
+                <Input type="url" inputMode="url" aria-label={T.wispTitle} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  value={draft} placeholder="wss://wisp.example.com/"
+                  onChange={(e) => { setDraft(e.currentTarget.value) }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') saveDraft() }}
+                  style={{ flex: 1, minWidth: 180 }} />
+                <Button variant="outline" disabled={busy || !dirty} onClick={saveDraft}>{busy ? T.working : T.wispSave}</Button>
+              </div>
+            )}
+        </div>
+      )}
+    </Row>
+  )
+}
+
 function NetworkGroup() {
-  return <TailscaleNetworkRows />
+  // Remote Mode has no local dsh-host, hence no Wisp settings of its own.
+  return <>{api()?.getNetworkConfig ? <WispProxyRow /> : null}<TailscaleNetworkRows /></>
 }
 
 // ── General → Remote Hosts group (Tailscale SSH backends) ───────────────────

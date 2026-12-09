@@ -46,12 +46,16 @@ export interface TailscaleNetMap {
 export interface TailscaleNodeConfig {
   readonly controlURL?: string
   readonly hostname?: string
-  readonly authKey?: string
   readonly ephemeral?: boolean
   readonly exitNodeId?: string
   readonly routeAll?: boolean
   /** Explicit opt-in: route CORS-blocked public browser fetches through the selected Exit Node. */
   readonly routeBrowserFetchThroughExitNode?: boolean
+}
+
+/** Options for starting the node. `authKey` is used once for registration and never persisted. */
+export interface TailscaleStartOptions extends Partial<TailscaleNodeConfig> {
+  readonly authKey?: string
 }
 
 export type TailscaleWorkerPhase =

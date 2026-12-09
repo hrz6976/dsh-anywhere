@@ -132,7 +132,7 @@ export class SshHostLink {
     if (st.ipnState === 'Running') return
 
     this.setStatus('tailscaleStarting', 'Connecting to Tailscale tailnet…')
-    if (st.ipnState === 'NeedsLogin' && !st.config.authKey) {
+    if (st.ipnState === 'NeedsLogin' && !st.authUrl) {
       await this.ts.login()
     }
 
@@ -147,7 +147,7 @@ export class SshHostLink {
           if (evt.status.phase === 'locked-by-other-tab' || evt.status.phase === 'error') {
             unsub()
             reject(new Error(evt.status.error ?? 'Tailscale failed to start'))
-          } else if (evt.status.ipnState === 'NeedsLogin' && !evt.status.config.authKey && !evt.status.authUrl) {
+          } else if (evt.status.ipnState === 'NeedsLogin' && !evt.status.authUrl) {
             void this.ts.login().catch(() => {})
           } else if (evt.status.ipnState === 'Running') {
             unsub()

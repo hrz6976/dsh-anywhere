@@ -1,7 +1,7 @@
 /** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
 import { autoMemoryMiB } from '../../vendor/unkernel/js/web/memory.ts'
 import type {
-  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, StorageStatus, WorkspaceFile,
+  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, NetworkConfigStatus, StorageStatus, WorkspaceFile,
 } from '../shared/protocol.ts'
 
 export interface ControlClient {
@@ -12,7 +12,7 @@ export interface ControlClient {
 export function createControlClient(
   worker: Worker,
   config: BrowserHostConfig,
-  initialPorts?: { tailscaleFetchPort?: MessagePort; tailscaleVmPort?: MessagePort },
+  tailscalePort?: MessagePort,
 ): ControlClient {
   const channel = new MessageChannel()
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
@@ -38,13 +38,9 @@ export function createControlClient(
     port: channel.port2,
     config,
     memoryMiB: autoMemoryMiB().mib,
-    ...(initialPorts?.tailscaleFetchPort ? { tailscaleFetchPort: initialPorts.tailscaleFetchPort } : {}),
-    ...(initialPorts?.tailscaleVmPort ? { tailscaleVmPort: initialPorts.tailscaleVmPort } : {}),
+    ...(tailscalePort ? { tailscalePort } : {}),
   }
-  const transfer: Transferable[] = [channel.port2]
-  if (initialPorts?.tailscaleFetchPort) transfer.push(initialPorts.tailscaleFetchPort)
-  if (initialPorts?.tailscaleVmPort) transfer.push(initialPorts.tailscaleVmPort)
-  worker.postMessage(handshake, transfer)
+  worker.postMessage(handshake, tailscalePort ? [channel.port2, tailscalePort] : [channel.port2])
 
   return {
     call<T>(op: string, payload?: unknown, xfer?: Transferable[]): Promise<T> {
@@ -74,8 +70,9 @@ export function createBrowserApi(ctrl: ControlClient) {
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
-    setTailscalePorts: (fetchPort: MessagePort, vmPort: MessagePort, restartVmIfRunning = false) =>
-      ctrl.call<{ attached: boolean }>('setTailscalePorts', { fetchPort, vmPort, restartVmIfRunning }, [fetchPort, vmPort]),
+    setTailscalePort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setTailscalePort', { port }, [port]),
+    getNetworkConfig: () => ctrl.call<NetworkConfigStatus>('getNetworkConfig'),
+    setNetworkConfig: (wispUrl: string | null) => ctrl.call<NetworkConfigStatus>('setNetworkConfig', { wispUrl }),
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean

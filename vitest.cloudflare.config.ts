@@ -10,6 +10,9 @@ export default defineConfig({
             main: './src/edge/worker.js',
             miniflare: {
               compatibilityDate: '2026-11-01',
+              durableObjects: {
+                WISP: { className: 'WispContainer', useSQLite: true },
+              },
               assets: {
                 directory: './dist',
                 binding: 'ASSETS',
@@ -17,12 +20,22 @@ export default defineConfig({
                   has_user_worker: true,
                 },
               },
+              bindings: {
+                WISP_DISABLED: '0',
+              },
             },
           }),
         ],
         test: {
           name: 'cloudflare-worker',
           include: ['tests/cloudflare/worker.test.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'wisp-container',
+          environment: 'node',
+          include: ['tests/cloudflare/wisp-container.test.ts'],
         },
       },
     ],

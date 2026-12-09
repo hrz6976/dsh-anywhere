@@ -200,6 +200,10 @@ async function packLinuxVmAssets() {
   const kernelWasmPath = join(vmDir, kernelName)
   writeFileSync(kernelWasmPath, upKernel)
 
+  const epoxyJsSrc = fileURLToPath(import.meta.resolve('@mercuryworkshop/epoxy-tls/minimal-epoxy'))
+  const epoxyWasmSrc = join(dirname(epoxyJsSrc), 'epoxy.wasm')
+  copyFileSync(epoxyWasmSrc, join(vmDir, 'epoxy.wasm'))
+
   // Hard links give the local preview and CI artifact the same URLs as R2 without
   // unpacking or copying the payloads. Wrangler excludes exactly these keys.
   function publish(file: string, name: string, digest: string) {
@@ -344,6 +348,7 @@ copyFileSync(join(PLUGIN_DIR, 'lib/client.js'), join(outAssetDir, 'browser-works
 const buildDigest = createHash('sha256')
   .update(readFileSync(imageOut))
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
+  .update(readFileSync(join(DIST_DIR, 'vm/epoxy.wasm')))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
   .update(readFileSync(join(outAssetDir, 'unkernel-worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))

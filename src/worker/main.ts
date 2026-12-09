@@ -22,8 +22,10 @@ import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME } from './opfs-vfs.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmStore, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
+import { TailscaleWorkerClient } from './tailscale/client.ts'
+import { attachTailscaleFetchClient, installTailscaleFetch, resetTailscaleFetchCache } from './tailscale-fetch.ts'
 import {
   getNetworkConfigStatus,
   installWispFallbackFetch,
@@ -39,7 +41,16 @@ installTimerGlobals()
 installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
-installTailscaleFetch()
+// Public egress is Wisp (direct-first); the optional Tailscale overlay is layered on top.
+const nativeFetch = globalThis.fetch.bind(globalThis)
+installWispFallbackFetch()
+installTailscaleFetch(nativeFetch)
+
+function attachTailscale(port: MessagePort): void {
+  const client = new TailscaleWorkerClient(port)
+  attachTailscaleFetchClient(client)
+  setVmTailscaleClient(client)
+}
 
 let host: WorkerHost | undefined
 let controlPort: MessagePort | undefined
@@ -67,6 +78,7 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
         disk.chmodSync(wrapper, 0o755)
       }
     }
+    loadNetworkConfigState(disk)
     setVmStore(disk)
     return disk
   } catch (error) {
@@ -92,23 +104,24 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'storageStatus':
       return { backend: disk.backend, usage: disk.usage() }
     case 'resetStorage':
+      resetNetworkConfigState()
       resetTailscaleFetchCache()
       await resetLinuxVmData()
       await disk.clear()
       return { reset: true, backend: disk.backend }
-    case 'setTailscalePorts': {
-      const { fetchPort, vmPort, restartVmIfRunning } = (req.payload ?? {}) as {
-        fetchPort?: MessagePort
-        vmPort?: MessagePort
-        restartVmIfRunning?: boolean
-      }
-      if (fetchPort instanceof MessagePort) {
-        attachTailscaleFetchClient(new TailscaleWorkerClient(fetchPort))
-      }
-      if (vmPort instanceof MessagePort) {
-        setVmTailscalePort(vmPort)
-        if (restartVmIfRunning) await stopLinuxVm()
-      }
+    case 'getNetworkConfig':
+      return getNetworkConfigStatus()
+    case 'setNetworkConfig': {
+      const { wispUrl } = (req.payload ?? {}) as { wispUrl?: string | null }
+      const { status, changed } = setNetworkConfigState(requireVfs(), wispUrl)
+      await disk.flush()
+      if (changed) await stopLinuxVm()
+      return status
+    }
+    case 'setTailscalePort': {
+      const { port } = (req.payload ?? {}) as { port?: MessagePort }
+      if (!(port instanceof MessagePort)) throw new Error('setTailscalePort needs a MessagePort')
+      attachTailscale(port)
       return { attached: true }
     }
     case 'vmStatus':
@@ -234,14 +247,9 @@ self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
 
   if (isControlHandshake(data)) {
-    const { port, config, tailscaleFetchPort, tailscaleVmPort } = data
+    const { port, config, tailscalePort } = data
     setVmMemoryMiB(data.memoryMiB)
-    if (tailscaleFetchPort instanceof MessagePort) {
-      attachTailscaleFetchClient(new TailscaleWorkerClient(tailscaleFetchPort))
-    }
-    if (tailscaleVmPort instanceof MessagePort) {
-      setVmTailscalePort(tailscaleVmPort)
-    }
+    if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
     controlPort = port
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)

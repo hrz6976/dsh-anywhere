@@ -132,7 +132,7 @@ sw.addEventListener('fetch', (event) => {
     return
   }
   if (!url.href.startsWith(sw.registration.scope)) return
-  if (url.pathname === '/oauth/callback') return
+  if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
 
   // Proxy remote-only third-party plugin assets via the requesting client's Tailscale tunnel;
   // never persist remote host assets into the local static CacheStorage.

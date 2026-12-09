@@ -76,9 +76,13 @@ const workerPlugins = [
   },
 ]
 
+const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
 const DISTROS_ORIGIN = /^https?:\/\//i.test(process.env.DSH_DISTROS_BASE ?? '')
   ? new URL(process.env.DSH_DISTROS_BASE!).origin
   : ''
+const define = {
+  __DSH_RELAY__: JSON.stringify(RELAY),
+}
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
 const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
 
@@ -97,6 +101,7 @@ export default defineConfig([
     clean: false,
     deps: { alwaysBundle: [/.*/], onlyBundle: false },
     plugins: workerPlugins,
+    define,
     outputOptions: { codeSplitting: false },
   },
   // 1a. Dedicated unkernel Linux VM Worker (zero-patch tailscale-port NetBackend extension)
@@ -189,6 +194,7 @@ export default defineConfig([
     clean: false,
     deps: { alwaysBundle: [/.*/], onlyBundle: false },
     plugins: [runtimeAliasPlugin, unkernelAliasPlugin],
+    define,
     outputOptions: { codeSplitting: false },
   },
   // 3. Service Worker template (Workbox injects `self.__WB_MANIFEST` in scripts/pack-dist.ts)
