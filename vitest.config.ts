@@ -6,6 +6,7 @@ export default defineConfig({
     tsconfigPaths: true,
     alias: {
       '#unkernel': fileURLToPath(new URL('./vendor/unkernel/js', import.meta.url)),
+      '#easytier-runtime': fileURLToPath(new URL('./vendor/easytier/easytier-js/runtime/src', import.meta.url)),
     },
   },
   test: {

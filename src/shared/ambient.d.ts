@@ -78,3 +78,65 @@ declare module '#unkernel/web/cpu.ts' {
 declare module '#unkernel/web/usb.ts' {
   export const openWebUsbByKey: unknown
 }
+
+declare module '#easytier-runtime/wasi-clock.ts' {
+  export class WasiClock {
+    constructor(memory: () => WebAssembly.Memory)
+    readonly clockTimeGet: (clockId: number, precision: bigint, resultPointer: number) => number
+    readonly pollOneoff: (
+      subscriptionsPointer: number,
+      eventsPointer: number,
+      subscriptionCount: number,
+      resultCountPointer: number,
+    ) => Promise<number>
+    interrupt(): void
+    advanceMillis(milliseconds: number): void
+    syncWallTime(): void
+  }
+}
+
+declare module '#easytier-runtime/wasi-preview1.ts' {
+  import type { WasiClock } from '#easytier-runtime/wasi-clock.ts'
+  export class WasiPreview1 {
+    readonly imports: WebAssembly.ModuleImports
+    constructor(clock: WasiClock)
+    bindMemory(memory: WebAssembly.Memory): void
+  }
+}
+
+declare module '#easytier-runtime/websocket-host.ts' {
+  export interface RuntimeWebSocketEvent {
+    data?: string | ArrayBuffer
+  }
+  export interface RuntimeWebSocket {
+    binaryType: string
+    readonly bufferedAmount?: number
+    send(message: Uint8Array): void
+    close(code?: number, reason?: string): void
+    addEventListener(
+      type: 'open' | 'message' | 'close' | 'error',
+      listener: (event: RuntimeWebSocketEvent) => void,
+    ): void
+    accept?(): void
+  }
+  export interface WebSocketHostHealth {
+    connections: number
+    queuedBytes: number
+    pendingOperations: number
+  }
+  export interface EasyTierCoreEvent {
+    kind: string
+    message: string
+  }
+  export class WebSocketHost {
+    readonly imports: WebAssembly.ModuleImports
+    constructor(
+      outboundFactory?: (url: string) => RuntimeWebSocket,
+      onEvent?: (event: EasyTierCoreEvent) => void,
+    )
+    bindMemory(memory: WebAssembly.Memory): void
+    setWakeGuest(wakeGuest: () => void): void
+    health(): WebSocketHostHealth
+    shutdown(reason?: string): void
+  }
+}

@@ -36,6 +36,15 @@ const unkernelAliasPlugin = {
   },
 }
 
+const easytierAliasPlugin = {
+  name: 'dsh-easytier-alias',
+  resolveId(source: string): string | null {
+    return source.startsWith('#easytier-runtime/')
+      ? join(PROJECT_ROOT, 'vendor/easytier/easytier-js/runtime/src', source.slice('#easytier-runtime/'.length))
+      : null
+  },
+}
+
 const DATA_JS_PREFIX = 'data:text/javascript;base64,'
 const dataUrlJsPlugin = {
   name: 'dsh-data-url-js',
@@ -178,6 +187,22 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { codeSplitting: false },
+  },
+  // 1e2. Dedicated EasyTier WASI WASM Worker (single shared EasyTier mesh node for VM overlay/egress)
+  {
+    entry: { 'easytier-worker': 'src/worker/easytier/worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    plugins: [easytierAliasPlugin],
     outputOptions: { codeSplitting: false },
   },
   // 1f. Dedicated Remote SSH WASM Worker (transport-neutral SSH + pinned loopback HTTP/WS)
