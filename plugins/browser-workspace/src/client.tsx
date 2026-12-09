@@ -44,9 +44,44 @@ interface TailscaleStatus {
   }
   error: string | null
 }
+type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
+type RemoteDshMode = 'managed' | 'attachOnly'
+interface RemoteHostConfig {
+  id: string
+  label: string
+  host: string
+  port: number
+  username: string
+  authMethod: RemoteAuthMethod
+  mode: RemoteDshMode
+  launchCommand?: string
+  remotePort?: number
+  workingDirectory?: string
+  hostKeyType?: string
+  hostKeyFingerprint?: string
+}
+interface RemoteHostSecret {
+  password?: string
+  privateKeyPem?: string
+  passphrase?: string
+  attachToken?: string
+}
+interface RemoteLinkStatus {
+  phase: string
+  hostId: string
+  hostLabel: string
+  detail: string
+  error: string | null
+  sharedInstanceConflict: boolean
+  hostKeyType: string | null
+  hostKeyFingerprint: string | null
+}
+type ActiveHostRef = { kind: 'local' } | { kind: 'remote'; hostId: string }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
   hostMode?: 'local' | 'remote'
+  activeHost?: ActiveHostRef
+  switchHost?: (ref: ActiveHostRef) => void
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
   tailscale?: {
@@ -56,6 +91,15 @@ interface BrowserApi {
     logout(): Promise<{ ok: true }>
     setPrefs(prefs: { exitNodeId?: string; routeAll?: boolean; routeBrowserFetchThroughExitNode?: boolean }): Promise<TailscaleStatus>
     onEvent(listener: (evt: { event: string; status?: TailscaleStatus }) => void): () => void
+  }
+  remoteHosts?: {
+    list(): Promise<RemoteHostConfig[]>
+    save(host: RemoteHostConfig): Promise<RemoteHostConfig>
+    delete(hostId: string): Promise<{ deleted: true }>
+    setSecret(hostId: string, secret: RemoteHostSecret | null, persist?: boolean): Promise<{ saved: true }>
+    getSecret(hostId: string): Promise<RemoteHostSecret | null>
+    getLinkStatus(): RemoteLinkStatus | null
+    restartManaged(): Promise<void>
   }
   resetStorage(): Promise<unknown>
   readFile(path: string): Promise<Uint8Array | null>
@@ -103,6 +147,26 @@ const T = zh
       tsExitNone: '不使用（仅直连与 tailnet 内网）',
       tsExitBrowserFetch: '同时通过出口节点转发被 CORS 拦截的浏览器请求',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
+      remoteGroup: '远程主机',
+      activeHostTitle: '当前后端',
+      activeLocal: '本地浏览器沙箱 (OPFS + Linux VM)',
+      switchToLocal: '切换回本地',
+      restartManaged: '重启托管 DSH',
+      savedHostsTitle: '已保存的远程主机',
+      savedHostsDesc: '通过 Tailscale SSH 连接远程机器上的 dsh web，无需启动浏览器本地 Linux VM。',
+      addHost: '添加主机',
+      editHost: '编辑',
+      deleteHost: '删除',
+      connectHost: '连接',
+      connectedBadge: '当前已连接',
+      noHosts: '尚未保存任何远程主机。',
+      tailnetPeersTitle: 'Tailnet 在线节点',
+      tailnetPeersDesc: '从当前 Tailscale 网络快速添加 SSH 节点。',
+      quickAdd: '添加',
+      hostModalAdd: '添加远程主机',
+      hostModalEdit: '编辑远程主机',
+      saveHost: '保存主机',
+      persistSecret: '记住凭据到浏览器 IndexedDB（默认仅保存在 Worker 内存中）',
     }
   : {
       reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
@@ -132,6 +196,26 @@ const T = zh
       tsExitNone: 'None (direct + tailnet peers only)',
       tsExitBrowserFetch: 'Also route CORS-blocked browser fetches through this Exit Node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
+      remoteGroup: 'Remote hosts',
+      activeHostTitle: 'Active backend',
+      activeLocal: 'Local browser sandbox (OPFS + Linux VM)',
+      switchToLocal: 'Switch to Local',
+      restartManaged: 'Restart managed DSH',
+      savedHostsTitle: 'Saved remote hosts',
+      savedHostsDesc: 'Connect to a remote machine running dsh web over Tailscale SSH — skips the local browser VM.',
+      addHost: 'Add host',
+      editHost: 'Edit',
+      deleteHost: 'Delete',
+      connectHost: 'Connect',
+      connectedBadge: 'Active',
+      noHosts: 'No remote hosts saved yet.',
+      tailnetPeersTitle: 'Tailnet peers',
+      tailnetPeersDesc: 'Quick-add a peer from your connected Tailscale network.',
+      quickAdd: 'Add',
+      hostModalAdd: 'Add remote host',
+      hostModalEdit: 'Edit remote host',
+      saveHost: 'Save host',
+      persistSecret: 'Remember credentials in browser storage (default: Worker RAM only)',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -422,6 +506,306 @@ function NetworkGroup() {
   return <TailscaleNetworkRows />
 }
 
+// ── General → Remote Hosts group (Tailscale SSH backends) ───────────────────
+const selectStyle: CSSProperties = {
+  padding: '6px 10px',
+  borderRadius: 6,
+  border: '1px solid var(--dsw-alias-border-l2)',
+  background: 'transparent',
+  color: 'inherit',
+  fontSize: 13,
+}
+
+interface HostFormDraft {
+  id: string
+  label: string
+  host: string
+  port: string
+  username: string
+  authMethod: RemoteAuthMethod
+  mode: RemoteDshMode
+  launchCommand: string
+  remotePort: string
+  workingDirectory: string
+  password: string
+  privateKeyPem: string
+  passphrase: string
+  attachToken: string
+  persistSecret: boolean
+}
+
+function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
+  return {
+    id: prefill?.id ?? `host-${Date.now().toString(36)}`,
+    label: prefill?.label ?? '',
+    host: prefill?.host ?? '',
+    port: prefill?.port ?? '22',
+    username: prefill?.username ?? 'root',
+    authMethod: prefill?.authMethod ?? 'tailscale',
+    mode: prefill?.mode ?? 'managed',
+    launchCommand: prefill?.launchCommand ?? 'dsh web',
+    remotePort: prefill?.remotePort ?? '3080',
+    workingDirectory: prefill?.workingDirectory ?? '',
+    password: '',
+    privateKeyPem: '',
+    passphrase: '',
+    attachToken: '',
+    persistSecret: false,
+  }
+}
+
+function RemoteHostsGroup() {
+  const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
+  const [tsStatus, setTsStatus] = useState<TailscaleStatus | null>(null)
+  const [draft, setDraft] = useState<HostFormDraft | null>(null)
+  const [editingExisting, setEditingExisting] = useState(false)
+  const { message, busy, run } = useAction()
+
+  const browser = api()
+  const isRemote = browser?.hostMode === 'remote'
+  const activeHostId = browser?.activeHost?.kind === 'remote' ? browser.activeHost.hostId : null
+  const linkStatus = browser?.remoteHosts?.getLinkStatus() ?? null
+
+  const reloadHosts = (): void => {
+    void browser?.remoteHosts?.list().then(setHosts, () => {})
+  }
+
+  useEffect(() => {
+    reloadHosts()
+    const ts = browser?.tailscale
+    if (!ts) return
+    void ts.getStatus().then(setTsStatus, () => {})
+    return ts.onEvent((evt) => {
+      if (evt.event === 'status' && evt.status) setTsStatus(evt.status)
+    })
+  }, [])
+
+  const openEdit = (h: RemoteHostConfig): void => {
+    setEditingExisting(true)
+    setDraft(emptyDraft({
+      id: h.id,
+      label: h.label,
+      host: h.host,
+      port: String(h.port),
+      username: h.username,
+      authMethod: h.authMethod,
+      mode: h.mode,
+      launchCommand: h.launchCommand ?? 'dsh web',
+      remotePort: h.remotePort ? String(h.remotePort) : '3080',
+      workingDirectory: h.workingDirectory ?? '',
+    }))
+  }
+
+  const saveDraft = (): void => {
+    if (!draft || !browser?.remoteHosts) return
+    const hostVal = draft.host.trim()
+    const userVal = draft.username.trim()
+    const portNum = Number.parseInt(draft.port, 10) || 22
+    const remotePortNum = Number.parseInt(draft.remotePort, 10) || 3080
+    if (!hostVal || !userVal) return
+
+    run(async () => {
+      const existing = hosts.find(h => h.id === draft.id)
+      const cfg: RemoteHostConfig = {
+        id: draft.id,
+        label: draft.label.trim() || hostVal,
+        host: hostVal,
+        port: portNum,
+        username: userVal,
+        authMethod: draft.authMethod,
+        mode: draft.mode,
+        ...(draft.mode === 'managed' ? { launchCommand: draft.launchCommand.trim() || 'dsh web' } : { remotePort: remotePortNum }),
+        ...(draft.workingDirectory.trim() ? { workingDirectory: draft.workingDirectory.trim() } : {}),
+        ...(existing?.hostKeyType ? { hostKeyType: existing.hostKeyType } : {}),
+        ...(existing?.hostKeyFingerprint ? { hostKeyFingerprint: existing.hostKeyFingerprint } : {}),
+      }
+      await browser.remoteHosts!.save(cfg)
+
+      const hasSecretInput = Boolean(draft.password || draft.privateKeyPem || draft.attachToken)
+      if (hasSecretInput) {
+        await browser.remoteHosts!.setSecret(
+          cfg.id,
+          {
+            ...(draft.password ? { password: draft.password } : {}),
+            ...(draft.privateKeyPem ? { privateKeyPem: draft.privateKeyPem } : {}),
+            ...(draft.passphrase ? { passphrase: draft.passphrase } : {}),
+            ...(draft.attachToken ? { attachToken: draft.attachToken } : {}),
+          },
+          draft.persistSecret,
+        )
+      }
+      setDraft(null)
+      reloadHosts()
+    })
+  }
+
+  const peers = tsStatus?.netMap?.peers ?? []
+  const activeDesc = isRemote
+    ? [
+        linkStatus?.hostLabel || activeHostId || 'Remote',
+        linkStatus?.detail ?? '',
+        linkStatus?.hostKeyFingerprint ? `SSH ${linkStatus.hostKeyType ?? ''} ${linkStatus.hostKeyFingerprint}` : '',
+      ].filter(Boolean).join(' · ')
+    : T.activeLocal
+
+  return (
+    <>
+      <Row heading={T.activeHostTitle} description={activeDesc} message={message}>
+        {isRemote ? (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button variant="outline" disabled={busy} onClick={() => {
+              run(async () => { await browser?.remoteHosts?.restartManaged() })
+            }}>{T.restartManaged}</Button>
+            <Button variant="primary" onClick={() => { browser?.switchHost?.({ kind: 'local' }) }}>
+              {T.switchToLocal}
+            </Button>
+          </div>
+        ) : null}
+      </Row>
+
+      <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} last={peers.length === 0}>
+        <Button variant="outline" onClick={() => { setEditingExisting(false); setDraft(emptyDraft()) }}>
+          {T.addHost}
+        </Button>
+        <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {hosts.length === 0 ? (
+            <div style={desc}>{T.noHosts}</div>
+          ) : hosts.map(h => {
+            const isCurrent = activeHostId === h.id
+            return (
+              <div key={h.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                  <div style={title}>
+                    {h.label} {isCurrent ? `(${T.connectedBadge})` : ''}
+                  </div>
+                  <div style={desc}>
+                    {h.username}@{h.host}:{String(h.port)} · {h.authMethod} · {h.mode}
+                    {h.hostKeyFingerprint ? ` · ${h.hostKeyFingerprint}` : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {!isCurrent ? (
+                    <Button variant="primary" onClick={() => { browser?.switchHost?.({ kind: 'remote', hostId: h.id }) }}>
+                      {T.connectHost}
+                    </Button>
+                  ) : null}
+                  <Button variant="outline" onClick={() => { openEdit(h) }}>{T.editHost}</Button>
+                  <Button variant="outline" disabled={busy} onClick={() => {
+                    run(async () => {
+                      await browser?.remoteHosts?.delete(h.id)
+                      reloadHosts()
+                    })
+                  }}>{T.deleteHost}</Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </Row>
+
+      {peers.length > 0 ? (
+        <Row heading={T.tailnetPeersTitle} description={T.tailnetPeersDesc} last>
+          <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {peers.map(p => (
+              <div key={p.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={title}>{p.hostName || p.name} {p.tailscaleSSHEnabled ? '· Tailscale SSH' : ''}</div>
+                  <div style={desc}>{p.name} · {p.addresses[0] ?? ''} {p.online === false ? '(offline)' : ''}</div>
+                </div>
+                <Button variant="outline" onClick={() => {
+                  setEditingExisting(false)
+                  setDraft(emptyDraft({
+                    label: p.hostName || p.name,
+                    host: p.name.replace(/\.$/, '') || p.addresses[0] || '',
+                    authMethod: p.tailscaleSSHEnabled ? 'tailscale' : 'privateKey',
+                  }))
+                }}>{T.quickAdd}</Button>
+              </div>
+            ))}
+          </div>
+        </Row>
+      ) : null}
+
+      <Modal
+        open={draft !== null}
+        onClose={() => { setDraft(null) }}
+        title={editingExisting ? T.hostModalEdit : T.hostModalAdd}
+        closeLabel={T.close}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => { setDraft(null) }}>{T.cancel}</Button>
+            <Button variant="primary" disabled={busy || !draft?.host.trim() || !draft?.username.trim()} onClick={saveDraft}>
+              {busy ? T.working : T.saveHost}
+            </Button>
+          </>
+        }
+      >
+        {draft ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <Input value={draft.label} placeholder="Label (e.g. Dev Server)" onChange={(e) => { setDraft({ ...draft, label: e.currentTarget.value }) }} />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Input value={draft.host} placeholder="Host / MagicDNS / 100.x.y.z" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                onChange={(e) => { setDraft({ ...draft, host: e.currentTarget.value }) }} style={{ flex: 1 }} />
+              <Input value={draft.port} placeholder="22" inputMode="numeric"
+                onChange={(e) => { setDraft({ ...draft, port: e.currentTarget.value }) }} style={{ width: 80 }} />
+            </div>
+            <Input value={draft.username} placeholder="SSH username" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              onChange={(e) => { setDraft({ ...draft, username: e.currentTarget.value }) }} />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select value={draft.authMethod} style={{ ...selectStyle, flex: 1 }}
+                onChange={(e) => { setDraft({ ...draft, authMethod: e.currentTarget.value as RemoteAuthMethod }) }}>
+                <option value="tailscale">Tailscale SSH (no password/key)</option>
+                <option value="privateKey">OpenSSH Private Key</option>
+                <option value="password">OpenSSH Password</option>
+              </select>
+              <select value={draft.mode} style={{ ...selectStyle, flex: 1 }}
+                onChange={(e) => { setDraft({ ...draft, mode: e.currentTarget.value as RemoteDshMode }) }}>
+                <option value="managed">Managed dsh web</option>
+                <option value="attachOnly">Attach only</option>
+              </select>
+            </div>
+            {draft.authMethod === 'password' ? (
+              <Input type="password" value={draft.password} placeholder="SSH password"
+                onChange={(e) => { setDraft({ ...draft, password: e.currentTarget.value }) }} />
+            ) : null}
+            {draft.authMethod === 'privateKey' ? (
+              <>
+                <textarea value={draft.privateKeyPem} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" rows={4}
+                  onChange={(e) => { setDraft({ ...draft, privateKeyPem: e.currentTarget.value }) }}
+                  style={{ ...selectStyle, fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }} />
+                <Input type="password" value={draft.passphrase} placeholder="Optional key passphrase"
+                  onChange={(e) => { setDraft({ ...draft, passphrase: e.currentTarget.value }) }} />
+              </>
+            ) : null}
+            {draft.mode === 'managed' ? (
+              <>
+                <Input value={draft.launchCommand} placeholder="dsh web" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  onChange={(e) => { setDraft({ ...draft, launchCommand: e.currentTarget.value }) }} />
+                <Input value={draft.workingDirectory} placeholder="Optional working directory (e.g. ~/projects)"
+                  onChange={(e) => { setDraft({ ...draft, workingDirectory: e.currentTarget.value }) }} />
+              </>
+            ) : (
+              <>
+                <Input value={draft.remotePort} placeholder="Remote loopback port (e.g. 3080)" inputMode="numeric"
+                  onChange={(e) => { setDraft({ ...draft, remotePort: e.currentTarget.value }) }} />
+                <Input type="password" value={draft.attachToken} placeholder="Launch token from remote dsh web"
+                  onChange={(e) => { setDraft({ ...draft, attachToken: e.currentTarget.value }) }} />
+              </>
+            )}
+            {(draft.authMethod !== 'tailscale' || draft.mode === 'attachOnly') ? (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={draft.persistSecret}
+                  onChange={(e) => { setDraft({ ...draft, persistSecret: e.currentTarget.checked }) }} />
+                {T.persistSecret}
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+    </>
+  )
+}
+
 // ── Overlay: open sign-in link (for iOS/blocked popups) and paste loopback callback ──
 interface PendingSignIn {
   readonly callbackOrigin: string
@@ -530,11 +914,12 @@ function absoluteDirectory(sessions: Sessions, target: DirectoryTarget): string 
 
 const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/root|\/tmp)(?:\/|$)/.test(dir)
 
-export const inject = ['slots', 'contextMenus', 'sessions', 'workspaces']
+export const inject = ['slots']
 
 function UnsupportedBrowserModal() {
   const [problems, setProblems] = useState<string[] | null>(null)
   useEffect(() => {
+    if (api()?.hostMode === 'remote') return
     void api()?.vmStatus().then((vm) => {
       if (!vm.support.ok) setProblems(vm.support.problems)
     }, () => {})
@@ -560,10 +945,20 @@ export function apply(ctx: Context): void {
     register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
   } }).slots
 
-  slots.inject('settings.general.group', () => slots.register({
-    name: 'settings.general.group', id: 'network', order: 45,
-    label: () => T.networkGroup,
-  }, NetworkGroup))
+  slots.inject('settings.general.group', function* () {
+    yield slots.register({
+      name: 'settings.general.group', id: 'remote-hosts', order: 42,
+      label: () => T.remoteGroup,
+    }, RemoteHostsGroup)
+    yield slots.register({
+      name: 'settings.general.group', id: 'network', order: 45,
+      label: () => T.networkGroup,
+    }, NetworkGroup)
+  })
+
+  const browser = api()
+  if (browser?.hostMode === 'remote') return
+
   slots.inject('settings.general.group.data.item', () => slots.register({
     name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,
   }, DataRows))
@@ -576,34 +971,40 @@ export function apply(ctx: Context): void {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.download' }, IconDownloadOutlineRegular)
   })
 
-  const { contextMenus, sessions } = ctx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
-  workspaces = (ctx as unknown as { workspaces: Workspaces }).workspaces
-  const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
-  effect(() => contextMenus.register({
-    id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
-    resolve: (target) => {
-      const dir = absoluteDirectory(sessions, target)
-      if (!inBrowserStorage(dir)) return []
-      const name = dir.split('/').filter(Boolean).at(-1) ?? 'folder'
-      return [
-        {
-          id: 'upload', label: T.menuUpload, icon: { key: 'dsh-browser.upload' }, separatorBefore: true, failureLabel: T.menuOutside,
-          run: async () => {
-            const files = await pickFiles()
-            if (files.length > 0) await api()!.importIntoWorkspace(files, dir)
-            window.dispatchEvent(new Event(STORAGE_CHANGED))
-          },
-        },
-        {
-          id: 'download', label: T.menuDownload, icon: { key: 'dsh-browser.download' },
-          run: async () => { downloadBlob((await api()!.exportWorkspaceZip(dir)).blob, `${name}.zip`) },
-        },
-      ]
-    },
-  }), 'dsh-browser: directory upload/download')
+  const injectServices = (ctx as unknown as {
+    inject(deps: readonly string[], callback: (inner: Context) => void): void
+  }).inject.bind(ctx)
 
-  const browser = api()
+  injectServices(['contextMenus', 'sessions', 'workspaces'], (localCtx) => {
+    const { contextMenus, sessions } = localCtx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
+    workspaces = (localCtx as unknown as { workspaces: Workspaces }).workspaces
+    const effect = (localCtx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(localCtx)
+    effect(() => contextMenus.register({
+      id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
+      resolve: (target) => {
+        const dir = absoluteDirectory(sessions, target)
+        if (!inBrowserStorage(dir)) return []
+        const name = dir.split('/').filter(Boolean).at(-1) ?? 'folder'
+        return [
+          {
+            id: 'upload', label: T.menuUpload, icon: { key: 'dsh-browser.upload' }, separatorBefore: true, failureLabel: T.menuOutside,
+            run: async () => {
+              const files = await pickFiles()
+              if (files.length > 0) await api()!.importIntoWorkspace(files, dir)
+              window.dispatchEvent(new Event(STORAGE_CHANGED))
+            },
+          },
+          {
+            id: 'download', label: T.menuDownload, icon: { key: 'dsh-browser.download' },
+            run: async () => { downloadBlob((await api()!.exportWorkspaceZip(dir)).blob, `${name}.zip`) },
+          },
+        ]
+      },
+    }), 'dsh-browser: directory upload/download')
+  })
+
   if (browser === undefined) return
+  const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
     // Only a rewritten (non-loopback page) callback needs the paste step.
     if (event.event === 'account-sign-in-started' && event.rewritten) {
