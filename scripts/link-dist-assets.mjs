@@ -18,7 +18,7 @@ const packages = JSON.parse(readFileSync(join(dist, manifest.index), 'utf8'))
 
 ensureLink(join(prebuilds, 'alpine-core.erofs'), manifest.core)
 ensureLink(join(prebuilds, 'libreoffice.tar.gz'), manifest.libreoffice.archive)
-ensureLink(join(prebuilds, 'ts-wasm.wasm.gz'), manifest.tailscale.wasm)
+ensureLink(join(prebuilds, 'tailscale.wasm.gz'), manifest.tailscale.wasm)
 ensureLink(join(prebuilds, 'ssh.wasm.gz'), manifest.ssh.wasm)
 for (const [name, entry] of Object.entries(packages)) {
   ensureLink(join(prebuilds, `${name}.tar.gz`), entry.url)

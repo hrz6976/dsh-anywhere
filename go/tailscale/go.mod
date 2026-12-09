@@ -1,4 +1,4 @@
-module dsh-browser/ts-wasm
+module dsh-browser/tailscale-wasm
 
 go 1.27.4
 

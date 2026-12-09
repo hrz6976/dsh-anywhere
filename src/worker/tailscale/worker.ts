@@ -1,8 +1,8 @@
 /**
  * Dedicated Tailscale Worker (`dist/dsh-browser/tailscale-worker.js`).
  *
- * Hosts a single Go WASM Tailscale node (`go/ts-wasm`, compressed as
- * `ts-wasm.<hash>.wasm.gz`), coordinates multi-tab ownership via `navigator.locks`,
+ * Hosts a single Go WASM Tailscale node (`go/tailscale`, compressed as
+ * `tailscale.<hash>.wasm.gz`), coordinates multi-tab ownership via `navigator.locks`,
  * persists node state in IndexedDB, and serves multiple attached `MessagePort`
  * clients (Page, local `dsh-host` Worker, `unkernel` VM Worker, and Remote SSH Worker).
  */
@@ -204,7 +204,7 @@ async function ensureWasmRuntimeLoaded(): Promise<void> {
       },
     })
     if (typeof globals.__tsWasmCreateNode !== 'function') {
-      throw new Error('ts-wasm did not install globalThis.__tsWasmCreateNode')
+      throw new Error('tailscale.wasm.gz did not install globalThis.__tsWasmCreateNode')
     }
   })().catch((err: unknown) => {
     wasmReadyPromise = undefined

@@ -93,7 +93,7 @@ jobs:
             !dist/poppler-utils.*.tar.gz
             !dist/python.*.tar.gz
             !dist/python-packages.*.tar.gz
-            !dist/ts-wasm.*.wasm.gz
+            !dist/tailscale.*.wasm.gz
             !dist/ssh.*.wasm.gz
             !dist/ffmpeg-core.*.wasm
             !dist/ort-wasm-simd-threaded.*.jspi.wasm

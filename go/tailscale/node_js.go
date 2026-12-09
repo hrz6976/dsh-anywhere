@@ -80,7 +80,7 @@ func createTSNode(jsConfig js.Value) (*tsNode, error) {
 
 	logf := func(format string, args ...any) {
 		if debugLog {
-			log.Printf("[ts-wasm] "+format, args...)
+			log.Printf("[tailscale-wasm] "+format, args...)
 		}
 	}
 

@@ -263,7 +263,7 @@ async function packLinuxVmAssets() {
   const onnx = {
     wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
   }
-  const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ts-wasm.wasm.gz')
+  const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'tailscale.wasm.gz')
   const sshWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ssh.wasm.gz')
   if (!existsSync(tsWasmPath)) {
     throw new Error(`Missing ${tsWasmPath}. Run \`npm run prebuilds:tailscale\` first.`)
@@ -273,7 +273,7 @@ async function packLinuxVmAssets() {
   }
   const tsWasmBytes = readFileSync(tsWasmPath)
   const tailscale = {
-    wasm: publish(tsWasmPath, 'ts-wasm.wasm.gz', createHash('sha256').update(tsWasmBytes).digest('hex')),
+    wasm: publish(tsWasmPath, 'tailscale.wasm.gz', createHash('sha256').update(tsWasmBytes).digest('hex')),
     wasmBytes: tsWasmBytes.byteLength,
   }
   const sshWasmBytes = readFileSync(sshWasmPath)

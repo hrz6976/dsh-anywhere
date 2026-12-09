@@ -24,7 +24,7 @@
     "prebuilds:update": "tsx scripts/guest-prebuilds.ts update",
     "prebuilds:connectors": "tsx scripts/pack-connectors.ts",
     "prebuilds:opencv": "tsx scripts/pack-opencv.ts",
-    "prebuilds:tailscale": "tsx scripts/build-ts-wasm.ts",
+    "prebuilds:tailscale": "tsx scripts/build-tailscale-wasm.ts",
     "prebuilds:ssh": "tsx scripts/build-ssh-wasm.ts",
     "build:bundles": "tsdown",
     "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",
