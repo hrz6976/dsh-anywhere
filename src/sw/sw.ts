@@ -132,9 +132,50 @@ sw.addEventListener('fetch', (event) => {
     return
   }
   if (!url.href.startsWith(sw.registration.scope)) return
-  if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/') || url.pathname === '/oauth/callback') return
-  // Optional runtime downloads use the HTTP cache. Boot assets below also support offline reloads.
-  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded)\.[a-f0-9]{16}\./.test(url.pathname)) return
+  if (url.pathname === '/oauth/callback') return
+
+  // Proxy remote-only third-party plugin assets via the requesting client's Tailscale tunnel;
+  // never persist remote host assets into the local static CacheStorage.
+  if (url.pathname.startsWith('/__remote_asset__/')) {
+    const assetPath = url.pathname.slice('/__remote_asset__/'.length) + url.search
+    event.respondWith((async () => {
+      const client = event.clientId ? await sw.clients.get(event.clientId) : undefined
+      if (!client) return new Response('No active client for remote asset', { status: 503 })
+      return await new Promise<Response>((resolve) => {
+        const ch = new MessageChannel()
+        const timer = setTimeout(() => {
+          ch.port1.close()
+          resolve(new Response('Remote asset timed out', { status: 504 }))
+        }, 30_000)
+        ch.port1.onmessage = (msgEvent: MessageEvent<{
+          ok: boolean
+          status?: number
+          statusText?: string
+          headers?: [string, string][]
+          body?: ArrayBuffer
+          error?: string
+        }>) => {
+          clearTimeout(timer)
+          ch.port1.close()
+          const d = msgEvent.data
+          if (!d?.ok) {
+            resolve(new Response(d?.error ?? 'Remote asset fetch failed', { status: 502 }))
+            return
+          }
+          resolve(new Response(d.body ?? null, {
+            status: d.status ?? 200,
+            statusText: d.statusText ?? '',
+            headers: d.headers ?? [],
+          }))
+        }
+        client.postMessage({ t: 'dsh-remote-asset', path: assetPath, port: ch.port2 }, [ch.port2])
+      })
+    })())
+    return
+  }
+
+  // Optional runtime downloads use the HTTP cache / VM_ASSET_CACHE. Boot assets below also support offline reloads.
+  if (/\/(?:python(?:-packages)?|fonts|poppler-utils|libreoffice|ffmpeg-core|ort-wasm-simd-threaded|ts-wasm|wasm_exec)\.[a-f0-9]{16}\./.test(url.pathname)) return
   // The Host Worker owns the durable cache for complete Linux assets.
   // Serve byte-range probes on cached `alpine-core.*.erofs` core images offline from Cache Storage; pass uncached ranges to network.
   const rangeHeader = req.headers.get('range')
