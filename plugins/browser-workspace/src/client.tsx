@@ -49,6 +49,24 @@ interface TailscaleStatus {
   }
   error: string | null
 }
+interface EasyTierNodeConfig {
+  networkName?: string
+  networkSecret?: string
+  peers?: readonly string[]
+  ipv4?: string
+  exitNodes?: readonly string[]
+  hostname?: string
+  encryption?: boolean
+}
+interface EasyTierStatus {
+  phase: 'idle' | 'loading-wasm' | 'unsupported' | 'locked-by-other-tab' | 'starting' | 'running' | 'error'
+  running: boolean
+  connections: number
+  peerCount: number
+  ipv4: string | null
+  config: EasyTierNodeConfig
+  error: string | null
+}
 type RemoteTransportKind = 'wisp' | 'tailscale'
 type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
 type RemoteDshMode = 'managed' | 'attachOnly'
@@ -109,6 +127,13 @@ interface BrowserApi {
     setPrefs(prefs: { exitNodeId?: string; routeAll?: boolean }): Promise<TailscaleStatus>
     onEvent(listener: (evt: { event: string; status?: TailscaleStatus }) => void): () => void
   }
+  easytier?: {
+    getStatus(): Promise<EasyTierStatus>
+    start(cfg?: EasyTierNodeConfig): Promise<EasyTierStatus>
+    stop(): Promise<EasyTierStatus>
+    setConfig(patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus>
+    onEvent(listener: (evt: { event: string; status?: EasyTierStatus }) => void): () => void
+  }
   remoteHosts?: {
     list(): Promise<RemoteHostConfig[]>
     save(host: RemoteHostConfig): Promise<RemoteHostConfig>
@@ -161,8 +186,7 @@ const T = zh
       backendEasytier: 'EasyTier',
       backendWispDesc: '公网流量经由 Wisp 代理转发。',
       backendTailscaleDesc: '加入 tailnet；公网流量可经 Exit Node 转发。',
-      backendEasytierDesc: 'EasyTier 组网后端尚未实现。',
-      backendEasytierTitle: '尚未实现',
+      backendEasytierDesc: '通过 WebSocket 加入 EasyTier 组网，为沙箱提供内网与出口路由（页面直连请求仍走浏览器/Wisp）。',
       wispTitle: 'Wisp 代理服务器',
       wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发。',
       wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
@@ -185,6 +209,21 @@ const T = zh
       tsExitNone: '不使用（仅直连与 tailnet 内网）',
       tsExitRequired: '请选择一个 Exit Node，否则公网流量仍走 Wisp',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
+      etTitle: 'EasyTier 网络',
+      etNotConnected: '尚未连接。填入网络名称、密钥与 wss:// 节点地址后即可连接。',
+      etLoadingWasm: '正在加载 EasyTier…',
+      etStarting: '正在连接 EasyTier 节点…',
+      etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
+      etLocked: '另一个标签页已占用 EasyTier 节点，请关闭其他标签页后重试。',
+      etConnect: '连接 EasyTier',
+      etDisconnect: '断开连接',
+      etNetworkPlaceholder: '网络名称（必填）',
+      etSecretPlaceholder: '网络密钥',
+      etPeerPlaceholder: 'WebSocket 节点地址，如 wss://relay.example.com/（多个用逗号分隔）',
+      etIpv4Placeholder: '可选：虚拟 IPv4 CIDR（如 10.144.144.10/24；留空使用 DHCP）',
+      etExitPlaceholder: '可选：Exit Node IPv4（用于公网出口，如 10.144.144.1）',
+      etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
+        [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '启用 Linux 沙箱',
       sandboxDescOff: '聊天与工作区文件仍可使用；Bash、Python、ffmpeg 与终端需要沙箱。',
@@ -233,8 +272,7 @@ const T = zh
       backendEasytier: 'EasyTier',
       backendWispDesc: 'Public traffic goes through a Wisp proxy.',
       backendTailscaleDesc: 'Join your tailnet; public traffic can go through an Exit Node.',
-      backendEasytierDesc: 'The EasyTier network backend is not implemented yet.',
-      backendEasytierTitle: 'Not available yet',
+      backendEasytierDesc: 'Join an EasyTier mesh over WebSocket for sandbox overlay and exit-node egress (page fetches stay direct/Wisp).',
       wispTitle: 'Wisp proxy server',
       wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy.',
       wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
@@ -257,6 +295,21 @@ const T = zh
       tsExitNone: 'None (direct + tailnet peers only)',
       tsExitRequired: 'Pick an Exit Node, or public traffic stays on Wisp',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
+      etTitle: 'EasyTier network',
+      etNotConnected: 'Not connected. Enter a network name, secret, and wss:// peer relay URL.',
+      etLoadingWasm: 'Loading EasyTier…',
+      etStarting: 'Connecting to EasyTier…',
+      etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
+      etLocked: 'EasyTier is active in another browser tab. Close the other tab to connect here.',
+      etConnect: 'Connect EasyTier',
+      etDisconnect: 'Disconnect',
+      etNetworkPlaceholder: 'Network name (required)',
+      etSecretPlaceholder: 'Network secret',
+      etPeerPlaceholder: 'WebSocket peer URL, e.g. wss://relay.example.com/ (comma-separated)',
+      etIpv4Placeholder: 'Optional: virtual IPv4 CIDR (e.g. 10.144.144.10/24; blank for DHCP)',
+      etExitPlaceholder: 'Optional: Exit Node IPv4 for public egress (e.g. 10.144.144.1)',
+      etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
+        [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Enable Linux sandbox',
       sandboxDescOff: 'Chat and workspace files keep working; Bash, Python, ffmpeg, and the terminal need the sandbox.',
@@ -452,10 +505,9 @@ function BackendRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus | n
         options={[
           { value: 'wisp', label: T.backendWisp },
           { value: 'tailscale', label: T.backendTailscale },
-          { value: 'easytier', label: T.backendEasytier, disabled: true, title: T.backendEasytierTitle },
+          { value: 'easytier', label: T.backendEasytier },
         ]}
         onChange={(next) => {
-          if (next === 'easytier') return
           run(async () => { onSaved(await api()!.setPreferences({ networkBackend: next })) })
         }} />
     </Row>
@@ -609,6 +661,96 @@ function TailscalePanel() {
   )
 }
 
+function EasyTierPanel() {
+  const [status, setStatus] = useState<EasyTierStatus | null>(null)
+  const [networkName, setNetworkName] = useState('')
+  const [networkSecret, setNetworkSecret] = useState('')
+  const [peers, setPeers] = useState('')
+  const [ipv4, setIpv4] = useState('')
+  const [exitNodes, setExitNodes] = useState('')
+  const { message, busy, run } = useAction()
+
+  useEffect(() => {
+    const et = api()?.easytier
+    if (!et) return
+    void et.getStatus().then((s) => {
+      setStatus(s)
+      if (s.config.networkName) setNetworkName(s.config.networkName)
+      if (s.config.networkSecret) setNetworkSecret(s.config.networkSecret)
+      if (s.config.peers?.length) setPeers(s.config.peers.join(', '))
+      if (s.config.ipv4) setIpv4(s.config.ipv4)
+      if (s.config.exitNodes?.length) setExitNodes(s.config.exitNodes.join(', '))
+    }, () => {})
+    return et.onEvent((evt) => {
+      if (evt.event === 'status' && evt.status) setStatus(evt.status)
+    })
+  }, [])
+
+  const et = api()?.easytier
+  const isRunning = status?.running === true
+  const isUnsupported = status?.phase === 'unsupported'
+  const isLocked = status?.phase === 'locked-by-other-tab'
+  const summary = isUnsupported
+    ? T.etUnsupported
+    : isLocked
+      ? T.etLocked
+      : isRunning
+        ? T.etConnectedSummary(status.ipv4, status.peerCount, status.connections)
+        : status?.phase === 'loading-wasm'
+          ? T.etLoadingWasm
+          : status?.phase === 'starting'
+            ? T.etStarting
+            : status?.error
+              ? status.error
+              : T.etNotConnected
+
+  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== '' && peers.trim() !== ''
+
+  return (
+    <Row heading={T.etTitle} description={summary} message={message} last>
+      {isRunning ? (
+        <Button variant="outline" disabled={busy || !et} onClick={() => {
+          run(async () => { setStatus(await et!.stop()) })
+        }}>{busy ? T.working : T.etDisconnect}</Button>
+      ) : (
+        <Button variant="primary" disabled={!canConnect} onClick={() => {
+          run(async () => {
+            const peerList = peers.split(/[\s,]+/).map(s => s.trim()).filter(Boolean)
+            const exitList = exitNodes.split(/[\s,]+/).map(s => s.trim()).filter(Boolean)
+            setStatus(await et!.start({
+              networkName: networkName.trim(),
+              networkSecret,
+              peers: peerList,
+              ipv4: ipv4.trim(),
+              exitNodes: exitList,
+              encryption: true,
+            }))
+          })
+        }}>{busy ? T.working : T.etConnect}</Button>
+      )}
+      {!isRunning && !isUnsupported ? (
+        <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
+          <Input type="text" aria-label={T.etNetworkPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={networkName} placeholder={T.etNetworkPlaceholder}
+            onChange={(e) => { setNetworkName(e.currentTarget.value) }} />
+          <Input type="password" aria-label={T.etSecretPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={networkSecret} placeholder={T.etSecretPlaceholder}
+            onChange={(e) => { setNetworkSecret(e.currentTarget.value) }} />
+          <Input type="url" inputMode="url" aria-label={T.etPeerPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={peers} placeholder={T.etPeerPlaceholder}
+            onChange={(e) => { setPeers(e.currentTarget.value) }} />
+          <Input type="text" aria-label={T.etIpv4Placeholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={ipv4} placeholder={T.etIpv4Placeholder}
+            onChange={(e) => { setIpv4(e.currentTarget.value) }} />
+          <Input type="text" aria-label={T.etExitPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={exitNodes} placeholder={T.etExitPlaceholder}
+            onChange={(e) => { setExitNodes(e.currentTarget.value) }} />
+        </div>
+      ) : null}
+    </Row>
+  )
+}
+
 function NetworkGroup() {
   // Remote Mode has no local dsh-host, so only the shared Tailscale node is configurable there.
   const canConfigure = Boolean(api()?.getPreferences)
@@ -620,9 +762,10 @@ function NetworkGroup() {
   const backend = canConfigure ? prefs?.networkBackend ?? 'wisp' : 'tailscale'
   return (
     <>
-      {canConfigure ? <BackendRow prefs={prefs} onSaved={setPrefs} last={backend !== 'wisp' && backend !== 'tailscale'} /> : null}
+      {canConfigure ? <BackendRow prefs={prefs} onSaved={setPrefs} last={backend !== 'wisp' && backend !== 'tailscale' && backend !== 'easytier'} /> : null}
       {backend === 'wisp' ? <WispProxyRow prefs={prefs} onSaved={setPrefs} last /> : null}
       {backend === 'tailscale' ? <TailscalePanel /> : null}
+      {backend === 'easytier' ? <EasyTierPanel /> : null}
     </>
   )
 }

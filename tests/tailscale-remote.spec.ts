@@ -323,9 +323,18 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     await page.getByText('更多').last().click()
     await page.getByText('设置', { exact: true }).click()
 
-    // 1. Network backend selector: Wisp active, EasyTier disabled, Tailscale selectable and persists across reload.
+    // 1. Network backend selector: Wisp active, Tailscale and EasyTier selectable and persist across reload.
     const netRegion = page.getByRole('region', { name: '网络' })
-    await expect(netRegion.getByRole('tab', { name: 'EasyTier' })).toBeDisabled()
+    const easytierTab = netRegion.getByRole('tab', { name: 'EasyTier' })
+    await expect(easytierTab).toBeEnabled()
+    await easytierTab.click()
+    await expect.poll(() => page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
+      }).__DSH_BROWSER__
+      return (await api.getPreferences()).networkBackend
+    })).toBe('easytier')
+    await expect(netRegion.getByRole('button', { name: /连接 EasyTier|Connect EasyTier/ })).toBeVisible()
     await netRegion.getByRole('tab', { name: 'Tailscale' }).click()
     await expect.poll(() => page.evaluate(async () => {
       const api = (window as unknown as {
@@ -376,5 +385,65 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
       return { before, after }
     })
     expect(afterReload).toEqual({ before: false, after: true })
+  })
+
+  test('starts and stops EasyTier WASM worker lazily and shows unsupported state without JSPI', async ({ page }) => {
+    const requestedUrls: string[] = []
+    page.on('request', (req) => { requestedUrls.push(req.url()) })
+
+    await page.goto('/')
+    await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { hostMode?: string } }).__DSH_BROWSER__?.hostMode === 'local'))
+
+    // EasyTier WASM must not be fetched eagerly on page load.
+    expect(requestedUrls.some(u => u.includes('easytier'))).toBe(false)
+
+    // Boot the real EasyTier WASM worker in Chrome via the page API and stop it cleanly.
+    const started = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: {
+          easytier: {
+            getStatus(): Promise<{ phase: string; running: boolean }>
+            start(cfg: Record<string, unknown>): Promise<{ phase: string; running: boolean; ipv4: string | null }>
+            stop(): Promise<{ phase: string; running: boolean }>
+          }
+        }
+      }).__DSH_BROWSER__
+      const idle = await api.easytier.getStatus()
+      const running = await api.easytier.start({
+        networkName: 'e2e-mesh',
+        networkSecret: 'e2e-secret',
+        peers: ['ws://127.0.0.1:1/'],
+        ipv4: '10.144.144.10/24',
+        encryption: true,
+      })
+      const stopped = await api.easytier.stop()
+      return { idle, running, stopped }
+    })
+    expect(started.idle.phase).toBe('idle')
+    expect(started.running.phase).toBe('running')
+    expect(started.running.running).toBe(true)
+    expect(started.running.ipv4).toBe('10.144.144.10/24')
+    expect(started.stopped.phase).toBe('idle')
+    expect(started.stopped.running).toBe(false)
+    expect(requestedUrls.some(u => /easytier\.[a-f0-9]+\.wasm\.gz/.test(u))).toBe(true)
+
+    // Verify unsupported-browser state when WebAssembly JSPI is missing.
+    await page.addInitScript(() => {
+      try {
+        delete (WebAssembly as unknown as Record<string, unknown>).Suspending
+        delete (WebAssembly as unknown as Record<string, unknown>).promising
+      } catch { /* ignore */ }
+    })
+    await page.reload()
+    await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { easytier?: unknown } }).__DSH_BROWSER__?.easytier))
+    const unsupported = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __DSH_BROWSER__: { easytier: { getStatus(): Promise<{ phase: string; running: boolean; error: string | null }> } }
+      }).__DSH_BROWSER__
+      return await api.easytier.getStatus()
+    })
+    expect(unsupported.phase).toBe('unsupported')
+    expect(unsupported.running).toBe(false)
+    expect(unsupported.error).toMatch(/JSPI/i)
   })
 })
