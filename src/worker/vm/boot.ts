@@ -26,8 +26,14 @@ import { createTailscaleCommands } from './tailscale-command.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
-import type { UnkernelNetBackendMessage, UnkernelTailscalePortMessage, VmNetworkBackend } from './unkernel-worker.ts'
+import type {
+  UnkernelEasyTierPortMessage,
+  UnkernelNetBackendMessage,
+  UnkernelTailscalePortMessage,
+  VmNetworkBackend,
+} from './unkernel-worker.ts'
 import type { TailscaleWorkerClient } from '../tailscale/client.ts'
+import type { EasyTierWorkerClient } from '../easytier/client.ts'
 import { getEffectiveWispUrl, getHostPreferences } from '../preferences.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
@@ -42,6 +48,7 @@ export function setVmMemoryMiB(value: number): void {
 let store: OpfsVfs | undefined
 let imageStore: MemoryVfs | undefined
 let vmTailscale: TailscaleWorkerClient | null = null
+let vmEasyTier: EasyTierWorkerClient | null = null
 let kernelWorker: Worker | null = null
 const imageReady = Promise.withResolvers<MemoryVfs>()
 
@@ -61,7 +68,19 @@ async function sendTailscalePort(w: Worker): Promise<void> {
   w.postMessage(msg, port !== null ? [port] : [])
 }
 
-/** Point the VM's public egress at Wisp or Tailscale without restarting it. */
+/** Share the EasyTier mesh node with the VM without restarting it. */
+export function setVmEasyTierClient(client: EasyTierWorkerClient | null): void {
+  vmEasyTier = client
+  if (kernelWorker !== null) void sendEasyTierPort(kernelWorker)
+}
+
+async function sendEasyTierPort(w: Worker): Promise<void> {
+  const port = vmEasyTier !== null ? await vmEasyTier.createPort().catch(() => null) : null
+  const msg: UnkernelEasyTierPortMessage = { t: 'dsh-easytier-port', port }
+  w.postMessage(msg, port !== null ? [port] : [])
+}
+
+/** Point the VM's public egress at Wisp, Tailscale, or EasyTier without restarting it. */
 export function setVmNetworkBackend(backend: VmNetworkBackend): void {
   if (kernelWorker === null) return
   const msg: UnkernelNetBackendMessage = { t: 'dsh-net-backend', backend }
@@ -259,7 +278,7 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
 
 function buildNetSpec(): NetSpec {
   const wispUrl = getEffectiveWispUrl()
-  const backend: VmNetworkBackend = getHostPreferences().networkBackend === 'tailscale' ? 'tailscale' : 'wisp'
+  const backend: VmNetworkBackend = getHostPreferences().networkBackend
   return {
     kind: 'net',
     backend: {
@@ -280,7 +299,8 @@ function spawnDshUnkernelWorker(): WorkerEndpoint {
   const w = new Worker(workerUrl, { type: 'module', name: 'unkernel' })
   kernelWorker = w
   if (vmTailscale !== null) void sendTailscalePort(w)
-  setVmNetworkBackend(getHostPreferences().networkBackend === 'tailscale' ? 'tailscale' : 'wisp')
+  if (vmEasyTier !== null) void sendEasyTierPort(w)
+  setVmNetworkBackend(getHostPreferences().networkBackend)
   return {
     post: (msg, transfer) => { w.postMessage(msg, transfer ?? []) },
     listen(h) {

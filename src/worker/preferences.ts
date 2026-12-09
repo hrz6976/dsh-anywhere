@@ -49,7 +49,7 @@ function isBackend(value: unknown): value is NetworkBackendKind {
   return value === 'wisp' || value === 'tailscale' || value === 'easytier'
 }
 
-/** Parse a preferences object, dropping unknown or not-yet-implemented backends to the default. */
+/** Parse a preferences object, dropping unknown backends to the default. */
 function parsePreferences(text: string): HostPreferences {
   let parsed: unknown
   try {
@@ -59,9 +59,7 @@ function parsePreferences(text: string): HostPreferences {
   }
   if (parsed === null || typeof parsed !== 'object') return DEFAULT_PREFERENCES
   const record = parsed as { networkBackend?: unknown; wispUrl?: unknown; sandbox?: unknown }
-  const backend = isBackend(record.networkBackend) && record.networkBackend !== 'easytier'
-    ? record.networkBackend
-    : 'wisp'
+  const backend = isBackend(record.networkBackend) ? record.networkBackend : 'wisp'
   let wispUrl: string | null = null
   if (typeof record.wispUrl === 'string') {
     try {
@@ -123,9 +121,6 @@ export interface HostPreferencesChange {
 export function saveHostPreferences(vfs: PreferencesVfs, patch: HostPreferencesPatch): HostPreferencesChange {
   let networkBackend = preferences.networkBackend
   if (patch.networkBackend !== undefined) {
-    if (patch.networkBackend === 'easytier') {
-      throw new Error('EasyTier is not available yet.')
-    }
     if (!isBackend(patch.networkBackend)) {
       throw new Error(`Unknown network backend "${String(patch.networkBackend)}"`)
     }

@@ -12,6 +12,8 @@ export interface ControlHandshake {
   readonly memoryMiB: number
   /** Port to the shared Tailscale Worker, when Tailscale is enabled at page load. */
   readonly tailscalePort?: MessagePort
+  /** Port to the shared EasyTier Worker, when EasyTier is enabled at page load. */
+  readonly easytierPort?: MessagePort
 }
 
 /** Page-decided settings the Worker needs before boot. */
@@ -46,7 +48,7 @@ export interface StorageStatus {
   readonly usage: { files: number; directories: number; bytes: number } | null
 }
 
-/** Public egress a dsh-browser host may use. `easytier` is reserved and not implemented yet. */
+/** Public egress a dsh-browser host may use. */
 export type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
 
 /** Host-side preferences persisted in `/root/.dsh/dsh-browser.json`. */
@@ -104,6 +106,10 @@ export interface DistroManifest {
     readonly wasm: string
   }
   readonly tailscale: {
+    readonly wasm: string
+    readonly wasmBytes: number
+  }
+  readonly easytier: {
     readonly wasm: string
     readonly wasmBytes: number
   }

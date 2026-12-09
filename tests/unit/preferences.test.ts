@@ -82,11 +82,18 @@ describe('host preferences', () => {
     expect(getEffectiveWispUrl()).toBe('')
   })
 
-  it('rejects EasyTier and invalid values', () => {
+  it('accepts and persists EasyTier and rejects invalid values', () => {
     const vfs = memoryVfs()
-    expect(() => saveHostPreferences(vfs, { networkBackend: 'easytier' })).toThrow(/not available yet/i)
+    const saved = saveHostPreferences(vfs, { networkBackend: 'easytier' })
+    expect(saved.networkBackendChanged).toBe(true)
+    expect(getHostPreferences().networkBackend).toBe('easytier')
+
+    loadHostPreferences(vfs)
+    expect(getHostPreferences().networkBackend).toBe('easytier')
+
+    expect(() => saveHostPreferences(vfs, { networkBackend: 'wireguard' as 'wisp' })).toThrow(/unknown network backend/i)
     expect(() => saveHostPreferences(vfs, { wispUrl: 'ftp://wisp.example.com' })).toThrow()
-    expect(getHostPreferences().networkBackend).toBe('wisp')
+    expect(getHostPreferences().networkBackend).toBe('easytier')
   })
 
   it('ignores an unknown backend or an invalid Wisp URL in the stored file', () => {

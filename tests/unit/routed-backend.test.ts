@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { isTailnetHost } from '../../src/worker/net/address.ts'
+import { ipv4InCidr } from '../../src/worker/easytier/protocol.ts'
 import type { TailscaleNetMap } from '../../src/worker/tailscale/protocol.ts'
 import type { NetBackend } from 'unkernel/web'
 import { routedBackend, unreachableBackend, type Overlay } from '../../src/worker/net/routed-backend.ts'
@@ -110,5 +111,41 @@ describe('routedBackend', () => {
 
   it('unreachableBackend fails lookups with ENOTFOUND', async () => {
     await expect(unreachableBackend('no proxy').lookup('x.com')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+  })
+
+  it('routes EasyTier overlay CIDR to EasyTier while keeping Wisp synthetic addresses on egress', async () => {
+    const wisp = fakeBackend('wisp', ['198.18.0.7'])
+    const et = fakeBackend('easytier', ['10.144.144.20'])
+    const etState: { backend: NetBackend | null; ipv4: string | null } = {
+      backend: et,
+      ipv4: '10.144.144.10/24',
+    }
+    const easytierOverlay: Overlay = {
+      backend: () => etState.backend,
+      ownsName: () => false,
+      ownsAddress: ip => etState.backend !== null && etState.ipv4 !== null && ipv4InCidr(ip, etState.ipv4),
+    }
+
+    let egress: NetBackend = wisp
+    const net = routedBackend({ egress: () => egress, overlays: [easytierOverlay] })
+
+    // Overlay peer IP routes to EasyTier even while public egress is Wisp.
+    net.connect({ host: '10.144.144.20', port: 8080 }, noopEvents)
+    // Wisp synthetic 198.18.0.0/15 and non-overlay IPs stay on Wisp egress.
+    net.connect({ host: '198.18.0.7', port: 443 }, noopEvents)
+    net.connect({ host: '10.0.0.5', port: 80 }, noopEvents)
+    expect(et.connects).toEqual(['10.144.144.20:8080'])
+    expect(wisp.connects).toEqual(['198.18.0.7:443', '10.0.0.5:80'])
+
+    // Disconnecting EasyTier stops claiming the private CIDR, so egress takes over cleanly.
+    etState.backend = null
+    net.connect({ host: '10.144.144.20', port: 8081 }, noopEvents)
+    expect(wisp.connects).toEqual(['198.18.0.7:443', '10.0.0.5:80', '10.144.144.20:8081'])
+
+    // Switching egress to EasyTier routes all traffic to EasyTier (or unreachable when down).
+    egress = et
+    etState.backend = et
+    net.connect({ host: '93.184.216.34', port: 443 }, noopEvents)
+    expect(et.connects).toEqual(['10.144.144.20:8080', '93.184.216.34:443'])
   })
 })

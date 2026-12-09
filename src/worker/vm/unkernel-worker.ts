@@ -18,14 +18,22 @@ import { webDevices } from '#unkernel/web/devices.ts'
 import { openWebUsbByKey } from '#unkernel/web/usb.ts'
 import type { NetBackend } from 'unkernel/web'
 import { TailscaleWorkerClient } from '../tailscale/client.ts'
+import { EasyTierWorkerClient } from '../easytier/client.ts'
+import { ipv4InCidr } from '../easytier/protocol.ts'
 import { isTailnetHost, isTailscaleIp } from '../net/address.ts'
 import { routedBackend, unreachableBackend, type Overlay } from '../net/routed-backend.ts'
 import { createTailscaleNetBackend } from './tailscale-net.ts'
+import { createEasyTierNetBackend } from './easytier-net.ts'
 
-export type VmNetworkBackend = 'wisp' | 'tailscale'
+export type VmNetworkBackend = 'wisp' | 'tailscale' | 'easytier'
 
 export interface UnkernelTailscalePortMessage {
   readonly t: 'dsh-tailscale-port'
+  readonly port: MessagePort | null
+}
+
+export interface UnkernelEasyTierPortMessage {
+  readonly t: 'dsh-easytier-port'
   readonly port: MessagePort | null
 }
 
@@ -42,6 +50,7 @@ interface DshRoutedSpec {
 }
 
 let tailscale: { client: TailscaleWorkerClient; backend: NetBackend } | null = null
+let easytier: { client: EasyTierWorkerClient; backend: NetBackend } | null = null
 let egressKind: VmNetworkBackend = 'wisp'
 let wispServers: readonly string[] = []
 let wisp: NetBackend | null = null
@@ -56,11 +65,26 @@ function setTailscalePort(port: MessagePort | null): void {
   tailscale = { client, backend: createTailscaleNetBackend(client) }
 }
 
+function setEasyTierPort(port: MessagePort | null): void {
+  easytier?.backend.close?.()
+  if (port === null) {
+    easytier = null
+    return
+  }
+  const client = new EasyTierWorkerClient(port)
+  easytier = { client, backend: createEasyTierNetBackend(client) }
+}
+
 function egress(): NetBackend {
   if (egressKind === 'tailscale') {
     return tailscale?.client.status?.ipnState === 'Running' && tailscale.backend !== null
       ? tailscale.backend
       : unreachableBackend('Tailscale is not connected (Settings → Network)')
+  }
+  if (egressKind === 'easytier') {
+    return easytier?.client.status?.running && easytier.backend !== null
+      ? easytier.backend
+      : unreachableBackend('EasyTier is not connected (Settings → Network)')
   }
   if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
   return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network)')
@@ -72,16 +96,31 @@ const tailscaleOverlay: Overlay = {
   ownsAddress: isTailscaleIp,
 }
 
+const easytierOverlay: Overlay = {
+  backend: () => easytier?.client.status?.running ? easytier.backend : null,
+  ownsName: () => false,
+  ownsAddress: (address) => {
+    const cidr = easytier?.client.status?.running ? easytier.client.status.ipv4 : null
+    return cidr !== null && ipv4InCidr(address, cidr)
+  },
+}
+
 function isTailscalePortMessage(data: unknown): data is UnkernelTailscalePortMessage {
   return data !== null && typeof data === 'object'
     && (data as Partial<UnkernelTailscalePortMessage>).t === 'dsh-tailscale-port'
+}
+
+function isEasyTierPortMessage(data: unknown): data is UnkernelEasyTierPortMessage {
+  return data !== null && typeof data === 'object'
+    && (data as Partial<UnkernelEasyTierPortMessage>).t === 'dsh-easytier-port'
 }
 
 function isNetBackendMessage(data: unknown): data is UnkernelNetBackendMessage {
   return data !== null && typeof data === 'object'
     && (data as Partial<UnkernelNetBackendMessage>).t === 'dsh-net-backend'
     && ((data as Partial<UnkernelNetBackendMessage>).backend === 'wisp'
-      || (data as Partial<UnkernelNetBackendMessage>).backend === 'tailscale')
+      || (data as Partial<UnkernelNetBackendMessage>).backend === 'tailscale'
+      || (data as Partial<UnkernelNetBackendMessage>).backend === 'easytier')
 }
 
 const dshDevices: DeviceRegistry = extendDevices(webDevices, {
@@ -90,7 +129,7 @@ const dshDevices: DeviceRegistry = extendDevices(webDevices, {
       wispServers = spec.wispServers
       egressKind = spec.backend
       wisp = null
-      const routed = routedBackend({ egress, overlays: [tailscaleOverlay] })
+      const routed = routedBackend({ egress, overlays: [tailscaleOverlay, easytierOverlay] })
       return spec.routes && Object.keys(spec.routes).length > 0
         ? fetchRoutes(routed, spec.routes, { log: ctx.log })
         : routed
@@ -109,6 +148,10 @@ serveKernel(
     listen: (handler) => scope.addEventListener('message', (e) => {
       if (isTailscalePortMessage(e.data)) {
         setTailscalePort(e.data.port)
+        return
+      }
+      if (isEasyTierPortMessage(e.data)) {
+        setEasyTierPort(e.data.port)
         return
       }
       if (isNetBackendMessage(e.data)) {

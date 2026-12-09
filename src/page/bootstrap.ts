@@ -40,14 +40,23 @@ import type {
   TailscaleStatus,
   TailscaleWorkerEvent,
 } from '../worker/tailscale/protocol.ts'
+import { attachToEasyTierWorker, createAttachedEasyTierPort, type EasyTierWorkerClient } from '../worker/easytier/client.ts'
+import type {
+  EasyTierNodeConfig,
+  EasyTierStartOptions,
+  EasyTierStatus,
+  EasyTierWorkerEvent,
+} from '../worker/easytier/protocol.ts'
 
 const TAILSCALE_AUTOSTART_KEY = 'dsh-browser:tailscale-enabled'
+const EASYTIER_AUTOSTART_KEY = 'dsh-browser:easytier-enabled'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
+const easytierWorkerUrl = new URL(`./easytier-worker.js${buildQuery}`, import.meta.url)
 const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
 const browserWorkspaceUrl = new URL(`./browser-workspace.js${buildQuery}`, import.meta.url).href
 
@@ -127,6 +136,77 @@ function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
   }
 }
 
+let easytierWorker: Worker | null = null
+let easytierClient: EasyTierWorkerClient | null = null
+const easytierListeners = new Set<(evt: EasyTierWorkerEvent) => void>()
+
+function browserSupportsJspi(): boolean {
+  const wa = WebAssembly as unknown as { Suspending?: unknown; promising?: unknown }
+  return typeof wa.Suspending === 'function' && typeof wa.promising === 'function'
+}
+
+function ensureEasyTierWorker(): { worker: Worker; client: EasyTierWorkerClient } {
+  if (easytierWorker !== null && easytierClient !== null) {
+    return { worker: easytierWorker, client: easytierClient }
+  }
+  const etWorker = new Worker(easytierWorkerUrl, { type: 'module', name: 'dsh-easytier' })
+  const etClient = attachToEasyTierWorker(etWorker)
+  etClient.onEvent((evt) => {
+    for (const listener of easytierListeners) listener(evt)
+  })
+  easytierWorker = etWorker
+  easytierClient = etClient
+  return { worker: etWorker, client: etClient }
+}
+
+function idleEasyTierStatus(): EasyTierStatus {
+  return browserSupportsJspi()
+    ? { phase: 'idle', running: false, connections: 0, peerCount: 0, ipv4: null, config: {}, error: null }
+    : {
+        phase: 'unsupported',
+        running: false,
+        connections: 0,
+        peerCount: 0,
+        ipv4: null,
+        config: {},
+        error: 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).',
+      }
+}
+
+function setEasyTierAutostart(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(EASYTIER_AUTOSTART_KEY, '1')
+    else localStorage.removeItem(EASYTIER_AUTOSTART_KEY)
+  } catch { /* ignore */ }
+}
+
+/** Page API for the shared EasyTier node. Lazily spawns the Worker on first start/config write. */
+function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
+  const ready = async (): Promise<EasyTierWorkerClient> => {
+    const { client } = ensureEasyTierWorker()
+    await attach()
+    return client
+  }
+  return {
+    getStatus: async (): Promise<EasyTierStatus> => await easytierClient?.getStatus() ?? idleEasyTierStatus(),
+    start: async (cfg?: EasyTierStartOptions): Promise<EasyTierStatus> => {
+      const next = await (await ready()).start(cfg)
+      if (next.running) setEasyTierAutostart(true)
+      return next
+    },
+    stop: async (): Promise<EasyTierStatus> => {
+      setEasyTierAutostart(false)
+      return await easytierClient?.stop() ?? idleEasyTierStatus()
+    },
+    setConfig: async (patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus> =>
+      await (await ready()).setConfig(patch),
+    onEvent: (listener: (evt: EasyTierWorkerEvent) => void): (() => void) => {
+      easytierListeners.add(listener)
+      return () => { easytierListeners.delete(listener) }
+    },
+  }
+}
+
 function switchHost(ref: ActiveHostRef): void {
   writeActiveHostRef(ref)
   const url = new URL(location.href)
@@ -200,21 +280,25 @@ if (activeHost.kind === 'remote') {
   })
 
   const tailscaleApi = createTailscaleApi()
+  const easytierApi = createEasyTierApi()
 
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     hostMode: 'remote' as const,
     activeHost,
     switchHost,
     tailscale: tailscaleApi,
+    easytier: easytierApi,
     remoteHosts: createRemoteHostsApi(() => activeLink, linkStatusListeners),
     runSandboxedJs,
     onEvent: () => () => {},
     resetStorage: async () => {
       try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
+      try { localStorage.removeItem(EASYTIER_AUTOSTART_KEY) } catch { /* ignore */ }
       writeActiveHostRef({ kind: 'local' })
       await activeLink?.close().catch(() => {})
       await (await getRemoteHostStore()).clearAll().catch(() => {})
       await tailscaleClient?.resetState().catch(() => {})
+      await easytierClient?.resetState().catch(() => {})
       location.reload()
     },
   }
@@ -310,8 +394,20 @@ if (activeHost.kind === 'remote') {
       })()
     : undefined
 
+  const autoStartEasyTier = (() => {
+    try { return localStorage.getItem(EASYTIER_AUTOSTART_KEY) === '1' && browserSupportsJspi() } catch { return false }
+  })()
+  let easytierAttachedToHost = autoStartEasyTier
+  const initialEasyTierPort = autoStartEasyTier
+    ? (() => {
+        const { worker: etW, client: etC } = ensureEasyTierWorker()
+        void etC.start().catch(() => {})
+        return createAttachedEasyTierPort(etW)
+      })()
+    : undefined
+
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
-  const ctrl = createControlClient(worker, config, initialTailscalePort)
+  const ctrl = createControlClient(worker, config, initialTailscalePort, initialEasyTierPort)
   const api = createBrowserApi(ctrl)
   const progress = trackBoot(ctrl, worker, () => {
     registerServiceWorker(async () => { await api.flush() })
@@ -336,6 +432,11 @@ if (activeHost.kind === 'remote') {
     tailscaleAttachedToHost = true
     await api.setTailscalePort(createAttachedTailscalePort(ensureTailscaleWorker().worker))
   })
+  const easytierApi = createEasyTierApi(async () => {
+    if (easytierAttachedToHost) return
+    easytierAttachedToHost = true
+    await api.setEasyTierPort(createAttachedEasyTierPort(ensureEasyTierWorker().worker))
+  })
 
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
@@ -344,14 +445,19 @@ if (activeHost.kind === 'remote') {
     switchHost,
     config,
     tailscale: tailscaleApi,
+    easytier: easytierApi,
     remoteHosts: createRemoteHostsApi(() => null),
     runSandboxedJs,
     onEvent: ctrl.onEvent,
     resetStorage: async () => {
       try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
+      try { localStorage.removeItem(EASYTIER_AUTOSTART_KEY) } catch { /* ignore */ }
       writeActiveHostRef({ kind: 'local' })
       if (tailscaleClient !== null) {
         await tailscaleClient.resetState().catch(() => {})
+      }
+      if (easytierClient !== null) {
+        await easytierClient.resetState().catch(() => {})
       }
       return await api.resetStorage()
     },
@@ -367,6 +473,7 @@ if (activeHost.kind === 'remote') {
   const flush = (): void => {
     void api.flush().catch(() => {})
     if (tailscaleClient !== null) void tailscaleClient.flush().catch(() => {})
+    if (easytierClient !== null) void easytierClient.flush().catch(() => {})
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
   window.addEventListener('pagehide', (event: PageTransitionEvent) => {

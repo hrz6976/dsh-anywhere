@@ -22,9 +22,10 @@ import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME, WORKSPACES } from './opfs-vfs.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmEasyTierClient, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import { TailscaleWorkerClient } from './tailscale/client.ts'
+import { EasyTierWorkerClient } from './easytier/client.ts'
 import { attachTailscaleFetchClient, installTailscaleFetch, resetTailscaleFetchCache, setTailscaleFetchBackend } from './tailscale-fetch.ts'
 import { installWispFallbackFetch, setActiveWispUrl } from './wisp-fetch.ts'
 import {
@@ -52,6 +53,11 @@ function attachTailscale(port: MessagePort): void {
   const client = new TailscaleWorkerClient(port)
   attachTailscaleFetchClient(client)
   setVmTailscaleClient(client)
+}
+
+function attachEasyTier(port: MessagePort): void {
+  const client = new EasyTierWorkerClient(port)
+  setVmEasyTierClient(client)
 }
 
 let host: WorkerHost | undefined
@@ -125,7 +131,7 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       if (wispUrlChanged) setActiveWispUrl(getEffectiveWispUrl())
       if (networkBackendChanged) {
         setTailscaleFetchBackend(preferences.networkBackend)
-        setVmNetworkBackend(preferences.networkBackend === 'tailscale' ? 'tailscale' : 'wisp')
+        setVmNetworkBackend(preferences.networkBackend)
       }
       if (sandboxChanged) {
         if (preferences.sandbox) warmVmAssets()
@@ -137,6 +143,12 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       const { port } = (req.payload ?? {}) as { port?: MessagePort }
       if (!(port instanceof MessagePort)) throw new Error('setTailscalePort needs a MessagePort')
       attachTailscale(port)
+      return { attached: true }
+    }
+    case 'setEasyTierPort': {
+      const { port } = (req.payload ?? {}) as { port?: MessagePort }
+      if (!(port instanceof MessagePort)) throw new Error('setEasyTierPort needs a MessagePort')
+      attachEasyTier(port)
       return { attached: true }
     }
     case 'vmStatus':
@@ -268,9 +280,10 @@ self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
 
   if (isControlHandshake(data)) {
-    const { port, config, tailscalePort } = data
+    const { port, config, tailscalePort, easytierPort } = data
     setVmMemoryMiB(data.memoryMiB)
     if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
+    if (easytierPort instanceof MessagePort) attachEasyTier(easytierPort)
     controlPort = port
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)
