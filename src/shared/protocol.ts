@@ -46,10 +46,25 @@ export interface StorageStatus {
   readonly usage: { files: number; directories: number; bytes: number } | null
 }
 
-export interface NetworkConfigStatus {
-  readonly customWispUrl: string | null
+/** Public egress a dsh-browser host may use. `easytier` is reserved and not implemented yet. */
+export type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
+
+/** Host-side preferences persisted in `/root/.dsh/dsh-browser.json`. */
+export interface HostPreferences {
+  readonly networkBackend: NetworkBackendKind
+  /** Custom Wisp endpoint; `null` uses the built-in relay. */
+  readonly wispUrl: string | null
+}
+
+/** Preferences plus the resolved Wisp endpoints the Settings UI displays. */
+export interface HostPreferencesStatus extends HostPreferences {
   readonly effectiveWispUrl: string
   readonly defaultWispUrl: string
+}
+
+export interface HostPreferencesPatch {
+  readonly networkBackend?: NetworkBackendKind
+  readonly wispUrl?: string | null
 }
 
 export interface WorkspaceFile {

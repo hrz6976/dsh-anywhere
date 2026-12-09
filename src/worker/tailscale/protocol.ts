@@ -49,8 +49,6 @@ export interface TailscaleNodeConfig {
   readonly ephemeral?: boolean
   readonly exitNodeId?: string
   readonly routeAll?: boolean
-  /** Explicit opt-in: route CORS-blocked public browser fetches through the selected Exit Node. */
-  readonly routeBrowserFetchThroughExitNode?: boolean
 }
 
 /** Options for starting the node. `authKey` is used once for registration and never persisted. */

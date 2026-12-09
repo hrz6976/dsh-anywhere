@@ -358,14 +358,10 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       const p = (req.payload ?? {}) as {
         exitNodeId?: string
         routeAll?: boolean
-        routeBrowserFetchThroughExitNode?: boolean
       }
       const configPatch: Partial<TailscaleNodeConfig> = {
         ...(p.exitNodeId !== undefined ? { exitNodeId: p.exitNodeId } : {}),
         ...(p.routeAll !== undefined ? { routeAll: p.routeAll } : {}),
-        ...(p.routeBrowserFetchThroughExitNode !== undefined
-          ? { routeBrowserFetchThroughExitNode: p.routeBrowserFetchThroughExitNode }
-          : {}),
       }
       currentConfig = await store.setConfig(configPatch)
       if (node !== null && (p.exitNodeId !== undefined || p.routeAll !== undefined)) {

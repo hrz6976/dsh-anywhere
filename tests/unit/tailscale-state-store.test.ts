@@ -87,7 +87,7 @@ describe('TailscaleStateStore', () => {
     expect(goAdapter.getState('_machinekey')).toBe('')
     goAdapter.setState('_machinekey', 'deadbeef')
     expect(goAdapter.getState('_machinekey')).toBe('deadbeef')
-    await store1.setConfig({ hostname: 'my-browser', exitNodeId: 'node-9', routeBrowserFetchThroughExitNode: true })
+    await store1.setConfig({ hostname: 'my-browser', exitNodeId: 'node-9' })
     await store1.flush()
     store1.close()
 
@@ -96,7 +96,6 @@ describe('TailscaleStateStore', () => {
     expect(store2.getConfig()).toEqual({
       hostname: 'my-browser',
       exitNodeId: 'node-9',
-      routeBrowserFetchThroughExitNode: true,
     })
 
     await store2.clearAll()

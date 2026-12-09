@@ -1,7 +1,7 @@
 /** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
 import { autoMemoryMiB } from '../../vendor/unkernel/js/web/memory.ts'
 import type {
-  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, NetworkConfigStatus, StorageStatus, WorkspaceFile,
+  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, HostPreferencesPatch, HostPreferencesStatus, StorageStatus, WorkspaceFile,
 } from '../shared/protocol.ts'
 
 export interface ControlClient {
@@ -71,8 +71,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
     setTailscalePort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setTailscalePort', { port }, [port]),
-    getNetworkConfig: () => ctrl.call<NetworkConfigStatus>('getNetworkConfig'),
-    setNetworkConfig: (wispUrl: string | null) => ctrl.call<NetworkConfigStatus>('setNetworkConfig', { wispUrl }),
+    getPreferences: () => ctrl.call<HostPreferencesStatus>('getPreferences'),
+    setPreferences: (patch: HostPreferencesPatch) => ctrl.call<HostPreferencesStatus>('setPreferences', patch),
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean

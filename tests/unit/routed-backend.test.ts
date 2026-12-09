@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { isTailnetHost } from '../../src/worker/net/address.ts'
+import type { TailscaleNetMap } from '../../src/worker/tailscale/protocol.ts'
 import type { NetBackend } from 'unkernel/web'
 import { routedBackend, unreachableBackend, type Overlay } from '../../src/worker/net/routed-backend.ts'
 
@@ -21,12 +23,26 @@ function fakeBackend(tag: string, lookupResult: string[] = [`${tag}-ip`]): NetBa
 
 const noopEvents = { onConnect() {}, onData() {}, onEnd() {}, onDrain() {}, onClose() {} }
 
-function tailscaleLikeOverlay(state: { backend: NetBackend | null; exit: boolean }): Overlay {
+const netMap: TailscaleNetMap = {
+  self: {
+    id: 'self', name: 'browser.tail.ts.net.', hostName: 'browser', addresses: ['100.64.0.1'],
+    machineKey: 'mk:self', nodeKey: 'nk:self', machineStatus: 'Authorized',
+  },
+  peers: [
+    {
+      id: 'peer', name: 'devbox.tail.ts.net.', hostName: 'devbox', os: 'linux', addresses: ['100.64.0.42'],
+      machineKey: 'mk:peer', nodeKey: 'nk:peer', online: true, tailscaleSSHEnabled: true,
+      exitNodeOption: false, exitNodeActive: false,
+    },
+  ],
+  lockedOut: false,
+}
+
+function tailscaleLikeOverlay(state: { backend: NetBackend | null; netMap: TailscaleNetMap | null }): Overlay {
   return {
     backend: () => state.backend,
-    ownsName: name => !name.includes('.') || name.endsWith('.ts.net'),
+    ownsName: name => isTailnetHost(name, state.netMap),
     ownsAddress: ip => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip),
-    isEgress: () => state.exit,
   }
 }
 
@@ -34,12 +50,14 @@ describe('routedBackend', () => {
   it('sends public traffic to the egress and tailnet names/addresses to a connected overlay', async () => {
     const wisp = fakeBackend('wisp', ['198.18.0.5'])
     const ts = fakeBackend('ts', ['100.64.0.42'])
-    const state = { backend: ts as NetBackend | null, exit: false }
-    const net = routedBackend({ egress: wisp, overlays: [tailscaleLikeOverlay(state)] })
+    const state = { backend: ts as NetBackend | null, netMap }
+    const net = routedBackend({ egress: () => wisp, overlays: [tailscaleLikeOverlay(state)] })
 
     expect(await net.lookup('github.com')).toEqual(['198.18.0.5'])
     expect(await net.lookup('devbox')).toEqual(['100.64.0.42'])
     expect(await net.lookup('devbox.tail1234.ts.net')).toEqual(['100.64.0.42'])
+    // Single-label names that are not netmap peers stay on the egress.
+    expect(await net.lookup('localhost')).toEqual(['198.18.0.5'])
 
     net.connect({ host: '198.18.0.5', port: 443 }, noopEvents)
     net.connect({ host: '100.64.0.42', port: 22 }, noopEvents)
@@ -50,8 +68,8 @@ describe('routedBackend', () => {
 
   it('falls back to the egress while the overlay is down, and refuses its addresses', async () => {
     const wisp = fakeBackend('wisp', ['198.18.0.9'])
-    const state = { backend: null as NetBackend | null, exit: false }
-    const net = routedBackend({ egress: wisp, overlays: [tailscaleLikeOverlay(state)] })
+    const state = { backend: null as NetBackend | null, netMap }
+    const net = routedBackend({ egress: () => wisp, overlays: [tailscaleLikeOverlay(state)] })
 
     expect(await net.lookup('devbox')).toEqual(['198.18.0.9'])
     const closed = await new Promise<Error | null>((resolve) => {
@@ -66,18 +84,28 @@ describe('routedBackend', () => {
     expect(await net.lookup('devbox')).toEqual(['100.64.0.42'])
   })
 
-  it('routes everything through the overlay while it offers an exit, except Wisp-issued addresses', async () => {
+  it('switches the public egress at runtime without rebuilding the router', async () => {
     const wisp = fakeBackend('wisp', ['198.18.0.5'])
-    const ts = fakeBackend('ts', ['93.184.216.34'])
-    const state = { backend: ts as NetBackend | null, exit: true }
-    const net = routedBackend({ egress: wisp, overlays: [tailscaleLikeOverlay(state)] })
+    const exit = fakeBackend('exit', ['93.184.216.34'])
+    const state = { backend: null as NetBackend | null, netMap }
+    let egress: NetBackend = wisp
+    const net = routedBackend({ egress: () => egress, overlays: [tailscaleLikeOverlay(state)] })
 
+    expect(await net.lookup('example.com')).toEqual(['198.18.0.5'])
+    net.connect({ host: '93.184.216.34', port: 443 }, noopEvents)
+    expect(wisp.connects).toEqual(['93.184.216.34:443'])
+
+    // Settings switches the backend to Tailscale: public traffic now follows the new egress.
+    egress = exit
     expect(await net.lookup('example.com')).toEqual(['93.184.216.34'])
     net.connect({ host: '93.184.216.34', port: 443 }, noopEvents)
-    // A connection to an address Wisp handed out before the exit was selected stays on Wisp.
+    expect(exit.connects).toEqual(['93.184.216.34:443'])
+
+    // Synthetic Wisp addresses follow the currently selected egress; switching backends does not
+    // keep a stale Wisp route (already-open VM connections fail and the guest re-resolves).
     net.connect({ host: '198.18.0.5', port: 443 }, noopEvents)
-    expect(ts.connects).toEqual(['93.184.216.34:443'])
-    expect(wisp.connects).toEqual(['198.18.0.5:443'])
+    expect(wisp.connects).toEqual(['93.184.216.34:443'])
+    expect(exit.connects).toEqual(['93.184.216.34:443', '198.18.0.5:443'])
   })
 
   it('unreachableBackend fails lookups with ENOTFOUND', async () => {

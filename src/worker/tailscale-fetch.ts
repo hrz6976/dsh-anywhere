@@ -1,21 +1,21 @@
 /**
- * Direct-first `globalThis.fetch` for the `dsh-host` Worker backed by the
- * shared Tailscale WASM Worker (`src/worker/tailscale/worker.ts`).
+ * Direct-first `globalThis.fetch` for the `dsh-host` Worker, backed by the shared Tailscale WASM
+ * Worker (`src/worker/tailscale/worker.ts`).
  *
  * Routing policy:
- * 1. Same-origin, non-HTTP(S), and loopback (`localhost`, `127.0.0.0/8`, `::1`)
- *    always use native `fetch`. (Unlike RFC1918/loopback, Tailscale's CGNAT
- *    `100.64.0.0/10` and ULA `fd7a:115c:a1e0::/48` are NEVER treated as local.)
- * 2. Tailnet destinations (`*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`,
- *    or any MagicDNS peer name from `netMap`) always route through Tailscale
- *    (`client.fetch(...)` — full WireGuard + Go TLS, zero CORS).
- * 3. Public HTTP(S) goes to `next` (the Wisp direct-first fetch, the default
- *    public egress) unless the user has **explicitly opted in** to the Tailscale
- *    Exit Node (`routeBrowserFetchThroughExitNode`), in which case native fetch is
- *    tried first and preset / CORS-blocked origins replay through the Exit Node.
+ * 1. Same-origin, non-HTTP(S), and loopback (`localhost`, `127.0.0.0/8`, `::1`) always use native
+ *    `fetch`. (Unlike RFC1918/loopback, Tailscale's CGNAT `100.64.0.0/10` and ULA
+ *    `fd7a:115c:a1e0::/48` are NEVER treated as local.)
+ * 2. Tailnet destinations (`*.ts.net`, CGNAT/ULA addresses, or any MagicDNS peer name from
+ *    `netMap`) always route through Tailscale (`client.fetch(...)` — full WireGuard + Go TLS).
+ * 3. Public HTTP(S) goes to the Settings-selected backend: `nextFetch` (the Wisp egress) by
+ *    default, or — when `tailscale` is selected and an Exit Node is configured — native `fetch`
+ *    first with preset / CORS-blocked origins replayed through the Exit Node.
  */
 import type { TailscaleWorkerClient } from './tailscale/client.ts'
 import type { TailscaleNetMap, TailscaleStatus } from './tailscale/protocol.ts'
+import type { NetworkBackendKind } from '../shared/protocol.ts'
+import { isLoopbackHost, isTailnetHost } from './net/address.ts'
 
 export type OriginRouteMode = 'direct' | 'tailscale'
 
@@ -25,50 +25,14 @@ const PRESET_PROXY_ORIGINS: ReadonlySet<string> = new Set([
   'https://api-internal.deepseek.com',
 ])
 
-export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1') return true
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  if (!ipv4) return false
-  return Number(ipv4[1]) === 127
-}
-
-export function isTailscaleIp(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h.startsWith('fd7a:115c:a1e0:')) return true
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  if (!ipv4) return false
-  const a = Number(ipv4[1])
-  const b = Number(ipv4[2])
-  // Tailscale CGNAT range: 100.64.0.0/10 (100.64.0.0 – 100.127.255.255).
-  return a === 100 && b >= 64 && b <= 127
-}
-
-export function isTailnetHost(hostname: string, netMap: TailscaleNetMap | null): boolean {
-  const h = hostname.toLowerCase().replace(/\.$/, '')
-  if (h === '') return false
-  if (isTailscaleIp(h)) return true
-  if (h.endsWith('.ts.net')) return true
-  if (netMap !== null) {
-    for (const peer of netMap.peers) {
-      const dns = peer.name.toLowerCase().replace(/\.$/, '')
-      const short = dns.split('.')[0] ?? ''
-      const host = peer.hostName.toLowerCase()
-      if (h === dns || (short !== '' && h === short) || (host !== '' && h === host)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
 export interface TailscaleSmartFetchDeps {
   nativeFetch: typeof fetch
-  /** Public egress used when the Exit Node is not opted in (the Wisp direct-first fetch). */
+  /** Public egress used when Tailscale is not the selected backend (the Wisp direct-first fetch). */
   nextFetch: typeof fetch
   pageOrigin: string
   getClient: () => TailscaleWorkerClient | null
   getStatus: () => TailscaleStatus | null
+  getBackend: () => NetworkBackendKind
 }
 
 function resolveTargetUrl(input: RequestInfo | URL, baseHref: string): URL | null {
@@ -84,9 +48,11 @@ function resolveTargetUrl(input: RequestInfo | URL, baseHref: string): URL | nul
   }
 }
 
-function exitNodeBrowserFetchAllowed(status: TailscaleStatus | null): boolean {
+/** Whether public browser traffic should fall back to the selected Exit Node. */
+function exitNodeFetchAvailable(status: TailscaleStatus | null, backend: NetworkBackendKind): boolean {
+  if (backend !== 'tailscale') return false
   if (!status || status.ipnState !== 'Running') return false
-  return Boolean(status.config.exitNodeId && status.config.routeBrowserFetchThroughExitNode)
+  return Boolean(status.config.exitNodeId)
 }
 
 export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
@@ -120,12 +86,12 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
       return await client.fetch(input, init)
     }
 
-    if (client === null || !exitNodeBrowserFetchAllowed(status)) {
+    if (client === null || !exitNodeFetchAvailable(status, deps.getBackend())) {
       return await deps.nextFetch(input, init)
     }
     const cached = originModes.get(url.origin)
 
-    if ((cached === 'tailscale' || PRESET_PROXY_ORIGINS.has(url.origin))) {
+    if (cached === 'tailscale' || PRESET_PROXY_ORIGINS.has(url.origin)) {
       return await client.fetch(input, init)
     }
 
@@ -188,6 +154,7 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
 
 let activeClient: TailscaleWorkerClient | null = null
 let activeStatus: TailscaleStatus | null = null
+let activeBackend: NetworkBackendKind = 'wisp'
 let unsubscribeStatus: (() => void) | null = null
 let installedClearCache: (() => void) | null = null
 
@@ -202,18 +169,19 @@ export function attachTailscaleFetchClient(client: TailscaleWorkerClient | null)
     unsubscribeStatus = client.onEvent((evt) => {
       if (evt.event === 'status') {
         const prevExit = activeStatus?.config.exitNodeId
-        const prevOptIn = activeStatus?.config.routeBrowserFetchThroughExitNode
         activeStatus = evt.status
-        if (
-          prevExit !== evt.status.config.exitNodeId
-          || prevOptIn !== evt.status.config.routeBrowserFetchThroughExitNode
-        ) {
-          installedClearCache?.()
-        }
+        if (prevExit !== evt.status.config.exitNodeId) installedClearCache?.()
       }
     })
     void client.getStatus().then((s) => { activeStatus = s }, () => {})
   }
+}
+
+/** The Settings-selected public egress. Changing it invalidates cached per-origin routes. */
+export function setTailscaleFetchBackend(backend: NetworkBackendKind): void {
+  if (backend === activeBackend) return
+  activeBackend = backend
+  installedClearCache?.()
 }
 
 export function resetTailscaleFetchCache(): void {
@@ -230,6 +198,7 @@ export function installTailscaleFetch(nativeFetch: typeof fetch): void {
     pageOrigin,
     getClient: () => activeClient,
     getStatus: () => activeStatus,
+    getBackend: () => activeBackend,
   })
   installedClearCache = smart.clearCache
   globalThis.fetch = smart.fetch

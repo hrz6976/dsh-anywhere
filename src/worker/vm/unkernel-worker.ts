@@ -2,10 +2,11 @@
  * Dedicated `unkernel` Linux VM worker entry for `dsh-browser`
  * (`dist/dsh-browser/unkernel-worker.js`).
  *
- * Mirrors `vendor/unkernel/js/web/web-worker-entry.ts` and adds the `dsh-routed` NetBackend: Wisp as
- * the public egress plus the shared Tailscale node as an overlay. `dsh-host` may send a
- * `dsh-tailscale-port` message at any time (before or after boot) to attach, replace, or detach
- * Tailscale without restarting the VM. `fetchRoutes` keeps plain-HTTP registry mirrors working.
+ * Mirrors `vendor/unkernel/js/web/web-worker-entry.ts` and adds the `dsh-routed` NetBackend: a
+ * Settings-selected public egress (Wisp or Tailscale) plus the shared Tailscale node as an overlay.
+ * `dsh-host` may send `dsh-tailscale-port` / `dsh-net-backend` messages at any time (before or after
+ * boot) to attach or detach Tailscale and to switch egress without restarting the VM. `fetchRoutes`
+ * keeps plain-HTTP registry mirrors working.
  */
 import { extendDevices, type DeviceContext, type DeviceRegistry } from '#unkernel/core/devices.ts'
 import { fetchRoutes } from '#unkernel/core/net-fetch.ts'
@@ -17,22 +18,33 @@ import { webDevices } from '#unkernel/web/devices.ts'
 import { openWebUsbByKey } from '#unkernel/web/usb.ts'
 import type { NetBackend } from 'unkernel/web'
 import { TailscaleWorkerClient } from '../tailscale/client.ts'
-import { isTailscaleIp } from '../tailscale-fetch.ts'
+import { isTailnetHost, isTailscaleIp } from '../net/address.ts'
 import { routedBackend, unreachableBackend, type Overlay } from '../net/routed-backend.ts'
 import { createTailscaleNetBackend } from './tailscale-net.ts'
+
+export type VmNetworkBackend = 'wisp' | 'tailscale'
 
 export interface UnkernelTailscalePortMessage {
   readonly t: 'dsh-tailscale-port'
   readonly port: MessagePort | null
 }
 
+export interface UnkernelNetBackendMessage {
+  readonly t: 'dsh-net-backend'
+  readonly backend: VmNetworkBackend
+}
+
 interface DshRoutedSpec {
   readonly kind: 'dsh-routed'
   readonly wispServers: readonly string[]
+  readonly backend: VmNetworkBackend
   readonly routes?: Record<string, string>
 }
 
 let tailscale: { client: TailscaleWorkerClient; backend: NetBackend } | null = null
+let egressKind: VmNetworkBackend = 'wisp'
+let wispServers: readonly string[] = []
+let wisp: NetBackend | null = null
 
 function setTailscalePort(port: MessagePort | null): void {
   tailscale?.backend.close?.()
@@ -44,15 +56,20 @@ function setTailscalePort(port: MessagePort | null): void {
   tailscale = { client, backend: createTailscaleNetBackend(client) }
 }
 
+function egress(): NetBackend {
+  if (egressKind === 'tailscale') {
+    return tailscale?.client.status?.ipnState === 'Running' && tailscale.backend !== null
+      ? tailscale.backend
+      : unreachableBackend('Tailscale is not connected (Settings → Network)')
+  }
+  if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
+  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network)')
+}
+
 const tailscaleOverlay: Overlay = {
   backend: () => tailscale?.client.status?.ipnState === 'Running' ? tailscale.backend : null,
-  // MagicDNS: single-label peer names and `*.ts.net`.
-  ownsName: name => !name.replace(/\.$/, '').includes('.') || /\.ts\.net\.?$/i.test(name),
+  ownsName: name => isTailnetHost(name, tailscale?.client.status?.netMap ?? null),
   ownsAddress: isTailscaleIp,
-  isEgress: () => {
-    const status = tailscale?.client.status
-    return status?.ipnState === 'Running' && Boolean(status.config.exitNodeId)
-  },
 }
 
 function isTailscalePortMessage(data: unknown): data is UnkernelTailscalePortMessage {
@@ -60,12 +77,19 @@ function isTailscalePortMessage(data: unknown): data is UnkernelTailscalePortMes
     && (data as Partial<UnkernelTailscalePortMessage>).t === 'dsh-tailscale-port'
 }
 
+function isNetBackendMessage(data: unknown): data is UnkernelNetBackendMessage {
+  return data !== null && typeof data === 'object'
+    && (data as Partial<UnkernelNetBackendMessage>).t === 'dsh-net-backend'
+    && ((data as Partial<UnkernelNetBackendMessage>).backend === 'wisp'
+      || (data as Partial<UnkernelNetBackendMessage>).backend === 'tailscale')
+}
+
 const dshDevices: DeviceRegistry = extendDevices(webDevices, {
   backends: {
     'dsh-routed': ((spec: DshRoutedSpec, ctx: DeviceContext) => {
-      const egress = spec.wispServers.length > 0
-        ? wispBackend([...spec.wispServers], { log: ctx.log })
-        : unreachableBackend('No Wisp proxy is configured (Settings → Network)')
+      wispServers = spec.wispServers
+      egressKind = spec.backend
+      wisp = null
       const routed = routedBackend({ egress, overlays: [tailscaleOverlay] })
       return spec.routes && Object.keys(spec.routes).length > 0
         ? fetchRoutes(routed, spec.routes, { log: ctx.log })
@@ -85,6 +109,10 @@ serveKernel(
     listen: (handler) => scope.addEventListener('message', (e) => {
       if (isTailscalePortMessage(e.data)) {
         setTailscalePort(e.data.port)
+        return
+      }
+      if (isNetBackendMessage(e.data)) {
+        egressKind = e.data.backend
         return
       }
       handler(e.data as ToWorker)

@@ -15,19 +15,9 @@ import initEpoxy, {
   EpoxyClientOptions,
   type InitInput,
 } from '@mercuryworkshop/epoxy-tls/minimal-epoxy'
-import { normalizeCustomWispUrl, resolveWispUrl, type NetworkConfigStatus } from '../shared/protocol.ts'
+import { getEffectiveWispUrl } from './preferences.ts'
 
 export type OriginRouteMode = 'direct' | 'wisp'
-
-const NETWORK_CONFIG_FILE = DSH_HOME + '/network.json'
-
-export interface NetworkConfigVfs {
-  existsSync(path: string): boolean
-  readFileSync(path: string): Uint8Array | string
-  mkdirSync(path: string, options?: { recursive?: boolean }): void
-  writeFileSync(path: string, data: Uint8Array, options?: { mode?: number }): void
-  unlinkSync(path: string): void
-}
 
 /** Origins known to omit `Access-Control-Allow-Origin` (routed straight to Wisp without a failing preflight). */
 const PRESET_WISP_ORIGINS: readonly string[] = [
@@ -431,75 +421,10 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
 }
 
 let activeController: SmartFetchController | null = null
-let customWispUrlState: string | null = null
 
-function defaultWorkerWispUrl(): string {
-  return typeof self !== 'undefined' && typeof self.location?.origin === 'string'
-    ? resolveWispUrl(self.location.origin)
-    : ''
-}
-
-/** Return the active Wisp endpoint URL (user-configured override if set, otherwise the built-in default). */
-export function getEffectiveWispUrl(): string {
-  return customWispUrlState ?? defaultWorkerWispUrl()
-}
-
-export function getNetworkConfigStatus(): NetworkConfigStatus {
-  const defaultWispUrl = defaultWorkerWispUrl()
-  return {
-    customWispUrl: customWispUrlState,
-    effectiveWispUrl: customWispUrlState ?? defaultWispUrl,
-    defaultWispUrl,
-  }
-}
-
-/** Hydrate persisted custom Wisp proxy URL from `/root/.dsh/network.json` before Cordis boots. */
-export function loadNetworkConfigState(vfs: NetworkConfigVfs): void {
-  customWispUrlState = null
-  const path = NETWORK_CONFIG_FILE
-  if (vfs.existsSync(path)) {
-    try {
-      const raw = vfs.readFileSync(path)
-      const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
-      const parsed = JSON.parse(text) as { wispUrl?: unknown } | null
-      if (parsed !== null && typeof parsed === 'object' && typeof parsed.wispUrl === 'string') {
-        customWispUrlState = normalizeCustomWispUrl(parsed.wispUrl)
-      }
-    } catch {
-      customWispUrlState = null
-    }
-  }
-  activeController?.setWispUrl(getEffectiveWispUrl())
-}
-
-/** Reset in-memory network override (used when browser storage is cleared). */
-export function resetNetworkConfigState(): void {
-  customWispUrlState = null
-  activeController?.setWispUrl(getEffectiveWispUrl())
-}
-
-/** Save or clear the custom Wisp proxy URL in `/root/.dsh/network.json` and hot-swap active `fetch`. */
-export function setNetworkConfigState(
-  vfs: NetworkConfigVfs,
-  rawWispUrl: string | null | undefined,
-): { status: NetworkConfigStatus; changed: boolean } {
-  const normalized = normalizeCustomWispUrl(rawWispUrl)
-  const prevEffective = getEffectiveWispUrl()
-  customWispUrlState = normalized
-  const path = NETWORK_CONFIG_FILE
-  if (normalized === null) {
-    if (vfs.existsSync(path)) {
-      try { vfs.unlinkSync(path) } catch { /* ignore */ }
-    }
-  } else {
-    const dir = path.slice(0, path.lastIndexOf('/'))
-    vfs.mkdirSync(dir, { recursive: true })
-    const bytes = new TextEncoder().encode(`${JSON.stringify({ wispUrl: normalized }, null, 2)}\n`)
-    vfs.writeFileSync(path, bytes, { mode: 0o644 })
-  }
-  const nextEffective = getEffectiveWispUrl()
-  activeController?.setWispUrl(nextEffective)
-  return { status: getNetworkConfigStatus(), changed: nextEffective !== prevEffective }
+/** Hot-swap the Wisp endpoint without reinstalling `fetch` (Settings → Network). */
+export function setActiveWispUrl(url: string): void {
+  activeController?.setWispUrl(url)
 }
 
 /** Install direct-first `fetch` with automatic Wisp (`epoxy-tls`) fallback on `globalThis.fetch`. */

@@ -21,18 +21,20 @@ import { resolveDistrosUrl, type ControlEvent, type ControlHandshake, type Contr
 import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from './account-bridge.ts'
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
-import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME } from './opfs-vfs.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME, WORKSPACES } from './opfs-vfs.ts'
+import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import { TailscaleWorkerClient } from './tailscale/client.ts'
-import { attachTailscaleFetchClient, installTailscaleFetch, resetTailscaleFetchCache } from './tailscale-fetch.ts'
+import { attachTailscaleFetchClient, installTailscaleFetch, resetTailscaleFetchCache, setTailscaleFetchBackend } from './tailscale-fetch.ts'
+import { installWispFallbackFetch, setActiveWispUrl } from './wisp-fetch.ts'
 import {
-  getNetworkConfigStatus,
-  installWispFallbackFetch,
-  loadNetworkConfigState,
-  resetNetworkConfigState,
-  setNetworkConfigState,
-} from './wisp-fetch.ts'
+  getEffectiveWispUrl,
+  getHostPreferencesStatus,
+  loadHostPreferences,
+  resetHostPreferences,
+  saveHostPreferences,
+  type PreferencesVfs,
+} from './preferences.ts'
 import { createWorkspaceOps, DEFAULT_WORKSPACE_DIR, seedDefaultWorkspace } from './workspace-ops.ts'
 
 // Before the timer globals, so the wrappers close over the patched platform.
@@ -78,7 +80,9 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
         disk.chmodSync(wrapper, 0o755)
       }
     }
-    loadNetworkConfigState(disk)
+    loadHostPreferences(disk)
+    setActiveWispUrl(getEffectiveWispUrl())
+    setTailscaleFetchBackend(getHostPreferencesStatus().networkBackend)
     setVmStore(disk)
     return disk
   } catch (error) {
@@ -104,19 +108,26 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'storageStatus':
       return { backend: disk.backend, usage: disk.usage() }
     case 'resetStorage':
-      resetNetworkConfigState()
+      resetHostPreferences()
+      setActiveWispUrl(getEffectiveWispUrl())
       resetTailscaleFetchCache()
       await resetLinuxVmData()
       await disk.clear()
       return { reset: true, backend: disk.backend }
-    case 'getNetworkConfig':
-      return getNetworkConfigStatus()
-    case 'setNetworkConfig': {
-      const { wispUrl } = (req.payload ?? {}) as { wispUrl?: string | null }
-      const { status, changed } = setNetworkConfigState(requireVfs(), wispUrl)
+    case 'getPreferences':
+      return getHostPreferencesStatus()
+    case 'setPreferences': {
+      const { preferences, networkBackendChanged, wispUrlChanged } = saveHostPreferences(
+        requireVfs() as unknown as PreferencesVfs,
+        req.payload ?? {},
+      )
       await disk.flush()
-      if (changed) await stopLinuxVm()
-      return status
+      if (wispUrlChanged) setActiveWispUrl(getEffectiveWispUrl())
+      if (networkBackendChanged) {
+        setTailscaleFetchBackend(preferences.networkBackend)
+        setVmNetworkBackend(preferences.networkBackend === 'tailscale' ? 'tailscale' : 'wisp')
+      }
+      return getHostPreferencesStatus()
     }
     case 'setTailscalePort': {
       const { port } = (req.payload ?? {}) as { port?: MessagePort }

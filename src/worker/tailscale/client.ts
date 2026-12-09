@@ -260,7 +260,6 @@ export class TailscaleWorkerClient {
   setPrefs(prefs: {
     exitNodeId?: string
     routeAll?: boolean
-    routeBrowserFetchThroughExitNode?: boolean
   }): Promise<TailscaleStatus> {
     return this.call<TailscaleStatus>('setPrefs', prefs).then((s) => {
       this.lastStatus = s

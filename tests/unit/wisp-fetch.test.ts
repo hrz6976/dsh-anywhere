@@ -25,9 +25,6 @@ import { normalizeCustomWispUrl } from '../../src/shared/protocol.ts'
 import {
   createSmartFetch,
   isLocalOrPrivateHost,
-  loadNetworkConfigState,
-  setNetworkConfigState,
-  type NetworkConfigVfs,
 } from '../../src/worker/wisp-fetch.ts'
 
 // Node's undici `new Request("", init)` requires a base URL; in browsers `""` resolves against `self.location.href`.
@@ -131,7 +128,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     expect(isLocalOrPrivateHost('1.1.1.1')).toBe(false)
   })
 
-  it('normalizes, persists, and hot-swaps custom Wisp proxy URLs', () => {
+  it('normalizes custom Wisp proxy URLs', () => {
     expect(normalizeCustomWispUrl('')).toBeNull()
     expect(normalizeCustomWispUrl('   ')).toBeNull()
     expect(normalizeCustomWispUrl('wss://wisp.example.com/proxy')).toBe('wss://wisp.example.com/proxy/')
@@ -139,26 +136,6 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     expect(normalizeCustomWispUrl('http://127.0.0.1:6001/wisp')).toBe('ws://127.0.0.1:6001/wisp/')
     expect(() => normalizeCustomWispUrl('not a url')).toThrow()
     expect(() => normalizeCustomWispUrl('ftp://wisp.example.com/')).toThrow()
-
-    const files = new Map<string, Uint8Array>()
-    const memVfs: NetworkConfigVfs = {
-      existsSync: p => files.has(p),
-      readFileSync: p => files.get(p)!,
-      mkdirSync: () => {},
-      writeFileSync: (p, data) => { files.set(p, data) },
-      unlinkSync: p => { files.delete(p) },
-    }
-    const saved = setNetworkConfigState(memVfs, 'wss://custom.wisp.example/v1')
-    expect(saved.changed).toBe(true)
-    expect(saved.status.customWispUrl).toBe('wss://custom.wisp.example/v1/')
-    expect(saved.status.effectiveWispUrl).toBe('wss://custom.wisp.example/v1/')
-    expect(files.has('/root/.dsh/network.json')).toBe(true)
-
-    // Hydrate from VFS and then reset back to built-in default
-    loadNetworkConfigState(memVfs)
-    const reset = setNetworkConfigState(memVfs, '')
-    expect(reset.status.customWispUrl).toBeNull()
-    expect(files.has('/root/.dsh/network.json')).toBe(false)
   })
 
   it('keeps CORS-capable, same-origin, and private-IP requests on nativeFetch without loading WASM', async () => {

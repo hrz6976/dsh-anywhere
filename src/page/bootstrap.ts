@@ -118,7 +118,7 @@ function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
       setTailscaleAutostart(false)
       return await tailscaleClient?.logout() ?? { ok: true }
     },
-    setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean; routeBrowserFetchThroughExitNode?: boolean }) =>
+    setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean }) =>
       await (await ready()).setPrefs(prefs),
     onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
       tailscaleListeners.add(listener)

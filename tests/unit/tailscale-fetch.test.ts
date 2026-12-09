@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
-  createTailscaleSmartFetch,
-  isLoopbackHost,
-  isTailnetHost,
-  isTailscaleIp,
-} from '../../src/worker/tailscale-fetch.ts'
+import { createTailscaleSmartFetch } from '../../src/worker/tailscale-fetch.ts'
+import { isLoopbackHost, isTailnetHost, isTailscaleIp } from '../../src/worker/net/address.ts'
 import type { TailscaleWorkerClient } from '../../src/worker/tailscale/client.ts'
+import type { NetworkBackendKind } from '../../src/shared/protocol.ts'
 import type { TailscaleStatus } from '../../src/worker/tailscale/protocol.ts'
 
 function runningStatus(overrides?: Partial<TailscaleStatus['config']>): TailscaleStatus {
@@ -83,6 +80,7 @@ describe('createTailscaleSmartFetch', () => {
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
+      getBackend: () => 'wisp',
     })
 
     expect(await (await smart.fetch('http://127.0.0.1:8080/health')).text()).toBe('native:http://127.0.0.1:8080/health')
@@ -93,26 +91,28 @@ describe('createTailscaleSmartFetch', () => {
     expect(tsFetch).toHaveBeenCalledTimes(3)
   })
 
-  it('requires explicit opt-in before routing CORS-blocked public fetches through an Exit Node', async () => {
+  it('follows the Settings-selected backend for public fetches', async () => {
     const nativeFetch = vi.fn(async () => { throw new TypeError('Failed to fetch') })
     const wispFetch = vi.fn(async () => new Response('via-wisp', { status: 200 }))
     const tsFetch = vi.fn(async () => new Response('via-exit', { status: 200 }))
 
-    // Exit Node selected, but not opted in for browser fetches -> public traffic stays on Wisp.
-    let status = runningStatus({ exitNodeId: 'peer-1', routeAll: true, routeBrowserFetchThroughExitNode: false })
+    // Wisp backend keeps public traffic on Wisp even when an Exit Node is configured.
+    let backend: NetworkBackendKind = 'wisp'
+    const status = runningStatus({ exitNodeId: 'peer-1', routeAll: true })
     const smart = createTailscaleSmartFetch({
       nativeFetch: nativeFetch as unknown as typeof fetch,
       nextFetch: wispFetch as unknown as typeof fetch,
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
+      getBackend: () => backend,
     })
 
     expect(await (await smart.fetch('https://nocors.example/data')).text()).toBe('via-wisp')
     expect(tsFetch).not.toHaveBeenCalled()
 
-    // Once user explicitly enables Exit Node browser fetch, CORS-failed POST replays body and caches origin.
-    status = runningStatus({ exitNodeId: 'peer-1', routeAll: true, routeBrowserFetchThroughExitNode: true })
+    // Selecting Tailscale as the public egress sends CORS-failed traffic through the Exit Node.
+    backend = 'tailscale'
     const res1 = await smart.fetch('https://nocors.example/data', { method: 'POST', body: 'payload' })
     expect(await res1.text()).toBe('via-exit')
     expect(smart.originModes.get('https://nocors.example')).toBe('tailscale')
@@ -133,6 +133,7 @@ describe('createTailscaleSmartFetch', () => {
       pageOrigin: 'https://dsh.1919114.xyz',
       getClient: () => null,
       getStatus: () => null,
+      getBackend: () => 'wisp',
     })
 
     await expect(smart.fetch('http://devbox.tail.ts.net/')).rejects.toThrow(/Tailscale is not connected/i)

@@ -1,13 +1,13 @@
 /**
  * The VM's outbound `NetBackend`: one public egress plus optional private overlays.
  *
- * - **Egress** carries public traffic: Wisp by default.
+ * - **Egress** carries public traffic and is chosen by Settings → Network (Wisp or Tailscale).
+ *   It is a getter so the host can switch backends without restarting the VM.
  * - An **overlay** owns some names and addresses (Tailscale: MagicDNS names, `100.64.0.0/10`,
- *   `fd7a:115c:a1e0::/48`) and, while it offers an exit (a Tailscale Exit Node), all other traffic too.
- *
- * Overlays can come and go at runtime (their `backend()` returns null while disconnected), so the
- * VM never restarts when one is enabled. Addresses the egress handed out itself (Wisp's synthetic
- * `198.18.0.0/15`) always stay on the egress, even if an overlay starts offering an exit later.
+ *   `fd7a:115c:a1e0::/48`) and is consulted before the egress. Overlays attach and detach at
+ *   runtime, so the VM never restarts when one is enabled.
+ * - Addresses the egress handed out itself (Wisp's synthetic `198.18.0.0/15`) always stay on the
+ *   egress, never on a later-attached overlay.
  */
 import type { NetBackend, NetConnection, NetConnectionEvents } from 'unkernel/web'
 
@@ -19,8 +19,6 @@ export interface Overlay {
   backend(): NetBackend | null
   ownsName(name: string): boolean
   ownsAddress(address: string): boolean
-  /** Whether the overlay currently carries public traffic as well (e.g. an Exit Node is selected). */
-  isEgress(): boolean
 }
 
 function isEgressSyntheticAddress(address: string): boolean {
@@ -49,19 +47,15 @@ export function unreachableBackend(reason: string): NetBackend {
   }
 }
 
-export function routedBackend(options: { egress: NetBackend; overlays: readonly Overlay[] }): NetBackend {
-  const { egress, overlays } = options
+export function routedBackend(options: { egress: () => NetBackend; overlays: readonly Overlay[] }): NetBackend {
+  const { egress: currentEgress, overlays } = options
 
   const forAddress = (host: string): NetBackend => {
-    if (isEgressSyntheticAddress(host)) return egress
+    if (isEgressSyntheticAddress(host)) return currentEgress()
     for (const overlay of overlays) {
       if (overlay.ownsAddress(host)) return overlay.backend() ?? unreachableBackend(`overlay for ${host} is not connected`)
     }
-    for (const overlay of overlays) {
-      const backend = overlay.isEgress() ? overlay.backend() : null
-      if (backend !== null) return backend
-    }
-    return egress
+    return currentEgress()
   }
 
   return {
@@ -74,12 +68,12 @@ export function routedBackend(options: { egress: NetBackend; overlays: readonly 
     lookup(name) {
       for (const overlay of overlays) {
         const backend = overlay.backend()
-        if (backend !== null && (overlay.ownsName(name) || overlay.isEgress())) return backend.lookup(name)
+        if (backend !== null && overlay.ownsName(name)) return backend.lookup(name)
       }
-      return egress.lookup(name)
+      return currentEgress().lookup(name)
     },
     close() {
-      egress.close?.()
+      currentEgress().close?.()
     },
   }
 }
