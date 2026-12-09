@@ -263,6 +263,19 @@ async function packLinuxVmAssets() {
   const onnx = {
     wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
   }
+  const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ts-wasm.wasm')
+  const tsWasmExecPath = join(PROJECT_ROOT, 'prebuilds', 'wasm_exec.js')
+  const tailscale = existsSync(tsWasmPath) && existsSync(tsWasmExecPath)
+    ? (() => {
+        const tsWasmBytes = readFileSync(tsWasmPath)
+        const tsWasmExecBytes = readFileSync(tsWasmExecPath)
+        return {
+          wasm: publish(tsWasmPath, 'ts-wasm.wasm', createHash('sha256').update(tsWasmBytes).digest('hex')),
+          wasmBytes: tsWasmBytes.byteLength,
+          wasmExecJs: publish(tsWasmExecPath, 'wasm_exec.js', createHash('sha256').update(tsWasmExecBytes).digest('hex')),
+        }
+      })()
+    : undefined
 
   // Read `version` from the first tar entry (`libreoffice.json`) without decompressing the full 126 MiB WASM.
   const libreofficeVersion = await new Promise<string>((resolveVersion, rejectVersion) => {
@@ -312,6 +325,7 @@ async function packLinuxVmAssets() {
       ffmpeg,
       libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
       onnx,
+      ...(tailscale ? { tailscale } : {}),
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,
   )
@@ -336,6 +350,7 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))
   .update(readFileSync(join(outAssetDir, 'onnx-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'tailscale-worker.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')
   .slice(0, 12)
