@@ -264,9 +264,13 @@ async function packLinuxVmAssets() {
     wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
   }
   const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'tailscale.wasm.gz')
+  const etWasmPath = join(PROJECT_ROOT, 'prebuilds', 'easytier.wasm.gz')
   const sshWasmPath = join(PROJECT_ROOT, 'prebuilds', 'ssh.wasm.gz')
   if (!existsSync(tsWasmPath)) {
     throw new Error(`Missing ${tsWasmPath}. Run \`npm run prebuilds:tailscale\` first.`)
+  }
+  if (!existsSync(etWasmPath)) {
+    throw new Error(`Missing ${etWasmPath}. Run \`npm run prebuilds:easytier\` first.`)
   }
   if (!existsSync(sshWasmPath)) {
     throw new Error(`Missing ${sshWasmPath}. Run \`npm run prebuilds:ssh\` first.`)
@@ -275,6 +279,11 @@ async function packLinuxVmAssets() {
   const tailscale = {
     wasm: publish(tsWasmPath, 'tailscale.wasm.gz', createHash('sha256').update(tsWasmBytes).digest('hex')),
     wasmBytes: tsWasmBytes.byteLength,
+  }
+  const etWasmBytes = readFileSync(etWasmPath)
+  const easytier = {
+    wasm: publish(etWasmPath, 'easytier.wasm.gz', createHash('sha256').update(etWasmBytes).digest('hex')),
+    wasmBytes: etWasmBytes.byteLength,
   }
   const sshWasmBytes = readFileSync(sshWasmPath)
   const ssh = {
@@ -331,6 +340,7 @@ async function packLinuxVmAssets() {
       libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
       onnx,
       tailscale,
+      easytier,
       ssh,
       ...(process.env.DSH_DISTROS_BASE ? { distrosBase: process.env.DSH_DISTROS_BASE } : {}),
     }, null, 2)}\n`,

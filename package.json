@@ -25,6 +25,7 @@
     "prebuilds:connectors": "tsx scripts/pack-connectors.ts",
     "prebuilds:opencv": "tsx scripts/pack-opencv.ts",
     "prebuilds:tailscale": "tsx scripts/build-tailscale-wasm.ts",
+    "prebuilds:easytier": "tsx scripts/build-easytier-wasm.ts",
     "prebuilds:ssh": "tsx scripts/build-ssh-wasm.ts",
     "build:bundles": "tsdown",
     "build": "rm -rf dist && tsdown && tsx scripts/pack-dist.ts",

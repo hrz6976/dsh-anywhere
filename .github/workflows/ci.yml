@@ -94,6 +94,7 @@ jobs:
             !dist/python.*.tar.gz
             !dist/python-packages.*.tar.gz
             !dist/tailscale.*.wasm.gz
+            !dist/easytier.*.wasm.gz
             !dist/ssh.*.wasm.gz
             !dist/ffmpeg-core.*.wasm
             !dist/ort-wasm-simd-threaded.*.jspi.wasm

@@ -13,3 +13,6 @@
 [submodule "vendor/tailscale"]
 	path = vendor/tailscale
 	url = https://github.com/tailscale/tailscale.git
+[submodule "vendor/easytier"]
+	path = vendor/easytier
+	url = https://github.com/EasyTier/EasyTier.git
