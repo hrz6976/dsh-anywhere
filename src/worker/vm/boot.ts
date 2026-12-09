@@ -3,9 +3,10 @@
  *
  * The VM keeps its private root on ext4 and mounts the host's OPFS volumes over 9p.
  */
+import { createKernelOn } from '#unkernel/core/instance.ts'
+import { webPlatform } from '#unkernel/web/platform.ts'
 import {
   checkSupport,
-  createKernel,
   DiskInUseError,
   opfsAvailable,
   resetDataDisk,
@@ -14,16 +15,17 @@ import {
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
+import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
-import { getEffectiveWispUrl } from '../wisp-fetch.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
+import type { UnkernelTailscalePortMessage } from './unkernel-worker.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -36,7 +38,15 @@ export function setVmMemoryMiB(value: number): void {
 
 let store: OpfsVfs | undefined
 let imageStore: MemoryVfs | undefined
+let vmTailscalePort: MessagePort | null = null
 const imageReady = Promise.withResolvers<MemoryVfs>()
+
+export function setVmTailscalePort(port: MessagePort | null): void {
+  if (vmTailscalePort && vmTailscalePort !== port) {
+    try { vmTailscalePort.close() } catch { /* ignore */ }
+  }
+  vmTailscalePort = port
+}
 
 export function setVmStore(vfs: OpfsVfs): void {
   store = vfs
@@ -213,19 +223,40 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
   }
 }
 
-function buildNetSpec(): NetSpec | undefined {
-  const wispUrl = getEffectiveWispUrl()
-  if (wispUrl === '') return undefined
+function buildNetSpec(): NetSpec {
   return {
     kind: 'net',
     backend: {
-      kind: 'wisp',
-      servers: [wispUrl],
+      kind: 'tailscale-port',
       routes: {
         'registry.npmjs.org': 'https://registry.npmjs.org',
         'pypi.org': 'https://pypi.org',
       },
+    } as unknown as NetSpec['backend'],
+  }
+}
+
+function spawnDshUnkernelWorker(): WorkerEndpoint {
+  const buildQuery = new URL(import.meta.url).search
+  const workerUrl = new URL(`./unkernel-worker.js${buildQuery}`, import.meta.url)
+  const w = new Worker(workerUrl, { type: 'module', name: 'unkernel' })
+  if (vmTailscalePort !== null) {
+    const port = vmTailscalePort
+    vmTailscalePort = null
+    const msg: UnkernelTailscalePortMessage = { t: 'dsh-tailscale-port', port }
+    w.postMessage(msg, [port])
+  }
+  return {
+    post: (msg, transfer) => { w.postMessage(msg, transfer ?? []) },
+    listen(h) {
+      w.addEventListener('message', (e) => { h.message(e.data) })
+      w.addEventListener('messageerror', () => { h.error(new Error('a message from the kernel worker could not be read (structured clone failed)')) })
+      w.addEventListener('error', (e) => {
+        e.preventDefault()
+        h.error(new Error(e.message || 'the kernel worker failed to start'))
+      })
     },
+    terminate: () => { w.terminate() },
   }
 }
 
@@ -265,7 +296,11 @@ async function bootOnce(): Promise<RunningVm> {
   try {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        kernel = await createKernel({
+        const dshPlatform = {
+          ...webPlatform(new URL('../vm/unkernel.wasm', import.meta.url)),
+          spawnWorker: spawnDshUnkernelWorker,
+        }
+        kernel = await createKernelOn(dshPlatform, {
           worker: true,
           memoryMiB,
           cpus: 1,

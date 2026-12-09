@@ -18,11 +18,16 @@ import { trackBoot } from './boot-progress.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWorkerClient } from '../worker/tailscale/client.ts'
+import type { TailscaleNodeConfig, TailscaleStatus, TailscaleWorkerEvent } from '../worker/tailscale/protocol.ts'
+
+const TAILSCALE_AUTOSTART_KEY = 'dsh-browser:tailscale-enabled'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
+const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
 
@@ -35,8 +40,44 @@ if (new URLSearchParams(location.search).has('preview-fixture')) {
 suppressIosBlankPopup()
 resetScrollAfterKeyboard()
 const config = resolveHostConfig()
+
+let tailscaleWorker: Worker | null = null
+let tailscaleClient: TailscaleWorkerClient | null = null
+const tailscaleListeners = new Set<(evt: TailscaleWorkerEvent) => void>()
+let tailscaleAttachedToHost = false
+
+function ensureTailscaleWorker(): { worker: Worker; client: TailscaleWorkerClient } {
+  if (tailscaleWorker !== null && tailscaleClient !== null) {
+    return { worker: tailscaleWorker, client: tailscaleClient }
+  }
+  const tsWorker = new Worker(tailscaleWorkerUrl, { type: 'module', name: 'dsh-tailscale' })
+  const tsClient = attachToTailscaleWorker(tsWorker)
+  tsClient.onEvent((evt) => {
+    for (const listener of tailscaleListeners) listener(evt)
+  })
+  tailscaleWorker = tsWorker
+  tailscaleClient = tsClient
+  return { worker: tsWorker, client: tsClient }
+}
+
+const autoStartTailscale = (() => {
+  try { return localStorage.getItem(TAILSCALE_AUTOSTART_KEY) === '1' } catch { return false }
+})()
+
+const initialTailscalePorts = autoStartTailscale
+  ? (() => {
+      const { worker: tsW, client: tsC } = ensureTailscaleWorker()
+      tailscaleAttachedToHost = true
+      void tsC.start().catch(() => {})
+      return {
+        tailscaleFetchPort: createAttachedTailscalePort(tsW),
+        tailscaleVmPort: createAttachedTailscalePort(tsW),
+      }
+    })()
+  : undefined
+
 const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
-const ctrl = createControlClient(worker, config)
+const ctrl = createControlClient(worker, config, initialTailscalePorts)
 const progress = trackBoot(ctrl, worker, () => {
   if (!('serviceWorker' in navigator)) return
   const hadController = navigator.serviceWorker.controller !== null
@@ -55,6 +96,52 @@ const progress = trackBoot(ctrl, worker, () => {
   })
 })
 const api = createBrowserApi(ctrl)
+
+async function ensureTailscaleAttached(restartVmIfRunning = false): Promise<TailscaleWorkerClient> {
+  const { worker: tsW, client: tsC } = ensureTailscaleWorker()
+  if (!tailscaleAttachedToHost) {
+    tailscaleAttachedToHost = true
+    const fetchPort = createAttachedTailscalePort(tsW)
+    const vmPort = createAttachedTailscalePort(tsW)
+    await api.setTailscalePorts(fetchPort, vmPort, restartVmIfRunning)
+  }
+  return tsC
+}
+
+const tailscaleApi = {
+  getStatus: async (): Promise<TailscaleStatus> => {
+    if (tailscaleClient === null) {
+      return { phase: 'idle', ipnState: 'NoState', netMap: null, authUrl: null, config: {}, error: null }
+    }
+    return await tailscaleClient.getStatus()
+  },
+  start: async (cfg?: Partial<TailscaleNodeConfig>): Promise<TailscaleStatus> => {
+    try { localStorage.setItem(TAILSCALE_AUTOSTART_KEY, '1') } catch { /* ignore */ }
+    const tsC = await ensureTailscaleAttached(true)
+    return await tsC.start(cfg)
+  },
+  login: async (): Promise<{ ok: true }> => {
+    const tsC = await ensureTailscaleAttached(false)
+    return await tsC.login()
+  },
+  logout: async (): Promise<{ ok: true }> => {
+    try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
+    if (tailscaleClient === null) return { ok: true }
+    return await tailscaleClient.logout()
+  },
+  setPrefs: async (prefs: {
+    exitNodeId?: string
+    routeAll?: boolean
+    routeBrowserFetchThroughExitNode?: boolean
+  }): Promise<TailscaleStatus> => {
+    const tsC = await ensureTailscaleAttached(false)
+    return await tsC.setPrefs(prefs)
+  },
+  onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
+    tailscaleListeners.add(listener)
+    return () => { tailscaleListeners.delete(listener) }
+  },
+}
 ctrl.onEvent(event => {
   if (event.event !== 'storage-error') return
   let banner = document.querySelector<HTMLElement>('#dsh-storage-error')
@@ -72,9 +159,18 @@ const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? 
 /** Page API used by the browser-workspace client plugin, tests and the console. */
 ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
   ...api,
+  hostMode: 'local' as const,
   config,
+  tailscale: tailscaleApi,
   runSandboxedJs,
   onEvent: ctrl.onEvent,
+  resetStorage: async () => {
+    try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
+    if (tailscaleClient !== null) {
+      await tailscaleClient.resetState().catch(() => {})
+    }
+    return await api.resetStorage()
+  },
   storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),
   exportWorkspaceZip: async (dir?: string) => {
     const { files } = await api.exportDirectory(dir)
@@ -87,7 +183,10 @@ const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? 
 // Flush durable storage whenever the page backgrounds or unloads (mobile suspends aggressively).
 // When entering bfcache (`event.persisted`), stop the Linux VM cleanly so the OPFS SyncAccessHandle
 // lock is released and another tab or restore never hits DiskInUseError.
-const flush = (): void => { void api.flush().catch(() => {}) }
+const flush = (): void => {
+  void api.flush().catch(() => {})
+  if (tailscaleClient !== null) void tailscaleClient.flush().catch(() => {})
+}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
 window.addEventListener('pagehide', (event: PageTransitionEvent) => {
   if (event.persisted) void api.vmStop().catch(() => {})

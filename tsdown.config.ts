@@ -27,6 +27,15 @@ const runtimeAliasPlugin = {
   },
 }
 
+const unkernelAliasPlugin = {
+  name: 'dsh-unkernel-alias',
+  resolveId(source: string): string | null {
+    return source.startsWith('#unkernel/')
+      ? join(PROJECT_ROOT, 'vendor/unkernel/js', source.slice('#unkernel/'.length))
+      : null
+  },
+}
+
 const DATA_JS_PREFIX = 'data:text/javascript;base64,'
 const dataUrlJsPlugin = {
   name: 'dsh-data-url-js',
@@ -40,6 +49,7 @@ const dataUrlJsPlugin = {
 
 const workerPlugins = [
   runtimeAliasPlugin,
+  unkernelAliasPlugin,
   dataUrlJsPlugin,
   {
     name: 'dsh-module-proxies',
@@ -66,13 +76,9 @@ const workerPlugins = [
   },
 ]
 
-const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
 const DISTROS_ORIGIN = /^https?:\/\//i.test(process.env.DSH_DISTROS_BASE ?? '')
   ? new URL(process.env.DSH_DISTROS_BASE!).origin
   : ''
-const define = {
-  __DSH_RELAY__: JSON.stringify(RELAY),
-}
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
 const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
 
@@ -91,7 +97,22 @@ export default defineConfig([
     clean: false,
     deps: { alwaysBundle: [/.*/], onlyBundle: false },
     plugins: workerPlugins,
-    define,
+    outputOptions: { codeSplitting: false },
+  },
+  // 1a. Dedicated unkernel Linux VM Worker (zero-patch tailscale-port NetBackend extension)
+  {
+    entry: { 'unkernel-worker': 'src/worker/vm/unkernel-worker.ts' },
+    outDir: 'dist/dsh-browser',
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
+    plugins: [unkernelAliasPlugin],
     outputOptions: { codeSplitting: false },
   },
   // 1b. Ephemeral FFmpeg WASM sub-Worker (spawned lazily on first `ffmpeg` / `ffprobe` call)
@@ -167,8 +188,7 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle: [/.*/], onlyBundle: false },
-    plugins: [runtimeAliasPlugin],
-    define,
+    plugins: [runtimeAliasPlugin, unkernelAliasPlugin],
     outputOptions: { codeSplitting: false },
   },
   // 3. Service Worker template (Workbox injects `self.__WB_MANIFEST` in scripts/pack-dist.ts)

@@ -1,7 +1,6 @@
 /**
- * Local static + edge-relay server for `dist/` that matches Cloudflare Workers behaviour:
+ * Local static dev server for `dist/` that matches Cloudflare Workers behaviour:
  *
- * - `/_relay/*` — runs the exact `handleRelay` handler from `src/edge/worker.js` locally.
  * - `/oauth/callback` — loopback OAuth redirect target; hands the callback URL to the app tab over
  *   BroadcastChannel, which replays it into the Worker, then closes itself.
  *
@@ -11,10 +10,8 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize, resolve } from 'node:path'
-import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { CALLBACK_PAGE, handleRelay } from '../src/edge/worker.js'
-import { handleWispUpgrade } from '../src/edge/wisp-server.mjs'
+import { CALLBACK_PAGE } from '../src/edge/worker.js'
 
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
 const r2Keys = new Set((await readFile(join(DIST_DIR, '.assetsignore'), 'utf8')).trim().split('\n'))
@@ -42,42 +39,10 @@ const MIME = {
   '.erofs': 'application/octet-stream',
 }
 
-async function serveRelay(req, res, url) {
-  const headers = new Headers()
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue
-    if (Array.isArray(value)) for (const v of value) headers.append(name, v)
-    else headers.set(name, value)
-  }
-  const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
-  const request = new Request(url.href, {
-    method: req.method,
-    headers,
-    ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}),
-  })
-  const response = await handleRelay(request, url, '/_relay')
-  res.writeHead(response.status, Object.fromEntries(response.headers.entries()))
-  if (response.body === null) {
-    res.end()
-    return
-  }
-  Readable.fromWeb(response.body).pipe(res)
-}
-
 const server = createServer(async (req, res) => {
   const hostHeader = req.headers.host ?? `${HOST}:${PORT}`
   const url = new URL(req.url ?? '/', `http://${hostHeader}`)
   let pathname = decodeURIComponent(url.pathname)
-
-  if (pathname === '/_relay' || pathname.startsWith('/_relay/')) {
-    try {
-      await serveRelay(req, res, url)
-    } catch (error) {
-      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end(error instanceof Error ? error.message : String(error))
-    }
-    return
-  }
 
   if (pathname === '/oauth/callback') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
@@ -163,11 +128,6 @@ const server = createServer(async (req, res) => {
     res.writeHead(404)
     res.end(`Not Found: ${rel}`)
   }
-})
-
-server.on('upgrade', (req, socket, head) => {
-  if (handleWispUpgrade(req, socket, head)) return
-  socket.destroy()
 })
 
 server.listen(PORT, HOST, () => {

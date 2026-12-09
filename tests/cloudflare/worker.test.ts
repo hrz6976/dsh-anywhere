@@ -2,133 +2,43 @@
  * Cloudflare Workers runtime (`workerd` via `@cloudflare/vitest-plugin`) integration tests for
  * `src/edge/worker.js`:
  *
- * - `/_relay/` Wisp-only gateway: `GET /_relay/` health usage text, and `404` on removed legacy
- *   HTTP proxy endpoints (`/_relay/fetch`, `/_relay/platform/*`, `/_relay/harness/*`, `/_relay/pkg/*`, `/_relay/git/*`).
- * - `/_relay/wisp/` edge gates (`WISP_DISABLED=1` kill switch, Origin check, `426` non-upgrade,
- *   and routing into the single named `WispContainer` Durable Object `idFromName('wisp')`).
- * - Static `[assets]` serving, loopback-only `/oauth/callback`, and ensuring R2 objects are never
- *   proxied through the Worker.
+ * - Static `[assets]` serving, loopback-only `/oauth/callback`, and ensuring removed `/_relay/*`
+ *   Wisp endpoints and R2-only artifacts are not served through the Worker.
  */
-import { SELF, env } from 'cloudflare:test'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import worker from '../../src/edge/worker.js'
-
-interface TestEnv {
-  WISP: {
-    idFromName(name: string): unknown
-    get(id: unknown): { fetch(req: Request): Promise<Response> }
-  }
-  ASSETS: { fetch(req: Request): Promise<Response> }
-  WISP_DISABLED: string
-}
-
-const testEnv = env as unknown as TestEnv
-
-afterEach(() => {
-  vi.restoreAllMocks()
-})
-
-describe('Cloudflare Worker /_relay/* Wisp-only gateway', () => {
-  it('serves Wisp-only usage text on GET /_relay/ and returns 404 for removed HTTP proxy routes', async () => {
-    const res = await SELF.fetch('https://dsh.1919114.xyz/_relay/')
-    expect(res.status).toBe(200)
-    const body = await res.text()
-    expect(body).toContain('/_relay/wisp/')
-    expect(body).not.toContain('/_relay/fetch')
-    expect(body).not.toContain('/_relay/platform/')
-    expect(body).not.toContain('/_relay/harness/')
-    expect(body).not.toContain('/_relay/pkg/')
-    expect(body).not.toContain('/_relay/git/')
-
-    for (const removed of [
-      '/_relay/fetch?url=https%3A%2F%2Fexample.com',
-      '/_relay/platform/v1/ping',
-      '/_relay/harness/api/ping',
-      '/_relay/pkg/alpine/index',
-      '/_relay/git/github.com/org/repo/info/refs',
-    ]) {
-      const r = await SELF.fetch(`https://dsh.1919114.xyz${removed}`, {
-        headers: { origin: 'https://dsh.1919114.xyz' },
-      })
-      expect(r.status, removed).toBe(404)
-    }
-  })
-})
-
-describe('Cloudflare Worker /_relay/wisp/ edge gates and WispContainer Durable Object', () => {
-  it('enforces WISP_DISABLED kill switch, Origin check, Upgrade header, and DO forwarding', async () => {
-    // 1. Kill switch via worker.fetch with WISP_DISABLED="1"
-    const killed = await worker.fetch(
-      new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-        headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
-      }),
-      { ...testEnv, WISP_DISABLED: '1' },
-    )
-    expect(killed.status).toBe(503)
-
-    // 2. Disallowed Origin -> 403
-    const badOrigin = await SELF.fetch('https://dsh.1919114.xyz/_relay/wisp/', {
-      headers: { origin: 'https://evil.example', upgrade: 'websocket' },
-    })
-    expect(badOrigin.status).toBe(403)
-
-    // 3. Non-WebSocket request -> 426 Upgrade Required
-    const noUpgrade = await SELF.fetch('https://dsh.1919114.xyz/_relay/wisp/', {
-      headers: { origin: 'https://dsh.1919114.xyz' },
-    })
-    expect(noUpgrade.status).toBe(426)
-
-    // 4. Valid Upgrade reaches WispContainer DO `idFromName('wisp')` cleanly.
-    let routedName = ''
-    const mockDoEnv = {
-      ...testEnv,
-      WISP: {
-        idFromName(name: string) { routedName = name; return { name } },
-        get() {
-          return {
-            async fetch(req: Request) {
-              return new Response(`routed:${routedName}:${new URL(req.url).pathname}`, { status: 200 })
-            },
-          }
-        },
-      },
-    }
-    const routed = await worker.fetch(
-      new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-        headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
-      }),
-      mockDoEnv,
-    )
-    expect(routed.status).toBe(200)
-    expect(await routed.text()).toBe('routed:wisp:/_relay/wisp/')
-
-    // Also verify real WispContainer DO binding responds cleanly when ctx.container is absent in Miniflare.
-    const realStub = testEnv.WISP.get(testEnv.WISP.idFromName('wisp'))
-    const doRes = await realStub.fetch(new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-      headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
-    }))
-    expect(doRes.status).toBe(503)
-    expect(await doRes.text()).toContain('Wisp container binding unavailable')
-  })
-})
+import { SELF } from 'cloudflare:test'
+import { describe, expect, it } from 'vitest'
 
 describe('Cloudflare Worker static assets and /oauth/callback', () => {
+  it('returns 404 for removed /_relay/* Wisp endpoints', async () => {
+    for (const removed of ['/_relay/', '/_relay/wisp/', '/_relay/fetch']) {
+      const res = await SELF.fetch(`https://dsh.1919114.xyz${removed}`)
+      expect(res.status, removed).toBe(404)
+    }
+  })
+
   it('serves /oauth/callback only on loopback origins and serves dist/ via ASSETS', async () => {
     const loopbackCb = await SELF.fetch('http://127.0.0.1:4319/oauth/callback?code=abc&state=xyz')
     expect(loopbackCb.status).toBe(200)
     expect(loopbackCb.headers.get('cache-control')).toBe('no-store')
     expect(await loopbackCb.text()).toContain('dsh-browser-oauth-callback')
 
+    const nonLoopbackCb = await SELF.fetch('https://dsh.1919114.xyz/oauth/callback?code=abc')
+    expect(nonLoopbackCb.status).toBe(404)
+
     const prodAssets = await SELF.fetch('https://dsh.1919114.xyz/index.html')
     expect(prodAssets.status).toBe(200)
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
 
-    const manifest = await (await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')).json() as { core: string; index: string }
+    const manifest = await (await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')).json() as {
+      core: string
+      index: string
+      tailscale?: { wasm: string; wasmExecJs: string }
+    }
     expect(manifest.core).toMatch(/^alpine-core\.[a-f0-9]{16}\.erofs$/)
     expect(manifest.index).toMatch(/^index\.[a-f0-9]{16}\.json$/)
 
-    // R2 objects are served directly from the R2 custom domain and excluded from Workers Static Assets / Worker proxying.
-    for (const r2Key of [manifest.core, manifest.index, 'lazy/0000000000000000000000000000000000000000000000000000000000000000.tar.gz']) {
+    // R2 objects are served directly from the R2 custom domain and excluded from Workers Static Assets.
+    for (const r2Key of [manifest.core, manifest.index, ...(manifest.tailscale ? [manifest.tailscale.wasm] : [])]) {
       expect((await SELF.fetch(`https://dsh.1919114.xyz/${r2Key}`)).status, r2Key).toBe(404)
     }
   })

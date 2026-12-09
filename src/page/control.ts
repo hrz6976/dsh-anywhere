@@ -1,15 +1,19 @@
 /** Page half of the dsh-browser control channel (see `src/shared/protocol.ts`). */
 import { autoMemoryMiB } from '../../vendor/unkernel/js/web/memory.ts'
 import type {
-  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, NetworkConfigStatus, StorageStatus, WorkspaceFile,
+  BrowserHostConfig, ControlEvent, ControlHandshake, ControlResponse, StorageStatus, WorkspaceFile,
 } from '../shared/protocol.ts'
 
 export interface ControlClient {
-  call<T = unknown>(op: string, payload?: unknown): Promise<T>
+  call<T = unknown>(op: string, payload?: unknown, transfer?: Transferable[]): Promise<T>
   onEvent(listener: (event: ControlEvent) => void): () => void
 }
 
-export function createControlClient(worker: Worker, config: BrowserHostConfig): ControlClient {
+export function createControlClient(
+  worker: Worker,
+  config: BrowserHostConfig,
+  initialPorts?: { tailscaleFetchPort?: MessagePort; tailscaleVmPort?: MessagePort },
+): ControlClient {
   const channel = new MessageChannel()
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   const listeners = new Set<(event: ControlEvent) => void>()
@@ -29,15 +33,26 @@ export function createControlClient(worker: Worker, config: BrowserHostConfig): 
   })
   channel.port1.start()
   // Run upstream's sizing on the page, where its coarse-pointer check is available.
-  const handshake: ControlHandshake = { t: 'dsh-browser-ctrl', port: channel.port2, config, memoryMiB: autoMemoryMiB().mib }
-  worker.postMessage(handshake, [channel.port2])
+  const handshake: ControlHandshake = {
+    t: 'dsh-browser-ctrl',
+    port: channel.port2,
+    config,
+    memoryMiB: autoMemoryMiB().mib,
+    ...(initialPorts?.tailscaleFetchPort ? { tailscaleFetchPort: initialPorts.tailscaleFetchPort } : {}),
+    ...(initialPorts?.tailscaleVmPort ? { tailscaleVmPort: initialPorts.tailscaleVmPort } : {}),
+  }
+  const transfer: Transferable[] = [channel.port2]
+  if (initialPorts?.tailscaleFetchPort) transfer.push(initialPorts.tailscaleFetchPort)
+  if (initialPorts?.tailscaleVmPort) transfer.push(initialPorts.tailscaleVmPort)
+  worker.postMessage(handshake, transfer)
 
   return {
-    call<T>(op: string, payload?: unknown): Promise<T> {
+    call<T>(op: string, payload?: unknown, xfer?: Transferable[]): Promise<T> {
       const id = nextId++
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject })
-        channel.port1.postMessage({ id, op, payload })
+        if (xfer && xfer.length > 0) channel.port1.postMessage({ id, op, payload }, xfer)
+        else channel.port1.postMessage({ id, op, payload })
       })
     },
     onEvent(listener) {
@@ -59,8 +74,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
-    getNetworkConfig: () => ctrl.call<NetworkConfigStatus>('getNetworkConfig'),
-    setNetworkConfig: (wispUrl: string | null) => ctrl.call<NetworkConfigStatus>('setNetworkConfig', { wispUrl }),
+    setTailscalePorts: (fetchPort: MessagePort, vmPort: MessagePort, restartVmIfRunning = false) =>
+      ctrl.call<{ attached: boolean }>('setTailscalePorts', { fetchPort, vmPort, restartVmIfRunning }, [fetchPort, vmPort]),
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean

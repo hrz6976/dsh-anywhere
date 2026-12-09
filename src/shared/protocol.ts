@@ -10,6 +10,8 @@ export interface ControlHandshake {
   readonly port: MessagePort
   readonly config: BrowserHostConfig
   readonly memoryMiB: number
+  readonly tailscaleFetchPort?: MessagePort
+  readonly tailscaleVmPort?: MessagePort
 }
 
 /** Page-decided settings the Worker needs before boot. */
@@ -42,12 +44,6 @@ export type ControlEvent =
 export interface StorageStatus {
   readonly backend: 'opfs'
   readonly usage: { files: number; directories: number; bytes: number } | null
-}
-
-export interface NetworkConfigStatus {
-  readonly customWispUrl: string | null
-  readonly effectiveWispUrl: string
-  readonly defaultWispUrl: string
 }
 
 export interface WorkspaceFile {
@@ -90,15 +86,6 @@ export interface DistroManifest {
   }
 }
 
-declare const __DSH_RELAY__: string | undefined
-
-/**
- * Relay base for the Wisp v1 TCP-over-WebSocket proxy (`/_relay/wisp/`), served same-origin at
- * `/_relay` by `src/edge/worker.js` on Cloudflare Workers and `scripts/serve.mjs` locally.
- * Fixed at build time: `DSH_RELAY=<path-or-url> npm run build` (empty disables Wisp routing).
- */
-export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ : '/_relay'
-
 /**
  * Resolve `distrosBase` for the current origin. The CloudFront mirror at
  * `dsh-anywhere.1919114.xyz` serves R2 artifacts same-origin under `/_pkg`.
@@ -127,46 +114,6 @@ export function resolveDistrosUrl(relPath: string, workerLocationHref: string, d
     return new URL(cleanRel, absBase).href
   }
   return new URL(`../${cleanRel}`, workerLocationHref).href
-}
-
-/** Resolve `RELAY` against the current origin (supports same-origin `/_relay` or absolute URLs). */
-export function resolveRelayBase(origin: string): string {
-  const trimmed = RELAY.replace(/\/+$/, '')
-  if (trimmed === '') return ''
-  return trimmed.startsWith('/') ? `${origin.replace(/\/+$/, '')}${trimmed}` : trimmed
-}
-
-/** Resolve the `ws:` / `wss:` Wisp v1 WebSocket endpoint URL, or `''` when relay is disabled. */
-export function resolveWispUrl(origin: string): string {
-  const relayBase = resolveRelayBase(origin)
-  if (relayBase === '') return ''
-  const wispUrl = new URL(`${relayBase}/wisp/`)
-  wispUrl.protocol = wispUrl.protocol === 'https:' ? 'wss:' : 'ws:'
-  return wispUrl.href
-}
-
-/**
- * Validate and normalize a user-configured Wisp endpoint URL (`ws://` / `wss://`, or `http://` / `https://`
- * upgraded to `ws:` / `wss:`), ensuring the trailing `/` required by Wisp v1 servers.
- * Returns `null` when `raw` is empty/null (meaning use the built-in default).
- */
-export function normalizeCustomWispUrl(raw: string | null | undefined): string | null {
-  const trimmed = raw?.trim() ?? ''
-  if (trimmed === '') return null
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    throw new Error(`Invalid Wisp proxy URL: "${trimmed}"`)
-  }
-  if (parsed.protocol === 'https:') parsed.protocol = 'wss:'
-  else if (parsed.protocol === 'http:') parsed.protocol = 'ws:'
-  if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') {
-    throw new Error(`Unsupported Wisp proxy protocol "${parsed.protocol}" (expected wss:// or ws://)`)
-  }
-  parsed.hash = ''
-  if (!parsed.pathname.endsWith('/')) parsed.pathname = `${parsed.pathname}/`
-  return parsed.href
 }
 
 /** Default loopback port for the pasted-callback sign-in flow (unused by anything real). */

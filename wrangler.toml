@@ -10,23 +10,12 @@ routes = [
 [assets]
 directory = "./dist"
 binding = "ASSETS"
-run_worker_first = ["/_relay/*", "/oauth/callback"]
-
-# Single named Cloudflare Container running the same `@mercuryworkshop/wisp-js/server` package as local dev.
-[[containers]]
-class_name = "WispContainer"
-image = "./container/wisp/Dockerfile"
-image_build_context = "."
-max_instances = 1
-instance_type = "lite"
-
-[[durable_objects.bindings]]
-name = "WISP"
-class_name = "WispContainer"
+run_worker_first = ["/oauth/callback"]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["WispContainer"]
 
-[vars]
-WISP_DISABLED = "0"
+[[migrations]]
+tag = "v2"
+deleted_classes = ["WispContainer"]

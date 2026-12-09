@@ -39,7 +39,7 @@ installTimerGlobals()
 installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
-installWispFallbackFetch()
+installTailscaleFetch()
 
 let host: WorkerHost | undefined
 let controlPort: MessagePort | undefined
@@ -67,7 +67,6 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
         disk.chmodSync(wrapper, 0o755)
       }
     }
-    loadNetworkConfigState(disk)
     setVmStore(disk)
     return disk
   } catch (error) {
@@ -93,18 +92,24 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'storageStatus':
       return { backend: disk.backend, usage: disk.usage() }
     case 'resetStorage':
-      resetNetworkConfigState()
+      resetTailscaleFetchCache()
       await resetLinuxVmData()
       await disk.clear()
       return { reset: true, backend: disk.backend }
-    case 'getNetworkConfig':
-      return getNetworkConfigStatus()
-    case 'setNetworkConfig': {
-      const { wispUrl } = (req.payload ?? {}) as { wispUrl?: string | null }
-      const { status, changed } = setNetworkConfigState(requireVfs(), wispUrl)
-      await disk.flush()
-      if (changed) await stopLinuxVm()
-      return status
+    case 'setTailscalePorts': {
+      const { fetchPort, vmPort, restartVmIfRunning } = (req.payload ?? {}) as {
+        fetchPort?: MessagePort
+        vmPort?: MessagePort
+        restartVmIfRunning?: boolean
+      }
+      if (fetchPort instanceof MessagePort) {
+        attachTailscaleFetchClient(new TailscaleWorkerClient(fetchPort))
+      }
+      if (vmPort instanceof MessagePort) {
+        setVmTailscalePort(vmPort)
+        if (restartVmIfRunning) await stopLinuxVm()
+      }
+      return { attached: true }
     }
     case 'vmStatus':
       return await getVmStatus()
@@ -229,8 +234,14 @@ self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
 
   if (isControlHandshake(data)) {
-    const { port, config } = data
+    const { port, config, tailscaleFetchPort, tailscaleVmPort } = data
     setVmMemoryMiB(data.memoryMiB)
+    if (tailscaleFetchPort instanceof MessagePort) {
+      attachTailscaleFetchClient(new TailscaleWorkerClient(tailscaleFetchPort))
+    }
+    if (tailscaleVmPort instanceof MessagePort) {
+      setVmTailscalePort(tailscaleVmPort)
+    }
     controlPort = port
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)

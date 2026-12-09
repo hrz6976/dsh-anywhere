@@ -12,18 +12,51 @@
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
 interface VmStatus { support: { ok: boolean; problems: string[] } }
-interface NetworkConfigStatus { customWispUrl: string | null; effectiveWispUrl: string; defaultWispUrl: string }
+interface TailscalePeer {
+  id: string
+  name: string
+  hostName: string
+  addresses: readonly string[]
+  online?: boolean
+  tailscaleSSHEnabled: boolean
+  exitNodeOption: boolean
+  exitNodeActive: boolean
+}
+interface TailscaleStatus {
+  phase: 'idle' | 'loading-wasm' | 'locked-by-other-tab' | 'running' | 'error'
+  ipnState: string
+  netMap: {
+    self: { name: string; addresses: readonly string[] }
+    peers: readonly TailscalePeer[]
+    lockedOut: boolean
+  } | null
+  authUrl: string | null
+  config: {
+    controlURL?: string
+    exitNodeId?: string
+    routeAll?: boolean
+    routeBrowserFetchThroughExitNode?: boolean
+  }
+  error: string | null
+}
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 interface BrowserApi {
+  hostMode?: 'local' | 'remote'
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
-  getNetworkConfig(): Promise<NetworkConfigStatus>
-  setNetworkConfig(wispUrl: string | null): Promise<NetworkConfigStatus>
+  tailscale?: {
+    getStatus(): Promise<TailscaleStatus>
+    start(cfg?: { controlURL?: string; authKey?: string; hostname?: string }): Promise<TailscaleStatus>
+    login(): Promise<{ ok: true }>
+    logout(): Promise<{ ok: true }>
+    setPrefs(prefs: { exitNodeId?: string; routeAll?: boolean; routeBrowserFetchThroughExitNode?: boolean }): Promise<TailscaleStatus>
+    onEvent(listener: (evt: { event: string; status?: TailscaleStatus }) => void): () => void
+  }
   resetStorage(): Promise<unknown>
   readFile(path: string): Promise<Uint8Array | null>
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
@@ -39,9 +72,6 @@ interface Workspaces {
 }
 
 const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: BrowserApi }).__DSH_BROWSER__
-
-const WISP_LOCAL_URL = 'ws://127.0.0.1:5001/'
-const WISP_LOCAL_COMMAND = 'npx -p @mercuryworkshop/wisp-js wisp-js-server'
 
 const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const T = zh
@@ -60,14 +90,19 @@ const T = zh
       jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
       gotIt: '知道了',
       networkGroup: '网络',
-      wispTitle: 'Wisp 代理服务器',
-      wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发。',
-      wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
-      wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
-      wispSave: '保存',
-      wispSaved: '已保存 Wisp 代理地址',
-      wispLocalDone: '已切换到本地 Wisp 代理',
-      wispResetDone: '已恢复默认 Wisp 代理节点',
+      tsTitle: 'Tailscale 网络',
+      tsDesc: '连接你的 Tailscale tailnet，访问局域网/远程主机、Exit Node 出口及远程 SSH 后端。',
+      tsConnect: '连接 Tailscale',
+      tsSignIn: '登录',
+      tsLogout: '退出登录',
+      tsAuthKeyPlaceholder: '可选：预授权密钥 tskey-auth-…',
+      tsControlPlaceholder: '可选：自定义 Control URL（默认官方）',
+      tsOpenLogin: '打开 Tailscale 授权页',
+      tsExitTitle: '出口节点 (Exit Node)',
+      tsExitDesc: '将沙箱出网流量经由选定的 Tailscale Exit Node 转发。',
+      tsExitNone: '不使用（仅直连与 tailnet 内网）',
+      tsExitBrowserFetch: '同时通过出口节点转发被 CORS 拦截的浏览器请求',
+      tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
     }
   : {
       reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
@@ -84,14 +119,19 @@ const T = zh
       jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
       gotIt: 'Got it',
       networkGroup: 'Network',
-      wispTitle: 'Wisp proxy server',
-      wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy.',
-      wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
-      wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
-      wispSave: 'Save',
-      wispSaved: 'Saved Wisp proxy URL',
-      wispLocalDone: 'Switched to the local Wisp proxy',
-      wispResetDone: 'Restored built-in Wisp proxy',
+      tsTitle: 'Tailscale network',
+      tsDesc: 'Join your Tailscale tailnet for private peer access, Exit Node egress, and remote SSH backends.',
+      tsConnect: 'Connect Tailscale',
+      tsSignIn: 'Sign in',
+      tsLogout: 'Log out',
+      tsAuthKeyPlaceholder: 'Optional: auth key (tskey-auth-…)',
+      tsControlPlaceholder: 'Optional: custom control URL (default official)',
+      tsOpenLogin: 'Open Tailscale login',
+      tsExitTitle: 'Exit node',
+      tsExitDesc: 'Route sandbox internet traffic through an Exit Node on your tailnet.',
+      tsExitNone: 'None (direct + tailnet peers only)',
+      tsExitBrowserFetch: 'Also route CORS-blocked browser fetches through this Exit Node',
+      tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -244,66 +284,142 @@ function DataRows() {
   return <><ImportRow /><ExportRow /><BrowserDataRow /></>
 }
 
-// ── General → Network row (Wisp proxy server) ───────────────────────────────
-type WispMode = 'default' | 'local' | 'custom'
-const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
-
-function WispProxyRow() {
-  const [net, setNet] = useState<NetworkConfigStatus | null>(null)
-  const [mode, setMode] = useState<WispMode>('default')
-  const [draft, setDraft] = useState('')
+// ── General → Network group (Tailscale) ─────────────────────────────────────
+function TailscaleNetworkRows() {
+  const [status, setStatus] = useState<TailscaleStatus | null>(null)
+  const [authKey, setAuthKey] = useState('')
+  const [controlURL, setControlURL] = useState('')
   const { message, busy, run } = useAction()
 
-  const show = (status: NetworkConfigStatus): void => {
-    setNet(status)
-    setMode(wispMode(status.customWispUrl))
-    setDraft(wispMode(status.customWispUrl) === 'custom' ? status.customWispUrl ?? '' : '')
-  }
-  useEffect(() => { void api()?.getNetworkConfig().then(show, () => {}) }, [])
-
-  const save = (url: string | null, okText: string): void => {
-    run(async () => {
-      try { show(await api()!.setNetworkConfig(url)) }
-      catch (error) { if (net !== null) show(net); throw error }
-      return okText
+  useEffect(() => {
+    const ts = api()?.tailscale
+    if (!ts) return
+    void ts.getStatus().then((s) => {
+      setStatus(s)
+      if (s.config.controlURL) setControlURL(s.config.controlURL)
+    }, () => {})
+    return ts.onEvent((evt) => {
+      if (evt.event === 'status' && evt.status) setStatus(evt.status)
     })
-  }
-  const saved = net?.customWispUrl ?? null
-  const trimmed = draft.trim()
-  const dirty = trimmed !== '' && trimmed !== saved
-  const saveDraft = (): void => { if (dirty && !busy) save(trimmed, T.wispSaved) }
+  }, [])
+
+  const ts = api()?.tailscale
+  const isRunning = status?.ipnState === 'Running'
+  const isLocked = status?.phase === 'locked-by-other-tab'
+  const exitNodes = (status?.netMap?.peers ?? []).filter(p => p.exitNodeOption)
+  const selectedExit = status?.config.exitNodeId ?? ''
+  const routeBrowserFetch = Boolean(status?.config.routeBrowserFetchThroughExitNode)
+
+  const summary = isLocked
+    ? T.tsLocked
+    : status?.netMap?.self.addresses.length
+      ? `${status.netMap.self.name || 'tailscale'} · ${status.netMap.self.addresses[0]} (${status.ipnState})`
+      : status?.phase === 'loading-wasm'
+        ? 'Loading Tailscale WASM…'
+        : status?.error
+          ? `${T.tsDesc} · ${status.error}`
+          : status && status.ipnState !== 'NoState'
+            ? `${T.tsDesc} · ${status.ipnState}`
+            : T.tsDesc
 
   return (
-    <Row heading={T.wispTitle} description={T.wispDesc} message={message} last>
-      <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || net === null}
-        options={[{ value: 'default', label: T.wispDefault }, { value: 'local', label: T.wispLocal }, { value: 'custom', label: T.wispCustom }]}
-        onChange={(next) => {
-          setMode(next)
-          if (next === 'default' && saved !== null) save(null, T.wispResetDone)
-          else if (next === 'local' && saved !== WISP_LOCAL_URL) save(WISP_LOCAL_URL, T.wispLocalDone)
-        }} />
-      {mode === 'default' ? null : (
-        <div id={`dsh-browser-wisp-${mode}-panel`} role="tabpanel" aria-labelledby={`dsh-browser-wisp-${mode}`} style={{ flex: '1 1 100%' }}>
-          {mode === 'local'
-            ? <div style={desc}>{T.wispLocalHint}</div>
-            : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: 460 }}>
-                <Input type="url" inputMode="url" aria-label={T.wispTitle} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-                  value={draft} placeholder="wss://wisp.example.com/"
-                  onChange={(e) => { setDraft(e.currentTarget.value) }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') saveDraft() }}
-                  style={{ flex: 1, minWidth: 180 }} />
-                <Button variant="outline" disabled={busy || !dirty} onClick={saveDraft}>{busy ? T.working : T.wispSave}</Button>
-              </div>
+    <>
+      <Row heading={T.tsTitle} description={summary} message={message} last={!isRunning}>
+        {isRunning ? (
+          <Button variant="outline" disabled={busy || !ts} onClick={() => {
+            run(async () => { await ts!.logout() })
+          }}>{busy ? T.working : T.tsLogout}</Button>
+        ) : (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {status?.ipnState === 'NeedsLogin' ? (
+              <Button variant="primary" disabled={busy || !ts} onClick={() => {
+                run(async () => { await ts!.login() })
+              }}>{T.tsSignIn}</Button>
+            ) : (
+              <Button variant="primary" disabled={busy || !ts || isLocked} onClick={() => {
+                run(async () => {
+                  const next = await ts!.start({
+                    ...(authKey.trim() ? { authKey: authKey.trim() } : {}),
+                    ...(controlURL.trim() ? { controlURL: controlURL.trim() } : {}),
+                  })
+                  setStatus(next)
+                  if (!authKey.trim() && next.ipnState === 'NeedsLogin') {
+                    await ts!.login()
+                  }
+                })
+              }}>{busy ? T.working : T.tsConnect}</Button>
             )}
-        </div>
-      )}
-    </Row>
+          </div>
+        )}
+        {!isRunning ? (
+          <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
+            <Input type="password" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              value={authKey} placeholder={T.tsAuthKeyPlaceholder}
+              onChange={(e) => { setAuthKey(e.currentTarget.value) }} />
+            <Input type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              value={controlURL} placeholder={T.tsControlPlaceholder}
+              onChange={(e) => { setControlURL(e.currentTarget.value) }} />
+            {status?.authUrl ? (
+              <div>
+                <a href={status.authUrl} target="_blank" rel="noopener noreferrer" style={signInLinkStyle}>
+                  {T.tsOpenLogin} ↗
+                </a>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Row>
+      {isRunning ? (
+        <Row heading={T.tsExitTitle} description={T.tsExitDesc} last>
+          <select
+            aria-label={T.tsExitTitle}
+            value={selectedExit}
+            disabled={busy || !ts}
+            onChange={(e) => {
+              const id = e.currentTarget.value
+              run(async () => {
+                const next = await ts!.setPrefs({
+                  exitNodeId: id,
+                  routeAll: id !== '',
+                  ...(id === '' ? { routeBrowserFetchThroughExitNode: false } : {}),
+                })
+                setStatus(next)
+              })
+            }}
+            style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'inherit', fontSize: 13 }}
+          >
+            <option value="">{T.tsExitNone}</option>
+            {exitNodes.map(peer => (
+              <option key={peer.id} value={peer.id}>
+                {peer.name || peer.hostName} ({peer.addresses[0] ?? peer.id})
+              </option>
+            ))}
+          </select>
+          {selectedExit !== '' ? (
+            <label style={{ flex: '1 1 100%', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={routeBrowserFetch}
+                disabled={busy || !ts}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked
+                  run(async () => {
+                    const next = await ts!.setPrefs({ routeBrowserFetchThroughExitNode: checked })
+                    setStatus(next)
+                  })
+                }}
+              />
+              {T.tsExitBrowserFetch}
+            </label>
+          ) : null}
+        </Row>
+      ) : null}
+    </>
   )
 }
 
 function NetworkGroup() {
-  return <WispProxyRow />
+  return <TailscaleNetworkRows />
 }
 
 // ── Overlay: open sign-in link (for iOS/blocked popups) and paste loopback callback ──
