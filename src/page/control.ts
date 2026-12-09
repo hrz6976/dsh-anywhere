@@ -76,6 +76,7 @@ export function createBrowserApi(ctrl: ControlClient) {
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean
+      sandboxEnabled: boolean
       running: boolean
       backend: 'opfs' | null
       bootMs: number | null

@@ -13,11 +13,16 @@
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
-interface VmStatus { support: { ok: boolean; problems: string[] } }
+interface VmStatus {
+  support: { ok: boolean; problems: string[] }
+  sandboxEnabled: boolean
+  running: boolean
+  bootMs: number | null
+}
 interface TailscalePeer {
   id: string
   name: string
@@ -179,6 +184,12 @@ const T = zh
       tsExitNone: '不使用（仅直连与 tailnet 内网）',
       tsExitRequired: '请选择一个 Exit Node，否则公网流量仍走 Wisp',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
+      sandboxGroup: 'Linux 沙箱',
+      sandboxTitle: '启用 Linux 沙箱',
+      sandboxDescOff: '聊天与工作区文件仍可使用；Bash、Python、ffmpeg 与终端需要沙箱。',
+      sandboxDescIdle: '首次使用时启动，约需 20–40 秒。',
+      sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
+      sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
       remoteGroup: '远程主机',
       activeHostTitle: '当前后端',
       activeLocal: '本地浏览器沙箱 (OPFS + Linux VM)',
@@ -244,6 +255,12 @@ const T = zh
       tsExitNone: 'None (direct + tailnet peers only)',
       tsExitRequired: 'Pick an Exit Node, or public traffic stays on Wisp',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
+      sandboxGroup: 'Linux sandbox',
+      sandboxTitle: 'Enable Linux sandbox',
+      sandboxDescOff: 'Chat and workspace files keep working; Bash, Python, ffmpeg, and the terminal need the sandbox.',
+      sandboxDescIdle: 'Starts on first use, about 20–40 seconds.',
+      sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
+      sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
       remoteGroup: 'Remote hosts',
       activeHostTitle: 'Active backend',
       activeLocal: 'Local browser sandbox (OPFS + Linux VM)',
@@ -618,6 +635,46 @@ function NetworkGroup() {
       {canConfigure && backend === 'wisp' ? <WispProxyRow prefs={prefs} onSaved={setPrefs} /> : null}
       <TailscaleNetworkRows backend={backend} />
     </>
+  )
+}
+
+// ── General → Sandbox group (optional local Linux VM) ──────────────────────
+function SandboxGroup() {
+  const canConfigure = Boolean(api()?.getPreferences)
+  const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
+  const [vm, setVm] = useState<VmStatus | null>(null)
+  const { message, busy, run } = useAction()
+
+  const refreshVm = (): void => { void api()?.vmStatus().then(setVm, () => {}) }
+  useEffect(() => {
+    if (!canConfigure) return
+    void api()!.getPreferences().then(setPrefs, () => {})
+    refreshVm()
+  }, [canConfigure])
+
+  const enabled = prefs?.sandbox ?? true
+  const description = !enabled
+    ? T.sandboxDescOff
+    : vm !== null && !vm.support.ok
+      ? T.sandboxUnsupported(vm.support.problems.join(' · '))
+      : vm?.running === true
+        ? T.sandboxDescRunning(vm.bootMs ?? 0)
+        : T.sandboxDescIdle
+
+  return (
+    <Row heading={T.sandboxTitle} description={description} message={message} last>
+      <Switch
+        checked={enabled}
+        disabled={busy || prefs === null}
+        label={T.sandboxTitle}
+        onChange={(next) => {
+          run(async () => {
+            setPrefs(await api()!.setPreferences({ sandbox: next }))
+            refreshVm()
+          })
+        }}
+      />
+    </Row>
   )
 }
 
@@ -1075,7 +1132,7 @@ function UnsupportedBrowserModal() {
   useEffect(() => {
     if (api()?.hostMode === 'remote') return
     void api()?.vmStatus().then((vm) => {
-      if (!vm.support.ok) setProblems(vm.support.problems)
+      if (vm.sandboxEnabled && !vm.support.ok) setProblems(vm.support.problems)
     }, () => {})
   }, [])
   if (problems === null) return null
@@ -1112,6 +1169,11 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser?.hostMode === 'remote') return
+
+  slots.inject('settings.general.group', () => slots.register({
+    name: 'settings.general.group', id: 'sandbox', order: 44,
+    label: () => T.sandboxGroup,
+  }, SandboxGroup))
 
   slots.inject('settings.general.group.data.item', () => slots.register({
     name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,

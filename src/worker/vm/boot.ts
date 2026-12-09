@@ -79,6 +79,8 @@ export function setVmImage(vfs: MemoryVfs): void {
 export interface VmSupportStatus {
   readonly support: SupportReport
   readonly opfs: boolean
+  /** Whether the Settings preference allows the sandbox to run. */
+  readonly sandboxEnabled: boolean
   readonly running: boolean
   readonly backend: 'opfs' | null
   readonly bootMs: number | null
@@ -201,7 +203,18 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
 let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
 let reportAsset: (event: VmAssetProgress) => void = () => {}
 
+/** Raised when a caller needs the sandbox while Settings → Sandbox has it turned off. */
+export class SandboxDisabledError extends Error {
+  readonly code = 'DSH_SANDBOX_DISABLED'
+  constructor() {
+    super('The Linux sandbox is off. Turn it on in Settings → Sandbox to use Bash, Python, and the terminal.')
+    this.name = 'SandboxDisabledError'
+  }
+}
+
+/** Start downloading the kernel and root image; a no-op while the sandbox is off. */
 export function preloadVmAssets(report: (event: VmAssetProgress) => void) {
+  if (!getHostPreferences().sandbox) return Promise.resolve(undefined)
   reportAsset = report
   return prepareVmAssets()
 }
@@ -236,6 +249,7 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
   return {
     support,
     opfs,
+    sandboxEnabled: getHostPreferences().sandbox,
     running: active !== null,
     backend: active?.backend ?? null,
     bootMs: active?.bootMs ?? null,
@@ -419,6 +433,7 @@ async function bootOnce(): Promise<RunningVm> {
 
 /** Prepare the mounted volumes before starting a host-requested subprocess. */
 export async function getLinuxVm(): Promise<RunningVm> {
+  if (!getHostPreferences().sandbox) throw new SandboxDisabledError()
   if (active === null) booting ??= bootOnce().finally(() => { booting = null })
   const vm = active ?? await booting!
   await vm.dropCaches()

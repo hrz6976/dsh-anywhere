@@ -54,6 +54,8 @@ export interface HostPreferences {
   readonly networkBackend: NetworkBackendKind
   /** Custom Wisp endpoint; `null` uses the built-in relay. */
   readonly wispUrl: string | null
+  /** Whether the local Linux sandbox may start; `false` keeps dsh-browser a plain chat workspace. */
+  readonly sandbox: boolean
 }
 
 /** Preferences plus the resolved Wisp endpoints the Settings UI displays. */
@@ -65,6 +67,7 @@ export interface HostPreferencesStatus extends HostPreferences {
 export interface HostPreferencesPatch {
   readonly networkBackend?: NetworkBackendKind
   readonly wispUrl?: string | null
+  readonly sandbox?: boolean
 }
 
 export interface WorkspaceFile {

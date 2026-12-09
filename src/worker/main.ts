@@ -117,7 +117,7 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'getPreferences':
       return getHostPreferencesStatus()
     case 'setPreferences': {
-      const { preferences, networkBackendChanged, wispUrlChanged } = saveHostPreferences(
+      const { preferences, networkBackendChanged, wispUrlChanged, sandboxChanged } = saveHostPreferences(
         requireVfs() as unknown as PreferencesVfs,
         req.payload ?? {},
       )
@@ -126,6 +126,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       if (networkBackendChanged) {
         setTailscaleFetchBackend(preferences.networkBackend)
         setVmNetworkBackend(preferences.networkBackend === 'tailscale' ? 'tailscale' : 'wisp')
+      }
+      if (sandboxChanged) {
+        if (preferences.sandbox) warmVmAssets()
+        else await stopLinuxVm()
       }
       return getHostPreferencesStatus()
     }
@@ -199,11 +203,17 @@ function resolveVfsImageUrl(image: string, distrosBase?: string): string {
   return resolveDistrosUrl(file, self.location.href, distrosBase)
 }
 
-function startHost(image: string, overlays: string[]): void {
+/** Download the VM assets early so the first shell command does not wait for them. */
+function warmVmAssets(): void {
   void preloadVmAssets(event => controlPort?.postMessage(event)).catch(error => console.warn('Linux preload failed', error))
+}
+
+function startHost(image: string, overlays: string[]): void {
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void Promise.all([diskReady(), getBootManifest()]).then(([disk, manifest]) => {
+    // Preferences are loaded by `diskReady`, so this honors a stored `sandbox: false`.
+    warmVmAssets()
     const imageUrl = resolveVfsImageUrl(image, manifest.distrosBase)
     let bytes = 0
     let lastReport = -Infinity
