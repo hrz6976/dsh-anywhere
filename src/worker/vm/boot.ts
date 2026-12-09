@@ -22,6 +22,7 @@ import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/i
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
+import { createTailscaleCommands } from './tailscale-command.ts'
 import { loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
@@ -385,6 +386,7 @@ async function bootOnce(): Promise<RunningVm> {
               dropCaches,
               getWasmUrl: () => resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase),
             }),
+            ...createTailscaleCommands({ getClient: () => vmTailscale }),
           },
           ...(net !== undefined ? { net } : {}),
           log: (line) => { console.info(`[unkernel] ${line}`) },
