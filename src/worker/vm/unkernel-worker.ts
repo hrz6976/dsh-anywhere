@@ -75,19 +75,27 @@ function setEasyTierPort(port: MessagePort | null): void {
   easytier = { client, backend: createEasyTierNetBackend(client) }
 }
 
+function wispEgress(): NetBackend {
+  if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
+  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network)')
+}
+
 function egress(): NetBackend {
   if (egressKind === 'tailscale') {
-    return tailscale?.client.status?.ipnState === 'Running' && tailscale.backend !== null
-      ? tailscale.backend
-      : unreachableBackend('Tailscale is not connected (Settings → Network)')
+    const status = tailscale?.client.status
+    if (status?.ipnState === 'Running' && Boolean(status.config.exitNodeId) && tailscale?.backend) {
+      return tailscale.backend
+    }
+    // Tailscale DERP relays tailnet peers (handled by tailscaleOverlay) but is not a public
+    // internet egress; without an Exit Node, fall back to Wisp to match tailscale-fetch.ts.
+    return wispEgress()
   }
   if (egressKind === 'easytier') {
     return easytier?.client.status?.running && easytier.backend !== null
       ? easytier.backend
       : unreachableBackend('EasyTier is not connected (Settings → Network)')
   }
-  if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
-  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network)')
+  return wispEgress()
 }
 
 const tailscaleOverlay: Overlay = {

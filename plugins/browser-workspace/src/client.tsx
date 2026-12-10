@@ -206,8 +206,9 @@ const T = zh
       tsOpenLogin: '打开 Tailscale 授权页',
       tsExitTitle: '出口节点 (Exit Node)',
 
-      tsExitNone: '不使用（仅直连与 tailnet 内网）',
-      tsExitRequired: '请选择一个 Exit Node，否则公网流量仍走 Wisp',
+      tsExitNone: '不使用（tailnet 内网经 DERP；公网走浏览器/Wisp）',
+      tsExitRequired: '未选 Exit Node，公网流量仍走 Wisp（tailnet 内网经 DERP）',
+      tsNoExitNodes: '当前 tailnet 无可用 Exit Node，公网流量仍走 Wisp（tailnet 内网经 DERP）',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
       etTitle: 'EasyTier 网络',
       etNotConnected: '尚未连接。填入网络名称、密钥与 wss:// 节点地址后即可连接。',
@@ -292,8 +293,9 @@ const T = zh
       tsOpenLogin: 'Open Tailscale login',
       tsExitTitle: 'Exit node',
 
-      tsExitNone: 'None (direct + tailnet peers only)',
-      tsExitRequired: 'Pick an Exit Node, or public traffic stays on Wisp',
+      tsExitNone: 'None (tailnet via DERP; public via browser/Wisp)',
+      tsExitRequired: 'No Exit Node selected; public traffic stays on Wisp (tailnet uses DERP)',
+      tsNoExitNodes: 'No Exit Node available; public traffic stays on Wisp (tailnet uses DERP)',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
       etTitle: 'EasyTier network',
       etNotConnected: 'Not connected. Enter a network name, secret, and wss:// peer relay URL.',
@@ -587,8 +589,10 @@ function TailscalePanel() {
   const ts = api()?.tailscale
   const isRunning = status?.ipnState === 'Running'
   const isLocked = status?.phase === 'locked-by-other-tab'
-  const exitNodes = (status?.netMap?.peers ?? []).filter(p => p.exitNodeOption)
   const selectedExit = status?.config.exitNodeId ?? ''
+  const exitNodes = (status?.netMap?.peers ?? []).filter(
+    p => p.exitNodeOption && (p.online !== false || p.id === selectedExit),
+  )
   const summary = isLocked
     ? T.tsLocked
     : status?.netMap?.self.addresses.length
@@ -600,10 +604,12 @@ function TailscalePanel() {
           : status && status.ipnState !== 'NoState'
             ? status.ipnState
             : T.tsNotConnected
-  const needsExitNode = isRunning && exitNodes.length > 0 && selectedExit === ''
+  const exitHint = isRunning && selectedExit === ''
+    ? (exitNodes.length > 0 ? T.tsExitRequired : T.tsNoExitNodes)
+    : null
 
   return (
-    <Row heading={T.tsTitle} description={needsExitNode ? `${summary} · ${T.tsExitRequired}` : summary} message={message} last>
+    <Row heading={T.tsTitle} description={exitHint ? `${summary} · ${exitHint}` : summary} message={message} last>
       {isRunning ? (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {exitNodes.length > 0 ? (
@@ -963,7 +969,7 @@ function RemoteHostsGroup() {
     })
   }
 
-  const peers = tsStatus?.netMap?.peers ?? []
+  const peers = (tsStatus?.netMap?.peers ?? []).filter(p => p.online === true)
   const activeDesc = isRemote
     ? [
         linkStatus?.hostLabel || activeHostId || 'Remote',
@@ -1035,7 +1041,7 @@ function RemoteHostsGroup() {
               <div key={p.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)' }}>
                 <div style={{ minWidth: 0 }}>
                   <div style={title}>{p.hostName || p.name} {p.tailscaleSSHEnabled ? '· Tailscale SSH' : ''}</div>
-                  <div style={desc}>{p.name} · {p.addresses[0] ?? ''} {p.online === false ? '(offline)' : ''}</div>
+                  <div style={desc}>{p.name} · {p.addresses[0] ?? ''}</div>
                 </div>
                 <Button variant="outline" onClick={() => {
                   setEditingExisting(false)
