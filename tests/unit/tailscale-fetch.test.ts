@@ -77,7 +77,7 @@ describe('createTailscaleSmartFetch', () => {
     const smart = createTailscaleSmartFetch({
       nativeFetch: nativeFetch as unknown as typeof fetch,
       nextFetch: wispFetch as unknown as typeof fetch,
-      pageOrigin: 'https://dsh.1919114.xyz',
+      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
       getBackend: () => 'wisp',
@@ -102,7 +102,7 @@ describe('createTailscaleSmartFetch', () => {
     const smart = createTailscaleSmartFetch({
       nativeFetch: nativeFetch as unknown as typeof fetch,
       nextFetch: wispFetch as unknown as typeof fetch,
-      pageOrigin: 'https://dsh.1919114.xyz',
+      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
       getBackend: () => backend,
@@ -130,7 +130,7 @@ describe('createTailscaleSmartFetch', () => {
     const smart = createTailscaleSmartFetch({
       nativeFetch: vi.fn() as unknown as typeof fetch,
       nextFetch: vi.fn() as unknown as typeof fetch,
-      pageOrigin: 'https://dsh.1919114.xyz',
+      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
       getClient: () => null,
       getStatus: () => null,
       getBackend: () => 'wisp',

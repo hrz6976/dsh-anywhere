@@ -25,8 +25,8 @@ describe('active host ref persistence & escape hatch', () => {
   })
 
   it('normalizes relative and same-origin URLs to remote paths', () => {
-    expect(toRemotePath('api/sessions.list?limit=10', 'https://dsh.1919114.xyz/')).toBe('/api/sessions.list?limit=10')
-    expect(toRemotePath('/plugins/foo/client.js?rev=1', 'https://dsh.1919114.xyz/')).toBe('/plugins/foo/client.js?rev=1')
-    expect(toRemotePath('https://dsh.1919114.xyz/api/remote.mux', 'https://dsh.1919114.xyz/')).toBe('/api/remote.mux')
+    expect(toRemotePath('api/sessions.list?limit=10', 'https://dsh-anywhere.dpsk.dev/')).toBe('/api/sessions.list?limit=10')
+    expect(toRemotePath('/plugins/foo/client.js?rev=1', 'https://dsh-anywhere.dpsk.dev/')).toBe('/plugins/foo/client.js?rev=1')
+    expect(toRemotePath('https://dsh-anywhere.dpsk.dev/api/remote.mux', 'https://dsh-anywhere.dpsk.dev/')).toBe('/api/remote.mux')
   })
 })

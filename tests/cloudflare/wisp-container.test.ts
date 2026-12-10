@@ -228,7 +228,7 @@ describe('Shared edge upgrade handler (`src/edge/wisp-server.mjs`)', () => {
     expect(await rawUpgradeStatus('https://evil.example')).toBe(403)
     expect(await rawUpgradeStatus()).toBe(403)
     expect(await rawUpgradeStatus(`http://127.0.0.1:${String(port)}`)).toBe(101)
-    expect(await rawUpgradeStatus('https://dsh.1919114.xyz')).toBe(101)
+    expect(await rawUpgradeStatus('https://dsh-anywhere.dpsk.dev')).toBe(101)
 
     process.env.WISP_DISABLED = '1'
     try {

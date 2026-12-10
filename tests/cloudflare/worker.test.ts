@@ -30,7 +30,7 @@ afterEach(() => {
 
 describe('Cloudflare Worker /_relay/* Wisp-only gateway', () => {
   it('serves Wisp-only usage text on GET /_relay/ and returns 404 for removed HTTP proxy routes', async () => {
-    const res = await SELF.fetch('https://dsh.1919114.xyz/_relay/')
+    const res = await SELF.fetch('https://dsh-anywhere.dpsk.dev/_relay/')
     expect(res.status).toBe(200)
     const body = await res.text()
     expect(body).toContain('/_relay/wisp/')
@@ -47,8 +47,8 @@ describe('Cloudflare Worker /_relay/* Wisp-only gateway', () => {
       '/_relay/pkg/alpine/index',
       '/_relay/git/github.com/org/repo/info/refs',
     ]) {
-      const r = await SELF.fetch(`https://dsh.1919114.xyz${removed}`, {
-        headers: { origin: 'https://dsh.1919114.xyz' },
+      const r = await SELF.fetch(`https://dsh-anywhere.dpsk.dev${removed}`, {
+        headers: { origin: 'https://dsh-anywhere.dpsk.dev' },
       })
       expect(r.status, removed).toBe(404)
     }
@@ -59,22 +59,22 @@ describe('Cloudflare Worker /_relay/wisp/ edge gates and WispContainer Durable O
   it('enforces WISP_DISABLED kill switch, Origin check, Upgrade header, and DO forwarding', async () => {
     // 1. Kill switch via worker.fetch with WISP_DISABLED="1"
     const killed = await worker.fetch(
-      new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-        headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
+      new Request('https://dsh-anywhere.dpsk.dev/_relay/wisp/', {
+        headers: { origin: 'https://dsh-anywhere.dpsk.dev', upgrade: 'websocket' },
       }),
       { ...testEnv, WISP_DISABLED: '1' },
     )
     expect(killed.status).toBe(503)
 
     // 2. Disallowed Origin -> 403
-    const badOrigin = await SELF.fetch('https://dsh.1919114.xyz/_relay/wisp/', {
+    const badOrigin = await SELF.fetch('https://dsh-anywhere.dpsk.dev/_relay/wisp/', {
       headers: { origin: 'https://evil.example', upgrade: 'websocket' },
     })
     expect(badOrigin.status).toBe(403)
 
     // 3. Non-WebSocket request -> 426 Upgrade Required
-    const noUpgrade = await SELF.fetch('https://dsh.1919114.xyz/_relay/wisp/', {
-      headers: { origin: 'https://dsh.1919114.xyz' },
+    const noUpgrade = await SELF.fetch('https://dsh-anywhere.dpsk.dev/_relay/wisp/', {
+      headers: { origin: 'https://dsh-anywhere.dpsk.dev' },
     })
     expect(noUpgrade.status).toBe(426)
 
@@ -94,8 +94,8 @@ describe('Cloudflare Worker /_relay/wisp/ edge gates and WispContainer Durable O
       },
     }
     const routed = await worker.fetch(
-      new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-        headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
+      new Request('https://dsh-anywhere.dpsk.dev/_relay/wisp/', {
+        headers: { origin: 'https://dsh-anywhere.dpsk.dev', upgrade: 'websocket' },
       }),
       mockDoEnv,
     )
@@ -104,8 +104,8 @@ describe('Cloudflare Worker /_relay/wisp/ edge gates and WispContainer Durable O
 
     // Also verify real WispContainer DO binding responds cleanly when ctx.container is absent in Miniflare.
     const realStub = testEnv.WISP.get(testEnv.WISP.idFromName('wisp'))
-    const doRes = await realStub.fetch(new Request('https://dsh.1919114.xyz/_relay/wisp/', {
-      headers: { origin: 'https://dsh.1919114.xyz', upgrade: 'websocket' },
+    const doRes = await realStub.fetch(new Request('https://dsh-anywhere.dpsk.dev/_relay/wisp/', {
+      headers: { origin: 'https://dsh-anywhere.dpsk.dev', upgrade: 'websocket' },
     }))
     expect(doRes.status).toBe(503)
     expect(await doRes.text()).toContain('Wisp container binding unavailable')
@@ -119,17 +119,17 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     expect(loopbackCb.headers.get('cache-control')).toBe('no-store')
     expect(await loopbackCb.text()).toContain('dsh-browser-oauth-callback')
 
-    const prodAssets = await SELF.fetch('https://dsh.1919114.xyz/index.html')
+    const prodAssets = await SELF.fetch('https://dsh-anywhere.dpsk.dev/index.html')
     expect(prodAssets.status).toBe(200)
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
 
-    const manifest = await (await SELF.fetch('https://dsh.1919114.xyz/vm/distro-manifest.json')).json() as { core: string; index: string }
+    const manifest = await (await SELF.fetch('https://dsh-anywhere.dpsk.dev/vm/distro-manifest.json')).json() as { core: string; index: string }
     expect(manifest.core).toMatch(/^alpine-core\.[a-f0-9]{16}\.erofs$/)
     expect(manifest.index).toMatch(/^index\.[a-f0-9]{16}\.json$/)
 
     // R2 objects are served directly from the R2 custom domain and excluded from Workers Static Assets / Worker proxying.
     for (const r2Key of [manifest.core, manifest.index, 'lazy/0000000000000000000000000000000000000000000000000000000000000000.tar.gz']) {
-      expect((await SELF.fetch(`https://dsh.1919114.xyz/${r2Key}`)).status, r2Key).toBe(404)
+      expect((await SELF.fetch(`https://dsh-anywhere.dpsk.dev/${r2Key}`)).status, r2Key).toBe(404)
     }
   })
 })

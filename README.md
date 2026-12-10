@@ -4,8 +4,7 @@
 
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
-[![Live — Global / China Accelerated](https://img.shields.io/badge/Live-dsh--anywhere.1919114.xyz-0969da?style=flat-square)](https://dsh-anywhere.1919114.xyz/)
-[![Cloudflare Direct](https://img.shields.io/badge/Cloudflare_Direct-dsh.1919114.xyz-f38020?style=flat-square)](https://dsh.1919114.xyz/)
+[![Live](https://img.shields.io/badge/Live-dsh--anywhere.dpsk.dev-0969da?style=flat-square)](https://dsh-anywhere.dpsk.dev/)
 [![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.2.3--alpha.3-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
@@ -17,8 +16,7 @@
 
 ## Try It Now
 
-- **Recommended (Fast in Mainland China & Asia-Pacific + Global)**: **https://dsh-anywhere.1919114.xyz/**
-- **Cloudflare Direct (Overseas)**: **https://dsh.1919114.xyz/**
+- **Live App (Global / China Accelerated)**: **https://dsh-anywhere.dpsk.dev/**
 
 ---
 
@@ -111,11 +109,10 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 ```
 
 ### Deployment Topology
-- **`https://dsh-anywhere.1919114.xyz`** (AWS CloudFront, `PriceClass_All` APAC POPs):
-  - `/*` → Cloudflare Worker (`dsh.1919114.xyz`) with Brotli/Gzip compression on static assets & `unkernel.wasm`.
-  - `/_pkg/*` → Cloudflare R2 (`cdn.dsh.1919114.xyz`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
+- **`https://dsh-anywhere.dpsk.dev`** (AWS CloudFront, `PriceClass_All` APAC POPs):
+  - `/*` → Cloudflare Worker (`dsh-browser.12f23eddde.workers.dev`) with Brotli/Gzip compression on static assets & `unkernel.wasm`.
+  - `/_pkg/*` → Cloudflare R2 (`cdn.dsh-anywhere.dpsk.dev`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
   - `/_relay/*` → Standalone Node Wisp v1 proxy on AWS Lightsail Singapore (`sg-1`), eliminating container cold starts.
-- **`https://dsh.1919114.xyz`** (Cloudflare Direct): Cloudflare Workers Static Assets + Cloudflare Container Wisp + R2 custom domain `cdn.dsh.1919114.xyz`.
 
 </details>
 

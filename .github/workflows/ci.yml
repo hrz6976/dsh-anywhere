@@ -76,7 +76,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
         env:
-          DSH_DISTROS_BASE: https://cdn.dsh.1919114.xyz
+          DSH_DISTROS_BASE: https://dsh-anywhere.dpsk.dev/_pkg
 
       # Large immutable prebuilds and npm WASM payloads are already present in git/node_modules
       # on every runner and are re-linked by `scripts/link-dist-assets.mjs` after download.
@@ -204,7 +204,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: production
-      url: https://dsh.1919114.xyz/
+      url: https://dsh-anywhere.dpsk.dev/
     concurrency:
       group: deploy-production
       cancel-in-progress: false

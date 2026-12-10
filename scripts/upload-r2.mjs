@@ -16,7 +16,7 @@ for (let i = 0; i < keys.length; i += concurrency) {
     const file = 'dist/' + key
     const size = statSync(file).size
     // A unique probe URL keeps cached 404 responses away from the release URL.
-    const probe = new URL(key, 'https://cdn.dsh.1919114.xyz')
+    const probe = new URL(key, 'https://cdn.dsh-anywhere.dpsk.dev')
     probe.searchParams.set('check', String(Date.now()))
     const response = await fetch(probe, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } })
     if (response.ok && response.headers.get('content-length') === String(size)) return null

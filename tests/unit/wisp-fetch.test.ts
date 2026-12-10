@@ -142,7 +142,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     let wasmLoads = 0
     const nativeCalls: string[] = []
     const ctrl = createSmartFetch({
-      selfOrigin: 'https://dsh.1919114.xyz',
+      selfOrigin: 'https://dsh-anywhere.dpsk.dev',
       wispUrl: `ws://127.0.0.1:${String(wispPort)}/_relay/wisp/`,
       loadWasm: () => {
         wasmLoads += 1
@@ -159,7 +159,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     })
 
     try {
-      const sameOrigin = await ctrl.fetch('https://dsh.1919114.xyz/vfs/vfs-image.tar.gz')
+      const sameOrigin = await ctrl.fetch('https://dsh-anywhere.dpsk.dev/vfs/vfs-image.tar.gz')
       expect(await sameOrigin.text()).toBe('direct-ok')
 
       const corsApi = await ctrl.fetch('https://api.deepseek.com/v1/models')
@@ -178,7 +178,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
   it('routes the internal Messages POST through Wisp on the first request and reports relay failures', async () => {
     let nativeAttempts = 0
     const ctrl = createSmartFetch({
-      selfOrigin: 'https://dsh.1919114.xyz',
+      selfOrigin: 'https://dsh-anywhere.dpsk.dev',
       nativeFetch: async () => { nativeAttempts++; throw new TypeError('native preflight failed') },
       wispUrl: 'invalid:',
       loadWasm: () => epoxyWasmBytes,
@@ -211,7 +211,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve))
     const origin = `http://preset.example.test:${String(upstreamPort)}`
     const ctrl = createSmartFetch({
-      selfOrigin: 'https://dsh.1919114.xyz',
+      selfOrigin: 'https://dsh-anywhere.dpsk.dev',
       wispUrl: `ws://127.0.0.1:${String((relay.address() as AddressInfo).port)}/_relay/wisp/`,
       presetWispOrigins: [origin],
       loadWasm: () => epoxyWasmBytes,
@@ -235,7 +235,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     const presetOrigin = `http://preset.example.test:${String(upstreamPort)}`
 
     const ctrl = createSmartFetch({
-      selfOrigin: 'https://dsh.1919114.xyz',
+      selfOrigin: 'https://dsh-anywhere.dpsk.dev',
       wispUrl: `ws://127.0.0.1:${String(wispPort)}/_relay/wisp/`,
       presetWispOrigins: [presetOrigin],
       loadWasm: () => epoxyWasmBytes,

@@ -3,10 +3,6 @@ main = "src/edge/worker.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
-routes = [
-  { pattern = "dsh.1919114.xyz", custom_domain = true }
-]
-
 [assets]
 directory = "./dist"
 binding = "ASSETS"

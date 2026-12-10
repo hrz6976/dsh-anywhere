@@ -47,10 +47,7 @@ sw.addEventListener('install', (event) => {
     await cache.put(manifestUrl, manifestRes.clone())
     const manifest = await manifestRes.json() as { distrosBase?: string }
     if (typeof manifest.distrosBase === 'string') {
-      const trimmed = manifest.distrosBase.replace(/\/+$/, '')
-      distrosBase = trimmed === 'https://cdn.dsh.1919114.xyz' && new URL(sw.registration.scope).hostname === 'dsh-anywhere.1919114.xyz'
-        ? 'https://dsh-anywhere.1919114.xyz/_pkg'
-        : trimmed
+      distrosBase = manifest.distrosBase.replace(/\/+$/, '')
     }
 
     // Fetch directly so .tar.gz archives keep raw application/gzip bytes without Content-Encoding.

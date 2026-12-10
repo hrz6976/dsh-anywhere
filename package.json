@@ -13,8 +13,7 @@
       "@deepseek-ai/dsh-office-frame-forwarding-bundle"
     ],
     "allowedOrigins": [
-      "https://dsh.1919114.xyz",
-      "https://dsh-anywhere.1919114.xyz"
+      "https://dsh-anywhere.dpsk.dev"
     ]
   },
   "scripts": {

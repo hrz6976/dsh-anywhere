@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker entrypoint for dsh-browser (https://dsh.1919114.xyz/).
+ * Cloudflare Worker entrypoint for dsh-browser (https://dsh-anywhere.dpsk.dev/).
  *
  * Serves the static PWA from `[assets]` (`dist/`) and exposes a single outbound network tunnel:
  *
