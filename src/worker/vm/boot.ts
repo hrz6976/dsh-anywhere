@@ -223,11 +223,11 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
 let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
 let reportAsset: (event: VmAssetProgress) => void = () => {}
 
-/** Raised when a caller needs the sandbox while Settings → Sandbox has it turned off. */
+/** Raised when a caller needs the sandbox while Settings → DSH Anywhere → Linux sandbox has it turned off. */
 export class SandboxDisabledError extends Error {
   readonly code = 'DSH_SANDBOX_DISABLED'
   constructor() {
-    super('The Linux sandbox is off. Turn it on in Settings → Sandbox to use Bash, Python, and the terminal.')
+    super('The Linux sandbox is off. Turn it on in Settings → DSH Anywhere → Linux sandbox to use Bash, Python, and the terminal.')
     this.name = 'SandboxDisabledError'
   }
 }

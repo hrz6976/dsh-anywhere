@@ -113,7 +113,7 @@ describe('tailscale guest command', () => {
     const code = await createTailscaleCommands({ getClient: () => fakeClient({ getStatus: vi.fn(async () => idle) }) })
       .tailscale!(ctx)
     expect(code).toBe(1)
-    expect(ctx.err).toMatch(/Settings → Network → Tailscale/)
+    expect(ctx.err).toMatch(/Settings → DSH Anywhere → Private networks/)
   })
 
   it('prints the self address or resolves a peer name, honoring -4/-6', async () => {
@@ -127,7 +127,7 @@ describe('tailscale guest command', () => {
   })
 
   it('tells the user where to change the node instead of reconfiguring it', async () => {
-    for (const [sub, hint] of [['up', /Settings → Network → Tailscale/], ['logout', /Settings → Network → Tailscale/], ['ssh', /Remote hosts/]] as const) {
+    for (const [sub, hint] of [['up', /Settings → DSH Anywhere → Private networks/], ['logout', /Settings → DSH Anywhere → Private networks/], ['ssh', /Remote hosts/]] as const) {
       const ctx = context([sub])
       const code = await createTailscaleCommands({ getClient: () => fakeClient() }).tailscale!(ctx)
       expect(code).toBe(2)

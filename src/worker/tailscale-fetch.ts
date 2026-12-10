@@ -80,7 +80,7 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
     if (isTailnetHost(url.hostname, status?.netMap ?? null)) {
       if (!client || status?.ipnState !== 'Running') {
         throw new TypeError(
-          `Cannot reach tailnet host "${url.hostname}": Tailscale is not connected. Sign in under Settings → Network.`,
+          `Cannot reach tailnet host "${url.hostname}": Tailscale is not connected. Connect it under Settings → DSH Anywhere → Private networks.`,
         )
       }
       return await client.fetch(input, init)

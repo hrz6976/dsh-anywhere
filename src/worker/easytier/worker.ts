@@ -303,7 +303,7 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
 
 function requireRuntime(): EasyTierWasmRuntime {
   if (runtime === null || phase !== 'running') {
-    throw new Error('EasyTier is not connected. Configure it under Settings → Network.')
+    throw new Error('EasyTier is not connected. Connect it under Settings → DSH Anywhere → Private networks.')
   }
   return runtime
 }

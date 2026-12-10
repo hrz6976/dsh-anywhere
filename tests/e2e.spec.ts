@@ -381,6 +381,7 @@ test('settings', async ({ page, browserName }) => {
   if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
   await page.getByText('更多').last().click()
   await page.getByText('设置', { exact: true }).click()
+  await page.getByRole('button', { name: 'DSH Anywhere' }).click()
   for (const text of ['上传工作区', '导出工作区', '浏览器数据']) {
     await page.getByText(text, { exact: true }).first().waitFor()
   }
@@ -525,9 +526,10 @@ test.describe('chrome-only', () => {
       await onboard(page)
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
+      await page.getByRole('button', { name: 'DSH Anywhere' }).click()
 
-      // Configure a custom Wisp proxy URL in Settings → General → 网络 (without trailing slash to verify normalization).
-      const netRegion = page.getByRole('region', { name: '网络' })
+      // Configure a custom Wisp proxy URL in Settings → DSH Anywhere → 公网出口 (without trailing slash to verify normalization).
+      const netRegion = page.getByRole('region', { name: '公网出口' })
       await netRegion.getByRole('tab', { name: '自定义' }).click()
       const wispInput = netRegion.getByRole('textbox', { name: 'Wisp 代理服务器' })
       await wispInput.waitFor()
@@ -566,7 +568,8 @@ test.describe('chrome-only', () => {
       // Verify resetting custom Wisp proxy back to built-in default clears `wispUrl` in `/root/.dsh/dsh-browser.json`.
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
-      await page.getByRole('region', { name: '网络' }).getByRole('tab', { name: '默认' }).click()
+      await page.getByRole('button', { name: 'DSH Anywhere' }).click()
+      await page.getByRole('region', { name: '公网出口' }).getByRole('tab', { name: '默认' }).click()
       await page.getByText('已恢复默认 Wisp 代理节点').waitFor()
       const resetNet = JSON.parse((await readText(page, '/root/.dsh/dsh-browser.json')) ?? '{}') as { wispUrl?: string | null }
       expect(resetNet.wispUrl).toBeNull()

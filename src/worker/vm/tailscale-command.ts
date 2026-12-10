@@ -4,7 +4,7 @@
  * The node runs once, in the Dedicated Tailscale Worker, and is shared by the page, `dsh-host`,
  * the VM and the Remote SSH Worker. This command answers questions about it (`status`, `ip`) and
  * carries traffic through it (`nc`); it never changes it — `up`, `down`, `login` and `logout`
- * belong to Settings → Network, where one tab owns the node.
+ * belong to Settings → DSH Anywhere, where one tab owns the node.
  */
 import type { CommandsOption, HostCommandContext } from 'unkernel/web'
 import type { TailscaleWorkerClient } from '../tailscale/client.ts'
@@ -19,19 +19,20 @@ Commands:
   version              Show what runs the node
   help                 Show this message
 
-The node is shared with the browser: connect, sign in, and pick an Exit Node in
-Settings → Network → Tailscale. \`up\`, \`down\`, \`login\`, and \`logout\` are not
-available inside the sandbox, and \`ssh\` lives in Settings → Remote hosts.
+The node is shared with the browser: connect and sign in under Settings → DSH
+Anywhere → Private networks, and pick an Exit Node under Internet egress. \`up\`,
+\`down\`, \`login\`, and \`logout\` are not available inside the sandbox, and
+\`ssh\` lives in Settings → DSH Anywhere → Remote hosts.
 `
 
 /** Commands that would reconfigure the shared node, with where the setting actually lives. */
 const REJECTED: Readonly<Record<string, string>> = {
-  up: 'connecting is managed by Settings → Network → Tailscale',
-  down: 'disconnecting is managed by Settings → Network → Tailscale',
-  login: 'signing in is managed by Settings → Network → Tailscale',
-  logout: 'signing out is managed by Settings → Network → Tailscale',
-  set: 'node preferences are managed by Settings → Network → Tailscale',
-  ssh: 'SSH sessions are configured in Settings → Remote hosts; the sandbox can also run `ssh` directly',
+  up: 'connecting is managed by Settings → DSH Anywhere → Private networks',
+  down: 'disconnecting is managed by Settings → DSH Anywhere → Private networks',
+  login: 'signing in is managed by Settings → DSH Anywhere → Private networks',
+  logout: 'signing out is managed by Settings → DSH Anywhere → Private networks',
+  set: 'the Exit Node is chosen in Settings → DSH Anywhere → Internet egress',
+  ssh: 'SSH sessions are configured in Settings → DSH Anywhere → Remote hosts; the sandbox can also run `ssh` directly',
   file: 'Taildrop is not implemented by the browser node',
   serve: 'Serve and Funnel are not implemented by the browser node',
   funnel: 'Serve and Funnel are not implemented by the browser node',
@@ -81,7 +82,7 @@ async function fail(ctx: HostCommandContext, message: string, code: number): Pro
 }
 
 function notConnected(ctx: HostCommandContext): Promise<number> {
-  return fail(ctx, 'tailscale: not connected. Connect in Settings → Network → Tailscale, then retry.', 1)
+  return fail(ctx, 'tailscale: not connected. Connect in Settings → DSH Anywhere → Private networks, then retry.', 1)
 }
 
 async function status(ctx: HostCommandContext, client: TailscaleWorkerClient, args: readonly string[]): Promise<number> {

@@ -18,7 +18,7 @@ export function createEasyTierNetBackend(client: EasyTierWorkerClient | null): N
     connect(addr: { host: string; port: number }, ev: NetConnectionEvents): NetConnection {
       if (client === null) {
         queueMicrotask(() => {
-          ev.onClose(new Error('EasyTier is not connected. Configure it under Settings → Network.'))
+          ev.onClose(new Error('EasyTier is not connected. Connect it under Settings → DSH Anywhere → Private networks.'))
         })
         return {
           write() {},

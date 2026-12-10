@@ -3,17 +3,19 @@
  * through the upstream UI's own slots and primitives, so they look and behave like the rest of
  * Settings instead of floating over the app.
  *
- * - General → Data: upload a ZIP as a new workspace, export a workspace as ZIP, clear this
- *   browser's data.
- * - General → Network: Wisp proxy server (default public egress) and the optional Tailscale overlay.
- * - General → Remote hosts: run the UI against a `dsh web` on another machine over SSH.
+ * - Settings → DSH Anywhere, one page owning everything this browser build adds:
+ *   - Remote hosts: run the UI against a `dsh web` on another machine over SSH.
+ *   - Linux sandbox: turn the local VM on or off.
+ *   - Internet egress: where public traffic leaves (Wisp, or a Tailscale / EasyTier exit node).
+ *   - Private networks: the shared Tailscale and EasyTier nodes, each connected independently.
+ *   - Data: upload a ZIP as a workspace, export a workspace as ZIP, clear this browser's data.
  * - Overlay: when a sign-in redirect lands on a loopback address nothing listens on (GitHub Pages,
  *   Home Screen app), a native modal asks for that address and finishes the sign-in.
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -110,10 +112,11 @@ interface HostPreferencesStatus {
   wispUrl: string | null
   effectiveWispUrl: string
   defaultWispUrl: string
+  sandbox: boolean
 }
 interface BrowserApi {
   getPreferences(): Promise<HostPreferencesStatus>
-  setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null }): Promise<HostPreferencesStatus>
+  setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null; sandbox?: boolean }): Promise<HostPreferencesStatus>
   hostMode?: 'local' | 'remote'
   activeHost?: ActiveHostRef
   switchHost?: (ref: ActiveHostRef) => void
@@ -179,24 +182,34 @@ const T = zh
       jspiTitle: '当前浏览器不支持内置 Linux 沙箱',
       jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
       gotIt: '知道了',
-      networkGroup: '网络',
-      backendTitle: '网络后端',
-      backendWisp: 'Wisp',
-      backendTailscale: 'Tailscale',
-      backendEasytier: 'EasyTier',
-      backendWispDesc: '公网流量经由 Wisp 代理转发。',
-      backendTailscaleDesc: '加入 tailnet；公网流量可经 Exit Node 转发。',
-      backendEasytierDesc: '通过 WebSocket 加入 EasyTier 组网，为沙箱提供内网与出口路由（页面直连请求仍走浏览器/Wisp）。',
+      sectionTitle: 'DSH Anywhere',
+      dataGroup: '数据',
+      egressGroup: '公网出口',
+      egressTitle: '出口',
+      egressDesc: '浏览器能直接访问的请求总是直连。沙箱的网络流量，以及浏览器无法直连的请求（例如不支持跨域的 API），从这里选择的出口出去。',
+      egressWisp: 'Wisp 代理',
+      egressTailscale: 'Tailscale',
+      egressEasytier: 'EasyTier',
+      routeWisp: (server: string) => `当前经 Wisp 代理（${server}）。`,
+      routeTsOffline: 'Tailscale 未连接，当前仍经 Wisp 代理。请在下方「组网」中连接 Tailscale。',
+      routeTsNoExit: '尚未选择 Exit Node，当前仍经 Wisp 代理。',
+      routeTsExit: (name: string) => `当前经 Tailscale Exit Node ${name}。`,
+      routeEtOffline: 'EasyTier 未连接，当前仍经 Wisp 代理。请在下方「组网」中连接 EasyTier。',
+      routeEtNoExit: 'EasyTier 未设置出口节点，当前仍经 Wisp 代理。在下方 EasyTier 中填写出口节点后重新连接。',
+      routeEtExit: (ip: string) => `沙箱经 EasyTier 出口节点 ${ip}；浏览器无法直连的请求仍经 Wisp 代理。`,
+      wispServerDefault: '默认节点',
+      wispServerLocal: '本机',
       wispTitle: 'Wisp 代理服务器',
-      wispDesc: '浏览器无法直连的请求及沙箱网络会通过此代理转发。',
+      wispDesc: '默认出口；所选的 Tailscale 或 EasyTier 不提供出口时也经由它。',
       wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
       wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
       wispSave: '保存',
       wispSaved: '已保存 Wisp 代理地址',
       wispLocalDone: '已切换到本地 Wisp 代理',
       wispResetDone: '已恢复默认 Wisp 代理节点',
-      tsTitle: 'Tailscale 网络',
-      tsNotConnected: '尚未连接，公网流量仍经 Wisp 转发。',
+      meshGroup: '组网',
+      tsTitle: 'Tailscale',
+      tsDesc: '加入 tailnet 后，沙箱和远程主机可以访问 tailnet 中的设备（MagicDNS 与 100.x 地址）。',
       tsLoadingWasm: '正在加载 Tailscale…',
       tsConnect: '连接 Tailscale',
       tsSignIn: '登录',
@@ -204,14 +217,14 @@ const T = zh
       tsAuthKeyPlaceholder: '可选：预授权密钥 tskey-auth-…',
       tsControlPlaceholder: '可选：自定义 Control URL（默认官方）',
       tsOpenLogin: '打开 Tailscale 授权页',
-      tsExitTitle: '出口节点 (Exit Node)',
-
-      tsExitNone: '不使用（tailnet 内网经 DERP；公网走浏览器/Wisp）',
-      tsExitRequired: '未选 Exit Node，公网流量仍走 Wisp（tailnet 内网经 DERP）',
-      tsNoExitNodes: '当前 tailnet 无可用 Exit Node，公网流量仍走 Wisp（tailnet 内网经 DERP）',
+      tsExitTitle: 'Exit Node',
+      tsExitDesc: '公网流量从所选的 tailnet 设备出去。',
+      tsExitOffline: '在下方「组网」中连接 Tailscale 后选择。',
+      tsExitNoneAvailable: '当前 tailnet 没有在线的 Exit Node。在一台设备上运行 tailscale set --advertise-exit-node，并在 Tailscale 管理后台批准。',
+      tsExitNone: '不使用（经 Wisp 代理）',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
-      etTitle: 'EasyTier 网络',
-      etNotConnected: '尚未连接。填入网络名称、密钥与 wss:// 节点地址后即可连接。',
+      etTitle: 'EasyTier',
+      etDesc: '经 wss:// 中继加入 EasyTier 网络后，沙箱可以访问网内地址。',
       etLoadingWasm: '正在加载 EasyTier…',
       etStarting: '正在连接 EasyTier 节点…',
       etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
@@ -222,7 +235,7 @@ const T = zh
       etSecretPlaceholder: '网络密钥',
       etPeerPlaceholder: 'WebSocket 节点地址，如 wss://relay.example.com/（多个用逗号分隔）',
       etIpv4Placeholder: '可选：虚拟 IPv4 CIDR（如 10.144.144.10/24；留空使用 DHCP）',
-      etExitPlaceholder: '可选：Exit Node IPv4（用于公网出口，如 10.144.144.1）',
+      etExitPlaceholder: '可选：出口节点 IPv4（选择 EasyTier 作为公网出口时使用，如 10.144.144.1）',
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
       sandboxGroup: 'Linux 沙箱',
@@ -232,8 +245,7 @@ const T = zh
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
       sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
       remoteGroup: '远程主机',
-      activeHostTitle: '当前后端',
-      activeLocal: '本地浏览器沙箱 (OPFS + Linux VM)',
+      activeHostTitle: '当前主机',
       switchToLocal: '切换回本地',
       restartManaged: '重启托管 DSH',
       savedHostsTitle: '已保存的远程主机',
@@ -266,24 +278,34 @@ const T = zh
       jspiTitle: 'Browser does not support the Linux sandbox',
       jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
       gotIt: 'Got it',
-      networkGroup: 'Network',
-      backendTitle: 'Network backend',
-      backendWisp: 'Wisp',
-      backendTailscale: 'Tailscale',
-      backendEasytier: 'EasyTier',
-      backendWispDesc: 'Public traffic goes through a Wisp proxy.',
-      backendTailscaleDesc: 'Join your tailnet; public traffic can go through an Exit Node.',
-      backendEasytierDesc: 'Join an EasyTier mesh over WebSocket for sandbox overlay and exit-node egress (page fetches stay direct/Wisp).',
+      sectionTitle: 'DSH Anywhere',
+      dataGroup: 'Data',
+      egressGroup: 'Internet egress',
+      egressTitle: 'Exit through',
+      egressDesc: 'Requests the browser can make itself always go direct. Sandbox traffic, and requests the browser cannot make (such as APIs without CORS), leave through the exit chosen here.',
+      egressWisp: 'Wisp proxy',
+      egressTailscale: 'Tailscale',
+      egressEasytier: 'EasyTier',
+      routeWisp: (server: string) => `Now using the Wisp proxy (${server}).`,
+      routeTsOffline: 'Tailscale is not connected, so the Wisp proxy is used. Connect it under Private networks below.',
+      routeTsNoExit: 'No Exit Node selected, so the Wisp proxy is used.',
+      routeTsExit: (name: string) => `Now using the Tailscale Exit Node ${name}.`,
+      routeEtOffline: 'EasyTier is not connected, so the Wisp proxy is used. Connect it under Private networks below.',
+      routeEtNoExit: 'EasyTier has no exit node set, so the Wisp proxy is used. Add one under EasyTier below and reconnect.',
+      routeEtExit: (ip: string) => `Sandbox traffic uses the EasyTier exit node ${ip}; requests the browser cannot make still use the Wisp proxy.`,
+      wispServerDefault: 'built-in server',
+      wispServerLocal: 'this machine',
       wispTitle: 'Wisp proxy server',
-      wispDesc: 'Requests the browser cannot reach directly and sandbox traffic are forwarded through this proxy.',
+      wispDesc: 'The default exit, also used whenever the selected Tailscale or EasyTier network provides none.',
       wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
       wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
       wispSave: 'Save',
       wispSaved: 'Saved Wisp proxy URL',
       wispLocalDone: 'Switched to the local Wisp proxy',
       wispResetDone: 'Restored built-in Wisp proxy',
-      tsTitle: 'Tailscale network',
-      tsNotConnected: 'Not connected; public traffic stays on the Wisp proxy.',
+      meshGroup: 'Private networks',
+      tsTitle: 'Tailscale',
+      tsDesc: 'Once on your tailnet, the sandbox and remote hosts can reach its devices (MagicDNS names and 100.x addresses).',
       tsLoadingWasm: 'Loading Tailscale…',
       tsConnect: 'Connect Tailscale',
       tsSignIn: 'Sign in',
@@ -291,14 +313,14 @@ const T = zh
       tsAuthKeyPlaceholder: 'Optional: auth key (tskey-auth-…)',
       tsControlPlaceholder: 'Optional: custom control URL (default official)',
       tsOpenLogin: 'Open Tailscale login',
-      tsExitTitle: 'Exit node',
-
-      tsExitNone: 'None (tailnet via DERP; public via browser/Wisp)',
-      tsExitRequired: 'No Exit Node selected; public traffic stays on Wisp (tailnet uses DERP)',
-      tsNoExitNodes: 'No Exit Node available; public traffic stays on Wisp (tailnet uses DERP)',
+      tsExitTitle: 'Exit Node',
+      tsExitDesc: 'Public traffic leaves through the selected tailnet device.',
+      tsExitOffline: 'Connect Tailscale under Private networks below, then pick one.',
+      tsExitNoneAvailable: 'No Exit Node is online in this tailnet. Run tailscale set --advertise-exit-node on a device and approve it in the Tailscale admin console.',
+      tsExitNone: 'None (use the Wisp proxy)',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
-      etTitle: 'EasyTier network',
-      etNotConnected: 'Not connected. Enter a network name, secret, and wss:// peer relay URL.',
+      etTitle: 'EasyTier',
+      etDesc: 'Once on an EasyTier network through a wss:// relay, the sandbox can reach its addresses.',
       etLoadingWasm: 'Loading EasyTier…',
       etStarting: 'Connecting to EasyTier…',
       etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
@@ -309,7 +331,7 @@ const T = zh
       etSecretPlaceholder: 'Network secret',
       etPeerPlaceholder: 'WebSocket peer URL, e.g. wss://relay.example.com/ (comma-separated)',
       etIpv4Placeholder: 'Optional: virtual IPv4 CIDR (e.g. 10.144.144.10/24; blank for DHCP)',
-      etExitPlaceholder: 'Optional: Exit Node IPv4 for public egress (e.g. 10.144.144.1)',
+      etExitPlaceholder: 'Optional: exit node IPv4, used when EasyTier is the internet egress (e.g. 10.144.144.1)',
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
       sandboxGroup: 'Linux sandbox',
@@ -319,8 +341,7 @@ const T = zh
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
       sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
       remoteGroup: 'Remote hosts',
-      activeHostTitle: 'Active backend',
-      activeLocal: 'Local browser sandbox (OPFS + Linux VM)',
+      activeHostTitle: 'Active host',
       switchToLocal: 'Switch to Local',
       restartManaged: 'Restart managed DSH',
       savedHostsTitle: 'Saved remote hosts',
@@ -375,7 +396,7 @@ function useAction() {
   return { message, busy, run }
 }
 
-// ── General → Data rows ─────────────────────────────────────────────────────
+// ── DSH Anywhere → Data ─────────────────────────────────────────────────────
 const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
 /** Set in `apply`; rows only render after the plugin is applied. */
@@ -459,7 +480,7 @@ function ExportRow() {
   )
 }
 
-function BrowserDataRow() {
+function BrowserDataRow({ last }: { last?: boolean }) {
   const [status, setStatus] = useState<StorageStatus | null>(null)
   const [open, setOpen] = useState(false)
   const { message, busy, run } = useAction()
@@ -475,7 +496,7 @@ function BrowserDataRow() {
     status?.persisted === false ? T.notPersisted : '',
   ].filter(Boolean).join(' · ')
   return (
-    <Row heading={T.reset} description={detail} message={message}>
+    <Row heading={T.reset} description={detail} message={message} last={last}>
       <Button variant="outline" onClick={() => { setOpen(true) }} style={{ color: 'var(--dsw-alias-state-error-primary)' }}>{T.resetBtn}</Button>
       <Modal open={open} onClose={() => { setOpen(false) }} title={T.resetTitle} closeLabel={T.close} tone="warning" description={T.resetBody}
         footer={<>
@@ -487,27 +508,81 @@ function BrowserDataRow() {
 }
 
 function DataRows() {
-  return <><ImportRow /><ExportRow /><BrowserDataRow /></>
+  return <><ImportRow /><ExportRow /><BrowserDataRow last /></>
 }
 
-// ── General → Network group (public backend + Tailscale) ────────────────────
-function BackendRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; last?: boolean }) {
-  const { message, busy, run } = useAction()
-  const backend = prefs?.networkBackend ?? 'wisp'
-  const description = backend === 'tailscale'
-    ? T.backendTailscaleDesc
-    : backend === 'easytier'
-      ? T.backendEasytierDesc
-      : T.backendWispDesc
+// ── Mesh node status, shared by the egress, private-network, and remote-host groups ──
+function useTailscaleStatus(): [TailscaleStatus | null, (next: TailscaleStatus) => void] {
+  const [status, setStatus] = useState<TailscaleStatus | null>(null)
+  useEffect(() => {
+    const ts = api()?.tailscale
+    if (!ts) return
+    void ts.getStatus().then(setStatus, () => {})
+    return ts.onEvent((evt) => { if (evt.event === 'status' && evt.status) setStatus(evt.status) })
+  }, [])
+  return [status, setStatus]
+}
 
+function useEasyTierStatus(): [EasyTierStatus | null, (next: EasyTierStatus) => void] {
+  const [status, setStatus] = useState<EasyTierStatus | null>(null)
+  useEffect(() => {
+    const et = api()?.easytier
+    if (!et) return
+    void et.getStatus().then(setStatus, () => {})
+    return et.onEvent((evt) => { if (evt.event === 'status' && evt.status) setStatus(evt.status) })
+  }, [])
+  return [status, setStatus]
+}
+
+const tsRunning = (ts: TailscaleStatus | null): boolean => ts?.ipnState === 'Running'
+/** Exit Nodes worth offering: online ones, plus the selected one so it never silently disappears. */
+const tsExitNodes = (ts: TailscaleStatus | null): TailscalePeer[] => {
+  const selected = ts?.config.exitNodeId ?? ''
+  return (ts?.netMap?.peers ?? []).filter(p => p.exitNodeOption && (p.online !== false || p.id === selected))
+}
+const peerLabel = (peer: TailscalePeer): string => `${peer.name || peer.hostName} (${peer.addresses[0] ?? peer.id})`
+
+// ── DSH Anywhere → Internet egress ──────────────────────────────────────────
+type WispMode = 'default' | 'local' | 'custom'
+const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
+
+/**
+ * Where public traffic leaves right now. Mirrors the host's rule (`unkernel-worker.ts` `egress()`,
+ * `tailscale-fetch.ts`): the selected mesh's exit node when that mesh is connected and has one,
+ * otherwise Wisp. EasyTier carries only sandbox traffic; the browser's own blocked requests stay on Wisp.
+ */
+function egressRoute(prefs: HostPreferencesStatus, ts: TailscaleStatus | null, et: EasyTierStatus | null): { text: string; fallback: boolean } {
+  if (prefs.networkBackend === 'tailscale') {
+    if (!tsRunning(ts)) return { text: T.routeTsOffline, fallback: true }
+    const exit = ts?.netMap?.peers.find(p => p.id === ts.config.exitNodeId)
+    if (!ts?.config.exitNodeId) return { text: T.routeTsNoExit, fallback: true }
+    return { text: T.routeTsExit(exit ? peerLabel(exit) : ts.config.exitNodeId), fallback: false }
+  }
+  if (prefs.networkBackend === 'easytier') {
+    if (et?.running !== true) return { text: T.routeEtOffline, fallback: true }
+    const exits = et.config.exitNodes ?? []
+    if (exits.length === 0) return { text: T.routeEtNoExit, fallback: true }
+    return { text: T.routeEtExit(exits.join(', ')), fallback: false }
+  }
+  const mode = wispMode(prefs.wispUrl)
+  const server = mode === 'default' ? T.wispServerDefault : mode === 'local' ? T.wispServerLocal : prefs.effectiveWispUrl
+  return { text: T.routeWisp(server), fallback: false }
+}
+
+function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; ts: TailscaleStatus | null; et: EasyTierStatus | null }) {
+  const { message, busy, run } = useAction()
+  const route = prefs ? egressRoute(prefs, ts, et) : null
   return (
-    <Row heading={T.backendTitle} description={description} message={message} last={last}>
-      <SegmentedControl id="dsh-browser-backend" label={T.backendTitle} value={backend}
-        disabled={busy || prefs === null || !api()?.setPreferences}
+    <Row heading={T.egressTitle} message={message} description={<>
+      {T.egressDesc}
+      {route ? <div role="note" style={{ ...note(false), marginTop: 4, color: route.fallback ? 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary))' : 'var(--dsw-alias-label-secondary)' }}>{route.text}</div> : null}
+    </>}>
+      <SegmentedControl id="dsh-browser-egress" label={T.egressTitle} value={prefs?.networkBackend ?? 'wisp'}
+        disabled={busy || prefs === null}
         options={[
-          { value: 'wisp', label: T.backendWisp },
-          { value: 'tailscale', label: T.backendTailscale },
-          { value: 'easytier', label: T.backendEasytier },
+          { value: 'wisp', label: T.egressWisp },
+          { value: 'tailscale', label: T.egressTailscale },
+          { value: 'easytier', label: T.egressEasytier },
         ]}
         onChange={(next) => {
           run(async () => { onSaved(await api()!.setPreferences({ networkBackend: next })) })
@@ -516,8 +591,26 @@ function BackendRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus | n
   )
 }
 
-type WispMode = 'default' | 'local' | 'custom'
-const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
+function TailscaleExitNodeRow({ ts, setTs }: { ts: TailscaleStatus | null; setTs: (next: TailscaleStatus) => void }) {
+  const { message, busy, run } = useAction()
+  const client = api()?.tailscale
+  const exitNodes = tsExitNodes(ts)
+  const description = !tsRunning(ts) ? T.tsExitOffline : exitNodes.length === 0 ? T.tsExitNoneAvailable : T.tsExitDesc
+  return (
+    <Row heading={T.tsExitTitle} description={description} message={message}>
+      {tsRunning(ts) && exitNodes.length > 0 ? (
+        <select aria-label={T.tsExitTitle} value={ts?.config.exitNodeId ?? ''} disabled={busy || !client} style={selectStyle}
+          onChange={(e) => {
+            const id = e.currentTarget.value
+            run(async () => { setTs(await client!.setPrefs({ exitNodeId: id, routeAll: id !== '' })) })
+          }}>
+          <option value="">{T.tsExitNone}</option>
+          {exitNodes.map(peer => <option key={peer.id} value={peer.id}>{peerLabel(peer)}</option>)}
+        </select>
+      ) : null}
+    </Row>
+  )
+}
 
 function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; last?: boolean }) {
   const saved = prefs?.wispUrl ?? null
@@ -568,31 +661,17 @@ function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus |
   )
 }
 
-function TailscalePanel() {
-  const [status, setStatus] = useState<TailscaleStatus | null>(null)
+// ── DSH Anywhere → Private networks ─────────────────────────────────────────
+function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleStatus | null; setTs: (next: TailscaleStatus) => void; last?: boolean }) {
   const [authKey, setAuthKey] = useState('')
   const [controlURL, setControlURL] = useState('')
   const { message, busy, run } = useAction()
-
-  useEffect(() => {
-    const ts = api()?.tailscale
-    if (!ts) return
-    void ts.getStatus().then((s) => {
-      setStatus(s)
-      if (s.config.controlURL) setControlURL(s.config.controlURL)
-    }, () => {})
-    return ts.onEvent((evt) => {
-      if (evt.event === 'status' && evt.status) setStatus(evt.status)
-    })
-  }, [])
+  const savedControlURL = status?.config.controlURL
+  useEffect(() => { if (savedControlURL) setControlURL(savedControlURL) }, [savedControlURL])
 
   const ts = api()?.tailscale
-  const isRunning = status?.ipnState === 'Running'
+  const isRunning = tsRunning(status)
   const isLocked = status?.phase === 'locked-by-other-tab'
-  const selectedExit = status?.config.exitNodeId ?? ''
-  const exitNodes = (status?.netMap?.peers ?? []).filter(
-    p => p.exitNodeOption && (p.online !== false || p.id === selectedExit),
-  )
   const summary = isLocked
     ? T.tsLocked
     : status?.netMap?.self.addresses.length
@@ -602,34 +681,15 @@ function TailscalePanel() {
         : status?.error
           ? status.error
           : status && status.ipnState !== 'NoState'
-            ? status.ipnState
-            : T.tsNotConnected
-  const exitHint = isRunning && selectedExit === ''
-    ? (exitNodes.length > 0 ? T.tsExitRequired : T.tsNoExitNodes)
-    : null
+            ? `${T.tsDesc} · ${status.ipnState}`
+            : T.tsDesc
 
   return (
-    <Row heading={T.tsTitle} description={exitHint ? `${summary} · ${exitHint}` : summary} message={message} last>
+    <Row heading={T.tsTitle} description={summary} message={message} last={last}>
       {isRunning ? (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          {exitNodes.length > 0 ? (
-            <select aria-label={T.tsExitTitle} value={selectedExit} disabled={busy || !ts} style={selectStyle}
-              onChange={(e) => {
-                const id = e.currentTarget.value
-                run(async () => { setStatus(await ts!.setPrefs({ exitNodeId: id, routeAll: id !== '' })) })
-              }}>
-              <option value="">{T.tsExitNone}</option>
-              {exitNodes.map(peer => (
-                <option key={peer.id} value={peer.id}>
-                  {peer.name || peer.hostName} ({peer.addresses[0] ?? peer.id})
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <Button variant="outline" disabled={busy || !ts} onClick={() => {
-            run(async () => { await ts!.logout() })
-          }}>{busy ? T.working : T.tsLogout}</Button>
-        </div>
+        <Button variant="outline" disabled={busy || !ts} onClick={() => {
+          run(async () => { await ts!.logout() })
+        }}>{busy ? T.working : T.tsLogout}</Button>
       ) : status?.ipnState === 'NeedsLogin' ? (
         <Button variant="primary" disabled={busy || !ts} onClick={() => {
           run(async () => { await ts!.login() })
@@ -667,8 +727,7 @@ function TailscalePanel() {
   )
 }
 
-function EasyTierPanel() {
-  const [status, setStatus] = useState<EasyTierStatus | null>(null)
+function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatus | null; setEt: (next: EasyTierStatus) => void; last?: boolean }) {
   const [networkName, setNetworkName] = useState('')
   const [networkSecret, setNetworkSecret] = useState('')
   const [peers, setPeers] = useState('')
@@ -676,21 +735,18 @@ function EasyTierPanel() {
   const [exitNodes, setExitNodes] = useState('')
   const { message, busy, run } = useAction()
 
+  // Fill the form once from the stored config; later status events must not overwrite edits.
+  const [filled, setFilled] = useState(false)
   useEffect(() => {
-    const et = api()?.easytier
-    if (!et) return
-    void et.getStatus().then((s) => {
-      setStatus(s)
-      if (s.config.networkName) setNetworkName(s.config.networkName)
-      if (s.config.networkSecret) setNetworkSecret(s.config.networkSecret)
-      if (s.config.peers?.length) setPeers(s.config.peers.join(', '))
-      if (s.config.ipv4) setIpv4(s.config.ipv4)
-      if (s.config.exitNodes?.length) setExitNodes(s.config.exitNodes.join(', '))
-    }, () => {})
-    return et.onEvent((evt) => {
-      if (evt.event === 'status' && evt.status) setStatus(evt.status)
-    })
-  }, [])
+    if (filled || status === null) return
+    setFilled(true)
+    const c = status.config
+    if (c.networkName) setNetworkName(c.networkName)
+    if (c.networkSecret) setNetworkSecret(c.networkSecret)
+    if (c.peers?.length) setPeers(c.peers.join(', '))
+    if (c.ipv4) setIpv4(c.ipv4)
+    if (c.exitNodes?.length) setExitNodes(c.exitNodes.join(', '))
+  }, [status, filled])
 
   const et = api()?.easytier
   const isRunning = status?.running === true
@@ -708,12 +764,12 @@ function EasyTierPanel() {
             ? T.etStarting
             : status?.error
               ? status.error
-              : T.etNotConnected
+              : T.etDesc
 
   const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== '' && peers.trim() !== ''
 
   return (
-    <Row heading={T.etTitle} description={summary} message={message} last>
+    <Row heading={T.etTitle} description={summary} message={message} last={last}>
       {isRunning ? (
         <Button variant="outline" disabled={busy || !et} onClick={() => {
           run(async () => { setStatus(await et!.stop()) })
@@ -757,38 +813,12 @@ function EasyTierPanel() {
   )
 }
 
-function NetworkGroup() {
-  // Remote Mode has no local dsh-host, so only the shared Tailscale node is configurable there.
-  const canConfigure = Boolean(api()?.getPreferences)
-  const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
-  useEffect(() => {
-    if (canConfigure) void api()!.getPreferences().then(setPrefs, () => {})
-  }, [canConfigure])
-
-  const backend = canConfigure ? prefs?.networkBackend ?? 'wisp' : 'tailscale'
-  return (
-    <>
-      {canConfigure ? <BackendRow prefs={prefs} onSaved={setPrefs} last={backend !== 'wisp' && backend !== 'tailscale' && backend !== 'easytier'} /> : null}
-      {backend === 'wisp' ? <WispProxyRow prefs={prefs} onSaved={setPrefs} last /> : null}
-      {backend === 'tailscale' ? <TailscalePanel /> : null}
-      {backend === 'easytier' ? <EasyTierPanel /> : null}
-    </>
-  )
-}
-
-// ── General → Sandbox group (optional local Linux VM) ──────────────────────
-function SandboxGroup() {
-  const canConfigure = Boolean(api()?.getPreferences)
-  const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
+// ── DSH Anywhere → Linux sandbox ────────────────────────────────────────────
+function SandboxRow({ prefs, onSaved }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void }) {
   const [vm, setVm] = useState<VmStatus | null>(null)
   const { message, busy, run } = useAction()
-
   const refreshVm = (): void => { void api()?.vmStatus().then(setVm, () => {}) }
-  useEffect(() => {
-    if (!canConfigure) return
-    void api()!.getPreferences().then(setPrefs, () => {})
-    refreshVm()
-  }, [canConfigure])
+  useEffect(refreshVm, [])
 
   const enabled = prefs?.sandbox ?? true
   const description = !enabled
@@ -801,22 +831,18 @@ function SandboxGroup() {
 
   return (
     <Row heading={T.sandboxTitle} description={description} message={message} last>
-      <Switch
-        checked={enabled}
-        disabled={busy || prefs === null}
-        label={T.sandboxTitle}
+      <Switch checked={enabled} disabled={busy || prefs === null} label={T.sandboxTitle}
         onChange={(next) => {
           run(async () => {
-            setPrefs(await api()!.setPreferences({ sandbox: next }))
+            onSaved(await api()!.setPreferences({ sandbox: next }))
             refreshVm()
           })
-        }}
-      />
+        }} />
     </Row>
   )
 }
 
-// ── General → Remote Hosts group (Tailscale SSH backends) ───────────────────
+// ── DSH Anywhere → Remote hosts (`dsh web` on another machine over SSH) ─────
 const selectStyle: CSSProperties = {
   padding: '6px 10px',
   borderRadius: 6,
@@ -870,9 +896,8 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
   }
 }
 
-function RemoteHostsGroup() {
+function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
-  const [tsStatus, setTsStatus] = useState<TailscaleStatus | null>(null)
   const [linkStatus, setLinkStatus] = useState<RemoteLinkStatus | null>(() => api()?.remoteHosts?.getLinkStatus() ?? null)
   const [draft, setDraft] = useState<HostFormDraft | null>(null)
   const [editingExisting, setEditingExisting] = useState(false)
@@ -888,19 +913,7 @@ function RemoteHostsGroup() {
 
   useEffect(() => {
     reloadHosts()
-    const unsubLink = browser?.remoteHosts?.onLinkStatus?.(setLinkStatus)
-    const ts = browser?.tailscale
-    let unsubTs: (() => void) | undefined
-    if (ts) {
-      void ts.getStatus().then(setTsStatus, () => {})
-      unsubTs = ts.onEvent((evt) => {
-        if (evt.event === 'status' && evt.status) setTsStatus(evt.status)
-      })
-    }
-    return () => {
-      unsubLink?.()
-      unsubTs?.()
-    }
+    return browser?.remoteHosts?.onLinkStatus?.(setLinkStatus)
   }, [])
 
   const openEdit = (h: RemoteHostConfig): void => {
@@ -970,18 +983,17 @@ function RemoteHostsGroup() {
   }
 
   const peers = (tsStatus?.netMap?.peers ?? []).filter(p => p.online === true)
-  const activeDesc = isRemote
-    ? [
-        linkStatus?.hostLabel || activeHostId || 'Remote',
-        linkStatus?.detail ?? '',
-        linkStatus?.hostKeyFingerprint ? `SSH ${linkStatus.hostKeyType ?? ''} ${linkStatus.hostKeyFingerprint}` : '',
-      ].filter(Boolean).join(' · ')
-    : T.activeLocal
+  const activeDesc = [
+    linkStatus?.hostLabel || activeHostId || 'Remote',
+    linkStatus?.detail ?? '',
+    linkStatus?.hostKeyFingerprint ? `SSH ${linkStatus.hostKeyType ?? ''} ${linkStatus.hostKeyFingerprint}` : '',
+  ].filter(Boolean).join(' · ')
 
   return (
     <>
-      <Row heading={T.activeHostTitle} description={activeDesc} message={message}>
-        {isRemote ? (
+      {/* Local Mode needs no "active host" row: this browser is the host, and each saved host has its own Connect. */}
+      {isRemote ? (
+        <Row heading={T.activeHostTitle} description={activeDesc}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button variant="outline" disabled={busy} onClick={() => {
               run(async () => { await browser?.remoteHosts?.restartManaged() })
@@ -990,10 +1002,10 @@ function RemoteHostsGroup() {
               {T.switchToLocal}
             </Button>
           </div>
-        ) : null}
-      </Row>
+        </Row>
+      ) : null}
 
-      <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} last={peers.length === 0}>
+      <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} message={message} last={peers.length === 0}>
         <Button variant="outline" onClick={() => { setEditingExisting(false); setDraft(emptyDraft()) }}>
           {T.addHost}
         </Button>
@@ -1288,34 +1300,71 @@ function UnsupportedBrowserModal() {
   )
 }
 
+// ── Settings → DSH Anywhere page (layout mirrors upstream General Settings) ──
+const pageStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 28, width: '100%', minWidth: 0, padding: '8px 0', color: 'var(--dsw-alias-label-primary)' }
+const pageTitle: CSSProperties = { margin: '0 0 -4px', fontSize: 18, lineHeight: '28px', fontWeight: 500 }
+const groupStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }
+const groupTitle: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '22px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' }
+const card: CSSProperties = { minWidth: 0, padding: '0 16px', border: '0.5px solid var(--dsw-alias-settings-card-stroke)', borderRadius: 'var(--dsw-radius-xl)', background: 'var(--dsw-alias-settings-card-fill)' }
+
+function Group({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  const headingId = `dsh-anywhere-${id}`
+  return (
+    <section style={groupStyle} aria-labelledby={headingId}>
+      <h3 id={headingId} style={groupTitle}>{label}</h3>
+      <div style={card}>{children}</div>
+    </section>
+  )
+}
+
+function DshAnywhereSection() {
+  // Remote Mode has no local dsh-host: no sandbox, egress preference, or browser data to manage,
+  // and only the shared Tailscale node is useful (it carries Tailscale remote hosts).
+  const local = api()?.hostMode !== 'remote'
+  const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
+  const [ts, setTs] = useTailscaleStatus()
+  const [et, setEt] = useEasyTierStatus()
+  useEffect(() => {
+    if (local) void api()?.getPreferences().then(setPrefs, () => {})
+  }, [local])
+
+  return (
+    <div style={pageStyle}>
+      <h2 style={pageTitle}>{T.sectionTitle}</h2>
+      <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
+      {local ? <Group id="sandbox" label={T.sandboxGroup}><SandboxRow prefs={prefs} onSaved={setPrefs} /></Group> : null}
+      {local ? (
+        <Group id="egress" label={T.egressGroup}>
+          <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
+          {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
+          <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
+        </Group>
+      ) : null}
+      <Group id="private-networks" label={T.meshGroup}>
+        <TailscaleRow ts={ts} setTs={setTs} last={!local} />
+        {local ? <EasyTierRow et={et} setEt={setEt} last /> : null}
+      </Group>
+      {local ? <Group id="data" label={T.dataGroup}><DataRows /></Group> : null}
+    </div>
+  )
+}
+
 export function apply(ctx: Context): void {
   const slots = (ctx as unknown as { slots: {
     inject(name: string, register: () => (() => void) | Generator<() => void>): void
     register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
   } }).slots
 
-  slots.inject('settings.general.group', function* () {
-    yield slots.register({
-      name: 'settings.general.group', id: 'remote-hosts', order: 42,
-      label: () => T.remoteGroup,
-    }, RemoteHostsGroup)
-    yield slots.register({
-      name: 'settings.general.group', id: 'network', order: 45,
-      label: () => T.networkGroup,
-    }, NetworkGroup)
-  })
+  // Right after upstream's General page (order 0), before Models (10).
+  slots.inject('settings.section', () => slots.register({
+    name: 'settings.section', id: 'dsh-anywhere', order: 5, label: () => T.sectionTitle,
+  }, DshAnywhereSection))
+  slots.inject('settings.section.icon', () => slots.register({
+    name: 'settings.section.icon', id: 'dsh-anywhere',
+  }, ({ size }: { size: number }) => <IconGlobeOutlineMedium size={size} />))
 
   const browser = api()
   if (browser?.hostMode === 'remote') return
-
-  slots.inject('settings.general.group', () => slots.register({
-    name: 'settings.general.group', id: 'sandbox', order: 44,
-    label: () => T.sandboxGroup,
-  }, SandboxGroup))
-
-  slots.inject('settings.general.group.data.item', () => slots.register({
-    name: 'settings.general.group.data.item', id: 'dsh-browser-storage', order: 5,
-  }, DataRows))
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-unsupported-vm' }, UnsupportedBrowserModal)

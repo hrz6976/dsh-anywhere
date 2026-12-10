@@ -422,7 +422,7 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
 
 let activeController: SmartFetchController | null = null
 
-/** Hot-swap the Wisp endpoint without reinstalling `fetch` (Settings → Network). */
+/** Hot-swap the Wisp endpoint without reinstalling `fetch` (Settings → DSH Anywhere → Internet egress). */
 export function setActiveWispUrl(url: string): void {
   activeController?.setWispUrl(url)
 }

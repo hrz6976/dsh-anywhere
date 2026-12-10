@@ -1,7 +1,7 @@
 /**
  * The VM's outbound `NetBackend`: one public egress plus optional private overlays.
  *
- * - **Egress** carries public traffic and is chosen by Settings → Network (Wisp or Tailscale).
+ * - **Egress** carries public traffic and is chosen by Settings → DSH Anywhere → Internet egress (Wisp, or a mesh exit node).
  *   It is a getter so the host can switch backends without restarting the VM.
  * - An **overlay** owns some names and addresses (Tailscale: MagicDNS names, `100.64.0.0/10`,
  *   `fd7a:115c:a1e0::/48`) and is consulted before the egress. Overlays attach and detach at

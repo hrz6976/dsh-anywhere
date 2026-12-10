@@ -3,7 +3,7 @@
  * (`dist/dsh-browser/unkernel-worker.js`).
  *
  * Mirrors `vendor/unkernel/js/web/web-worker-entry.ts` and adds the `dsh-routed` NetBackend: a
- * Settings-selected public egress (Wisp or Tailscale) plus the shared Tailscale node as an overlay.
+ * Settings-selected public egress (Wisp, or a Tailscale / EasyTier exit node) plus both mesh nodes as overlays.
  * `dsh-host` may send `dsh-tailscale-port` / `dsh-net-backend` messages at any time (before or after
  * boot) to attach or detach Tailscale and to switch egress without restarting the VM. `fetchRoutes`
  * keeps plain-HTTP registry mirrors working.
@@ -77,23 +77,22 @@ function setEasyTierPort(port: MessagePort | null): void {
 
 function wispEgress(): NetBackend {
   if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
-  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network)')
+  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → DSH Anywhere → Internet egress)')
 }
 
+/**
+ * Public traffic leaves through the selected mesh's exit node when that mesh is connected and has
+ * one; otherwise it uses Wisp. Mesh peers themselves are reached through the overlays below
+ * whatever the selection is.
+ */
 function egress(): NetBackend {
   if (egressKind === 'tailscale') {
     const status = tailscale?.client.status
-    if (status?.ipnState === 'Running' && Boolean(status.config.exitNodeId) && tailscale?.backend) {
-      return tailscale.backend
-    }
-    // Tailscale DERP relays tailnet peers (handled by tailscaleOverlay) but is not a public
-    // internet egress; without an Exit Node, fall back to Wisp to match tailscale-fetch.ts.
-    return wispEgress()
+    if (status?.ipnState === 'Running' && Boolean(status.config.exitNodeId) && tailscale) return tailscale.backend
   }
   if (egressKind === 'easytier') {
-    return easytier?.client.status?.running && easytier.backend !== null
-      ? easytier.backend
-      : unreachableBackend('EasyTier is not connected (Settings → Network)')
+    const status = easytier?.client.status
+    if (status?.running && (status.config.exitNodes?.length ?? 0) > 0 && easytier) return easytier.backend
   }
   return wispEgress()
 }

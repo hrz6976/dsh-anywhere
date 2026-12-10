@@ -316,7 +316,7 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     }
   })
 
-  test('toggles Settings → Sandbox off/on and switches Network backend preference cleanly', async ({ page }) => {
+  test('toggles Settings → DSH Anywhere sandbox off/on and switches the internet egress cleanly', async ({ page }) => {
     await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async (dialog) => {
       await dialog.getByRole('button', { name: '继续' }).click()
     })
@@ -330,39 +330,53 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     }
     await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
-    // Open Settings → General.
+    // Open Settings → DSH Anywhere. Nothing DSH Anywhere-specific stays on General.
     await page.getByText('更多').last().click()
     await page.getByText('设置', { exact: true }).click()
+    await expect(page.getByRole('heading', { name: '通用设置' })).toBeVisible()
+    for (const name of ['远程主机', 'Linux 沙箱', '公网出口', '组网']) {
+      await expect(page.getByRole('region', { name })).toHaveCount(0)
+    }
+    await expect(page.getByText('上传工作区', { exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'DSH Anywhere' }).click()
+    await expect(page.getByRole('heading', { name: 'DSH Anywhere' })).toBeVisible()
 
-    // 1. Network backend selector: Wisp active, Tailscale and EasyTier selectable and persist across reload.
-    const netRegion = page.getByRole('region', { name: '网络' })
-    const easytierTab = netRegion.getByRole('tab', { name: 'EasyTier' })
-    await expect(easytierTab).toBeEnabled()
-    await easytierTab.click()
-    await expect.poll(() => page.evaluate(async () => {
+    const backend = () => page.evaluate(async () => {
       const api = (window as unknown as {
-        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
+        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string }> }
       }).__DSH_BROWSER__
       return (await api.getPreferences()).networkBackend
-    })).toBe('easytier')
-    await expect(netRegion.getByRole('button', { name: /连接 EasyTier|Connect EasyTier/ })).toBeVisible()
-    await netRegion.getByRole('tab', { name: 'Tailscale' }).click()
-    await expect.poll(() => page.evaluate(async () => {
-      const api = (window as unknown as {
-        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
-      }).__DSH_BROWSER__
-      return (await api.getPreferences()).networkBackend
-    })).toBe('tailscale')
-    await netRegion.getByRole('tab', { name: 'Wisp' }).click()
-    await expect.poll(() => page.evaluate(async () => {
-      const api = (window as unknown as {
-        __DSH_BROWSER__: { getPreferences(): Promise<{ networkBackend: string; sandbox: boolean }> }
-      }).__DSH_BROWSER__
-      return (await api.getPreferences()).networkBackend
-    })).toBe('wisp')
+    })
+
+    // 1. Egress: Wisp by default, with the Wisp server always visible and the live route spelled out.
+    const egress = page.getByRole('region', { name: '公网出口' })
+    const meshes = page.getByRole('region', { name: '组网' })
+    await expect(egress.getByRole('tab', { name: 'Wisp 代理' })).toHaveAttribute('aria-selected', 'true')
+    await expect(egress.getByText('当前经 Wisp 代理（默认节点）。')).toBeVisible()
+    await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+    // Both mesh connections are always reachable, independent of the egress choice.
+    await expect(meshes.getByRole('button', { name: '连接 Tailscale' })).toBeVisible()
+    await expect(meshes.getByRole('button', { name: '连接 EasyTier' })).toBeVisible()
+
+    // EasyTier selected but not connected: the route says Wisp is still used.
+    await egress.getByRole('tab', { name: 'EasyTier' }).click()
+    await expect.poll(backend).toBe('easytier')
+    await expect(egress.getByText(/EasyTier 未连接，当前仍经 Wisp 代理/)).toBeVisible()
+    await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+
+    // Tailscale selected but not connected: an Exit Node row points at Private networks.
+    await egress.getByRole('tab', { name: 'Tailscale' }).click()
+    await expect.poll(backend).toBe('tailscale')
+    await expect(egress.getByText(/Tailscale 未连接，当前仍经 Wisp 代理/)).toBeVisible()
+    await expect(egress.getByText('Exit Node', { exact: true })).toBeVisible()
+    await expect(egress.getByText('在下方「组网」中连接 Tailscale 后选择。')).toBeVisible()
+
+    await egress.getByRole('tab', { name: 'Wisp 代理' }).click()
+    await expect.poll(backend).toBe('wisp')
+    await expect(egress.getByText('Exit Node', { exact: true })).toHaveCount(0)
 
     // 2. Sandbox switch: turning it off persists and blocks vmExec with an actionable message.
-    const sandboxRegion = page.getByRole('region', { name: '沙箱' })
+    const sandboxRegion = page.getByRole('region', { name: 'Linux 沙箱' })
     const sandboxSwitch = sandboxRegion.getByRole('switch')
     await expect(sandboxSwitch).toBeChecked()
     await sandboxSwitch.click()
