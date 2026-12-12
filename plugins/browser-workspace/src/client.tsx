@@ -195,13 +195,13 @@ const T = zh
       wispResetDone: '已恢复默认 Wisp 代理节点',
       meshGroup: '组网',
       tsTitle: 'Tailscale',
-      tsDesc: '加入 tailnet 后，沙箱和远程主机可以访问 tailnet 中的设备（MagicDNS 与 100.x 地址）。',
+      tsDesc: '使用 MagicDNS 名称或 100.x 地址，通过 SSH 或本地沙箱访问 tailnet 设备。',
       tsLoadingWasm: '正在加载 Tailscale…',
       tsConnect: '连接 Tailscale',
       tsSignIn: '登录',
       tsLogout: '退出登录',
-      tsAuthKeyPlaceholder: '可选：预授权密钥 tskey-auth-…',
-      tsControlPlaceholder: '可选：自定义 Control URL（默认官方）',
+      tsAuthKeyLabel: '预授权密钥',
+      tsControlLabel: '控制服务器地址',
       tsOpenLogin: '打开 Tailscale 授权页',
       tsExitTitle: 'Exit Node',
       tsExitDesc: '公网流量从所选的 tailnet 设备出去。',
@@ -210,23 +210,23 @@ const T = zh
       tsExitNone: '未选择出口节点',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
       etTitle: 'EasyTier',
-      etDesc: '经 wss:// 中继加入 EasyTier 网络后，沙箱可以访问网内地址。',
+      etDesc: '通过 WebSocket 节点加入私网，供 SSH 和本地沙箱访问。',
       etLoadingWasm: '正在加载 EasyTier…',
       etStarting: '正在连接 EasyTier 节点…',
       etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
       etLocked: '另一个标签页已占用 EasyTier 节点，请关闭其他标签页后重试。',
       etConnect: '连接 EasyTier',
       etDisconnect: '断开连接',
-      etNetworkPlaceholder: '网络名称（必填）',
-      etSecretPlaceholder: '网络密钥',
-      etPeerPlaceholder: 'WebSocket 节点地址，如 wss://relay.example.com/（多个用逗号分隔）',
-      etIpv4Placeholder: '可选：虚拟 IPv4 CIDR（如 10.144.144.10/24；留空使用 DHCP）',
-      etExitPlaceholder: '可选：出口节点 IPv4（选择 EasyTier 作为公网出口时使用，如 10.144.144.1）',
+      etNetworkLabel: '网络名称（必填）',
+      etSecretLabel: '网络密钥',
+      etPeerLabel: 'WebSocket 节点地址（必填）',
+      etIpv4Label: '虚拟 IPv4 / CIDR',
+      etExitLabel: '出口节点 IPv4',
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '启用 Linux 沙箱',
-      sandboxDescOff: '聊天与工作区文件仍可使用；Bash、Python、ffmpeg 与终端需要沙箱。',
+      sandboxDescOff: '聊天、工作区文件和 SSH 终端仍可用。本地命令和本地终端需要开启 Linux 沙箱。',
       sandboxProgress: (mb: string) => `正在准备本地 Linux · ${mb} MB`,
       sandboxDescIdle: '允许本地任务按需下载并启动 Linux。聊天和 SSH 无需下载。',
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
@@ -284,13 +284,13 @@ const T = zh
       wispResetDone: 'Restored built-in Wisp proxy',
       meshGroup: 'Private networks',
       tsTitle: 'Tailscale',
-      tsDesc: 'Once on your tailnet, the sandbox and remote hosts can reach its devices (MagicDNS names and 100.x addresses).',
+      tsDesc: 'Use MagicDNS names or 100.x addresses to reach tailnet devices from SSH or the local sandbox.',
       tsLoadingWasm: 'Loading Tailscale…',
       tsConnect: 'Connect Tailscale',
       tsSignIn: 'Sign in',
       tsLogout: 'Log out',
-      tsAuthKeyPlaceholder: 'Optional: auth key (tskey-auth-…)',
-      tsControlPlaceholder: 'Optional: custom control URL (default official)',
+      tsAuthKeyLabel: 'Auth key',
+      tsControlLabel: 'Control server URL',
       tsOpenLogin: 'Open Tailscale login',
       tsExitTitle: 'Exit Node',
       tsExitDesc: 'Public traffic leaves through the selected tailnet device.',
@@ -299,23 +299,23 @@ const T = zh
       tsExitNone: 'No exit node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
       etTitle: 'EasyTier',
-      etDesc: 'Once on an EasyTier network through a wss:// relay, the sandbox can reach its addresses.',
+      etDesc: 'Join a private network through a WebSocket peer for SSH and the local sandbox.',
       etLoadingWasm: 'Loading EasyTier…',
       etStarting: 'Connecting to EasyTier…',
       etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
       etLocked: 'EasyTier is active in another browser tab. Close the other tab to connect here.',
       etConnect: 'Connect EasyTier',
       etDisconnect: 'Disconnect',
-      etNetworkPlaceholder: 'Network name (required)',
-      etSecretPlaceholder: 'Network secret',
-      etPeerPlaceholder: 'WebSocket peer URL, e.g. wss://relay.example.com/ (comma-separated)',
-      etIpv4Placeholder: 'Optional: virtual IPv4 CIDR (e.g. 10.144.144.10/24; blank for DHCP)',
-      etExitPlaceholder: 'Optional: exit node IPv4, used when EasyTier is the internet egress (e.g. 10.144.144.1)',
+      etNetworkLabel: 'Network name (required)',
+      etSecretLabel: 'Network secret',
+      etPeerLabel: 'WebSocket peers (required)',
+      etIpv4Label: 'Virtual IPv4 / CIDR',
+      etExitLabel: 'Exit node IPv4',
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Enable Linux sandbox',
-      sandboxDescOff: 'Chat and workspace files keep working; Bash, Python, ffmpeg, and the terminal need the sandbox.',
+      sandboxDescOff: 'Chat, workspace files and the SSH terminal still work. Enable Linux for local commands and the local terminal.',
       sandboxProgress: (mb: string) => `Preparing local Linux · ${mb} MB`,
       sandboxDescIdle: 'Local tasks download and start Linux on demand. Chat and SSH do not need it.',
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
@@ -602,6 +602,9 @@ function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus |
   const dirty = trimmed !== '' && trimmed !== saved
   const saveDraft = (): void => { if (dirty && !busy) save(trimmed, T.wispSaved) }
 
+  if (prefs?.networkBackend !== 'wisp') {
+    return <Row heading={T.wispTitle} description={T.wispDesc} last={last} />
+  }
   return (
     <Row heading={T.wispTitle} description={T.wispDesc} message={message} last={last}>
       <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || prefs === null}
@@ -679,12 +682,20 @@ function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleSta
       )}
       {!isRunning ? (
         <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
-          <Input type="password" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={authKey} placeholder={T.tsAuthKeyPlaceholder}
-            onChange={(e) => { setAuthKey(e.currentTarget.value) }} />
-          <Input type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={controlURL} placeholder={T.tsControlPlaceholder}
-            onChange={(e) => { setControlURL(e.currentTarget.value) }} />
+          {status?.ipnState !== 'NeedsLogin' && !isLocked && <details style={note(false)}>
+            <summary style={{ cursor: 'pointer' }}>{zh ? 'Tailscale 高级设置' : 'Advanced Tailscale settings'}</summary>
+            <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+              <label style={field}>{T.tsAuthKeyLabel}
+                <Input type="password" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  value={authKey} placeholder="tskey-auth-…" onChange={e => setAuthKey(e.currentTarget.value)} />
+              </label>
+              <label style={field}>{T.tsControlLabel}
+                <Input type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  value={controlURL} placeholder={zh ? '默认使用 Tailscale 官方服务' : 'Tailscale by default'}
+                  onChange={e => setControlURL(e.currentTarget.value)} />
+              </label>
+            </div>
+          </details>}
           {status?.authUrl ? (
             <div>
               <a href={status.authUrl} target="_blank" rel="noopener noreferrer" style={signInLinkStyle}>
@@ -699,6 +710,7 @@ function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleSta
 }
 
 function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatus | null; setEt: (next: EasyTierStatus) => void; last?: boolean }) {
+  const [editing, setEditing] = useState(false)
   const [networkName, setNetworkName] = useState('')
   const [networkSecret, setNetworkSecret] = useState('')
   const [peers, setPeers] = useState('')
@@ -737,49 +749,55 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
               ? status.error
               : T.etDesc
 
-  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== '' && peers.trim() !== ''
+  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== '' && /[^\s,]/.test(peers)
 
   return (
-    <Row heading={T.etTitle} description={summary} message={message} last={last}>
+    <Row heading={T.etTitle} description={summary} message={editing ? null : message} last={last}>
       {isRunning ? (
         <Button variant="outline" disabled={busy || !et} onClick={() => {
           run(async () => { setStatus(await et!.stop()) })
         }}>{busy ? T.working : T.etDisconnect}</Button>
       ) : (
-        <Button variant="primary" disabled={!canConnect} onClick={() => {
-          run(async () => {
-            const peerList = peers.split(/[\s,]+/).map(s => s.trim()).filter(Boolean)
-            const exitList = exitNodes.split(/[\s,]+/).map(s => s.trim()).filter(Boolean)
-            setStatus(await et!.start({
-              networkName: networkName.trim(),
-              networkSecret,
-              peers: peerList,
-              ipv4: ipv4.trim(),
-              exitNodes: exitList,
-              encryption: true,
-            }))
-          })
-        }}>{busy ? T.working : T.etConnect}</Button>
+        <Button variant="primary" disabled={busy || !et || isUnsupported || isLocked}
+          onClick={() => setEditing(true)}>{T.etConnect}</Button>
       )}
-      {!isRunning && !isUnsupported ? (
-        <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
-          <Input type="text" aria-label={T.etNetworkPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={networkName} placeholder={T.etNetworkPlaceholder}
-            onChange={(e) => { setNetworkName(e.currentTarget.value) }} />
-          <Input type="password" aria-label={T.etSecretPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={networkSecret} placeholder={T.etSecretPlaceholder}
-            onChange={(e) => { setNetworkSecret(e.currentTarget.value) }} />
-          <Input type="url" inputMode="url" aria-label={T.etPeerPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={peers} placeholder={T.etPeerPlaceholder}
-            onChange={(e) => { setPeers(e.currentTarget.value) }} />
-          <Input type="text" aria-label={T.etIpv4Placeholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={ipv4} placeholder={T.etIpv4Placeholder}
-            onChange={(e) => { setIpv4(e.currentTarget.value) }} />
-          <Input type="text" aria-label={T.etExitPlaceholder} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-            value={exitNodes} placeholder={T.etExitPlaceholder}
-            onChange={(e) => { setExitNodes(e.currentTarget.value) }} />
+      <Modal open={editing && !isRunning} title={T.etConnect} closeLabel={T.close} onClose={() => setEditing(false)}
+        className="network-editor" contentClassName="network-editor-content"
+        footer={<>
+          <Button variant="outline" onClick={() => setEditing(false)}>{busy ? T.close : T.cancel}</Button>
+          <Button variant="primary" disabled={!canConnect} onClick={() => run(async () => {
+            const next = await et!.start({
+              networkName: networkName.trim(), networkSecret,
+              peers: peers.split(/[\s,]+/).filter(Boolean),
+              ipv4: ipv4.trim(), exitNodes: exitNodes.split(/[\s,]+/).filter(Boolean),
+              encryption: true,
+            })
+            setStatus(next)
+            if (next.running) setEditing(false)
+          })}>{busy ? T.working : T.etConnect}</Button>
+        </>}>
+        <style>{'.network-editor[role=dialog]{max-height:100%}.network-editor .network-editor-content{min-height:0;overflow:auto}'}</style>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 12 }}>
+          <label style={field}>{T.etNetworkLabel}
+            <Input data-modal-autofocus {...plainInput} value={networkName} onChange={e => setNetworkName(e.currentTarget.value)} />
+          </label>
+          <label style={field}>{T.etSecretLabel}
+            <Input {...plainInput} type="password" value={networkSecret} onChange={e => setNetworkSecret(e.currentTarget.value)} />
+          </label>
+          <label style={field}>{T.etPeerLabel}
+            <Input {...plainInput} inputMode="url" value={peers} placeholder="wss://relay.example.com/" onChange={e => setPeers(e.currentTarget.value)} />
+          </label>
+          <div style={desc}>{zh ? '多个地址用逗号分隔。' : 'Separate multiple addresses with commas.'}</div>
+          <label style={field}>{T.etIpv4Label}
+            <Input {...plainInput} value={ipv4} placeholder={zh ? '留空使用 DHCP' : 'Leave blank for DHCP'} onChange={e => setIpv4(e.currentTarget.value)} />
+          </label>
+          <label style={field}>{T.etExitLabel}
+            <Input {...plainInput} value={exitNodes} placeholder="10.144.144.1" onChange={e => setExitNodes(e.currentTarget.value)} />
+          </label>
+          <div style={desc}>{zh ? '仅在使用 EasyTier 作为公网出口时需要。' : 'Required only when EasyTier is the internet exit.'}</div>
+          {(message || status?.error) && <div role="alert" style={note(true)}>{message?.text ?? status?.error}</div>}
         </div>
-      ) : null}
+      </Modal>
     </Row>
   )
 }
@@ -857,6 +875,7 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
   }
 }
 
+const plainInput = { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }
 const field: CSSProperties = { ...note(false), display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4 }
 const hostLine = (h: RemoteHostConfig) => h.username + '@' + h.host + ':' + h.port
 const networkNames = { auto: zh ? '自动 · 私网优先' : 'Auto · private networks first', tailscale: 'Tailscale', easytier: 'EasyTier' }
@@ -903,7 +922,6 @@ function HostEditor({ initial, existing, close, saved }: {
     }, secret, authMethod === 'tailscale' ? undefined : draft.persistSecret)
     saved()
   })
-  const plain = { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }
   return <Modal open title={existing ? T.hostModalEdit : T.hostModalAdd} closeLabel={T.close} onClose={close}
     className="ssh-editor" contentClassName="ssh-editor-fields"
     footer={<>
@@ -918,7 +936,7 @@ function HostEditor({ initial, existing, close, saved }: {
       </label>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 80px', gap: 10 }}>
         <label style={field}>{zh ? '主机地址' : 'Host'}
-          <Input {...plain} value={draft.host} placeholder="dev.example.com" onChange={e => setDraft({ ...draft, host: e.currentTarget.value })} />
+          <Input {...plainInput} value={draft.host} placeholder="dev.example.com" onChange={e => setDraft({ ...draft, host: e.currentTarget.value })} />
         </label>
         <label style={field}>{zh ? '端口' : 'Port'}
           <Input value={draft.port} inputMode="numeric" onChange={e => setDraft({ ...draft, port: e.currentTarget.value })} />
@@ -926,10 +944,10 @@ function HostEditor({ initial, existing, close, saved }: {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10 }}>
         <label style={field}>{zh ? '用户名' : 'Username'}
-          <Input {...plain} value={draft.username} placeholder="alice" onChange={e => setDraft({ ...draft, username: e.currentTarget.value })} />
+          <Input {...plainInput} value={draft.username} placeholder="alice" onChange={e => setDraft({ ...draft, username: e.currentTarget.value })} />
         </label>
         <label style={field}>{zh ? '远程目录' : 'Remote directory'}
-          <Input {...plain} value={draft.workingDirectory} placeholder="~" onChange={e => setDraft({ ...draft, workingDirectory: e.currentTarget.value })} />
+          <Input {...plainInput} value={draft.workingDirectory} placeholder="~" onChange={e => setDraft({ ...draft, workingDirectory: e.currentTarget.value })} />
         </label>
       </div>
       {problem && <div role="alert" style={note(true)}>{problem}</div>}
@@ -953,7 +971,7 @@ function HostEditor({ initial, existing, close, saved }: {
       </label>}
       {authMethod === 'privateKey' && <>
         <label style={field}>{authNames.privateKey}
-          <textarea {...plain} value={draft.privateKeyPem} placeholder={credentialHint || '-----BEGIN OPENSSH PRIVATE KEY-----'} rows={3}
+          <textarea {...plainInput} value={draft.privateKeyPem} placeholder={credentialHint || '-----BEGIN OPENSSH PRIVATE KEY-----'} rows={3}
             onChange={e => setDraft({ ...draft, privateKeyPem: e.currentTarget.value })} style={{ ...selectStyle, fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }} />
         </label>
         <label style={field}>{zh ? '私钥口令（可选）' : 'Key passphrase (optional)'}

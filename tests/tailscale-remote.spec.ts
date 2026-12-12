@@ -245,7 +245,8 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
       return (await api.getPreferences()).networkBackend
     })
 
-    // 1. Egress: Wisp by default, with the Wisp server always visible and the live route spelled out.
+    await page.setViewportSize({ width: 390, height: 760 })
+    // The default exit is Wisp. Inactive server controls stay collapsed.
     const egress = page.getByRole('region', { name: '公网出口' })
     const meshes = page.getByRole('region', { name: '组网' })
     await expect(egress.getByRole('tab', { name: 'Wisp 代理' })).toHaveAttribute('aria-selected', 'true')
@@ -262,11 +263,27 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect(meshes.getByRole('button', { name: '连接 Tailscale' })).toBeVisible()
     await expect(meshes.getByRole('button', { name: '连接 EasyTier' })).toBeVisible()
 
+    await expect(meshes.getByLabel('预授权密钥')).toBeHidden()
+    await meshes.getByText('Tailscale 高级设置').click()
+    await expect(meshes.getByLabel('预授权密钥')).toBeVisible()
+    await expect(meshes.getByLabel('网络名称')).toBeHidden()
+    await meshes.getByRole('button', { name: '连接 EasyTier' }).click()
+    const connect = page.getByRole('dialog', { name: '连接 EasyTier' })
+    await expect(connect.getByRole('button', { name: '连接 EasyTier' })).toBeDisabled()
+    await connect.getByLabel('网络名称').fill('test')
+    await connect.getByLabel('WebSocket 节点地址').fill('wss://relay.example.org/')
+    await expect(connect.getByRole('button', { name: '连接 EasyTier' })).toBeEnabled()
+    await expect(connect.getByText('WebSocket 节点地址', { exact: false })).toBeVisible()
+    await expect.poll(() => connect.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await connect.getByRole('button', { name: '取消' }).click()
+
     // EasyTier selected but not connected: the UI must report the outage.
     await egress.getByRole('tab', { name: 'EasyTier' }).click()
     await expect.poll(backend).toBe('easytier')
     await expect(egress.getByText(/EasyTier 未连接，需要代理的请求将失败/)).toBeVisible()
     await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+
+    await expect(egress.getByRole('tab', { name: '自定义' })).toBeHidden()
 
     // Tailscale selected but not connected: an Exit Node row points at Private networks.
     await egress.getByRole('tab', { name: 'Tailscale' }).click()
@@ -285,6 +302,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect(sandboxSwitch).toBeChecked()
     await sandboxSwitch.click()
     await expect(sandboxSwitch).not.toBeChecked()
+    await expect(sandboxRegion).toContainText('SSH 终端')
 
     const execErr = await page.evaluate(async () => {
       const api = (window as unknown as {
