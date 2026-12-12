@@ -12,6 +12,7 @@ import { trackBoot } from './boot-progress.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+import { handleCommand } from './ssh-approval.ts'
 import { sshWorkspaces } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
 import type { RemoteHostConfig, RemoteHostSecret } from '../remote/types.ts'
@@ -262,6 +263,16 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     await api.setEasyTierPort(createAttachedEasyTierPort(ensureEasyTierWorker().worker))
   })
 
+  const ssh = sshWorkspaces(getRemoteHostStore, {
+    preferences: api.getPreferences,
+    tailscale: tailscaleApi.getStatus,
+    easytier: easytierApi.getStatus,
+    tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
+    easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
+  }, remoteWorkerUrl)
+  ctrl.onEvent(event => {
+    if (event.event === 'ssh-command') void handleCommand(ssh, event)
+  })
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
     config,
@@ -269,13 +280,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     easytier: easytierApi,
     remoteHosts: {
       ...createRemoteHostsApi(),
-      ...sshWorkspaces(getRemoteHostStore, {
-        preferences: api.getPreferences,
-        tailscale: tailscaleApi.getStatus,
-        easytier: easytierApi.getStatus,
-        tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
-        easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
-      }, remoteWorkerUrl),
+      ...ssh,
     },
     runSandboxedJs,
     onEvent: ctrl.onEvent,

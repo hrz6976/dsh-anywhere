@@ -282,6 +282,7 @@ export default defineConfig([
   // 5. Native UI plugin host entry
   {
     entry: { index: 'plugins/browser-workspace/src/index.ts' },
+    deps: { neverBundle: [/^@deepseek-ai\//, '@dsh-browser/ssh-tool'] },
     outDir: 'plugins/browser-workspace/lib',
     format: ['esm'],
     platform: 'node',

@@ -117,6 +117,20 @@ const platformPatch = [
     insert: [
       { id: 'dsh-browser-linux-runtime', name: linuxRuntimeManifest.name },
       { id: 'dsh-browser-workspace', name: pluginManifest.name },
+      {
+        id: 'preset-ssh', name: '@deepseek-ai/dsh-agent-preset',
+        config: {
+          id: 'ssh', name: 'SSH Agent', order: 3,
+          description: 'Run reviewed commands on an SSH workspace.',
+          plugins: [
+            { id: 'persona', name: '@deepseek-ai/dsh-persona', config: {
+              prefix: 'Work in the selected SSH directory with ssh_exec. Use remote shell commands for files and Git. Each command needs user approval. Never assume access to browser-local files.',
+              complete: true, includeRuntimeContext: false,
+            } },
+            { id: 'ssh-tools', name: pluginManifest.name, config: { ssh: true } },
+          ],
+        },
+      },
     ],
   },
 ]

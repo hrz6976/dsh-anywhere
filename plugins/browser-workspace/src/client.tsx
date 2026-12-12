@@ -120,6 +120,9 @@ interface BrowserApi {
     onEvent(listener: (evt: { event: string; status?: EasyTierStatus }) => void): () => void
   }
   remoteHosts?: {
+    binding(session: string): { id: string; cwd: string } | null
+    bind(session: string, id: string, signal?: AbortSignal): Promise<{ id: string; cwd: string }>
+    run(session: string, command: string, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }>
     check?(id: string, signal: AbortSignal): Promise<string>
     list(): Promise<RemoteHostConfig[]>
     save(host: RemoteHostConfig): Promise<RemoteHostConfig>
@@ -1252,7 +1255,56 @@ function DshAnywhereSection() {
 interface TaskDraftProps {
   sessionId: string
   useSessions<T>(select: (s: { byId: Record<string, { displayTitle: string; projectionValues?: { agentPreset?: string } }> }) => T): T
-  create: (workspaceId: string, prompt: string) => void
+  create: (workspaceId: string, prompt: string, preset: 'standard' | 'ssh') => void
+}
+
+function SshWorkspace({ session }: { session: string }) {
+  const ssh = api()!.remoteHosts!
+  const [target, setTarget] = useState(() => ssh.binding(session))
+  const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
+  const [open, setOpen] = useState(false)
+  const [output, setOutput] = useState('')
+  const [controller, setController] = useState<AbortController | null>(null)
+  const { busy, message, run } = useAction()
+  useEffect(() => () => controller?.abort(), [controller])
+  const close = () => { controller?.abort(); setOpen(false) }
+  const label = target ? 'SSH · ' + target.cwd : zh ? '选择 SSH 工作区' : 'Select SSH workspace'
+  const execute = (command: string) => {
+    const ac = new AbortController()
+    setController(ac)
+    run(async () => {
+      const result = await ssh.run(session, command, ac.signal)
+      setOutput(result.stdout + result.stderr || (zh ? '无输出' : 'No output'))
+    })
+  }
+  return <>
+    <Button variant="outline" onClick={() => {
+      setOpen(true)
+      run(async () => setHosts(await ssh.list()))
+    }}>{label}</Button>
+    <Modal open={open} title={label} closeLabel={T.close} onClose={close}
+      description={zh ? '命令使用远程账号权限。绑定后如需更换目标，请新建任务。' : 'Commands use your SSH account. Start a new task to change targets.'}
+      footer={<Button variant="outline" onClick={close}>{busy ? T.cancel : T.close}</Button>}>
+      {message && <p role="alert">{message.text}</p>}
+      {target ? <>
+        <p>{hosts.find(h => h.id === target.id)?.label} · {target.cwd}</p>
+        <Button variant="outline" disabled={busy} onClick={() => execute('ls -A')}>{zh ? '文件' : 'Files'}</Button>
+        <Button variant="outline" disabled={busy} onClick={() => execute('git --no-pager diff --no-ext-diff HEAD -- .')}>Git Diff</Button>
+        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '48vh', overflow: 'auto' }}>{output}</pre>
+      </> : hosts.length === 0 ? <p>{zh ? '请先在设置 → DSH Anywhere 中添加 SSH 主机。' : 'Add a host in Settings → DSH Anywhere.'}</p> : hosts.map(host =>
+        <div key={host.id} style={{ marginBottom: 12 }}>
+          <Button variant="outline" disabled={busy} onClick={() => {
+            const ac = new AbortController()
+            setController(ac)
+            run(async () => {
+              setTarget(await ssh.bind(session, host.id, ac.signal))
+              setOpen(false)
+            })
+          }}>{host.label}</Button>
+          <div style={desc}>{host.username}@{host.host}:{host.port} · {host.workingDirectory || '~'}</div>
+        </div>)}
+    </Modal>
+  </>
 }
 
 function TaskDraft({ sessionId, useSessions, create }: TaskDraftProps) {
@@ -1260,9 +1312,10 @@ function TaskDraft({ sessionId, useSessions, create }: TaskDraftProps) {
   const items = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot).items
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [prompt, setPrompt] = useState('')
+  const [preset, setPreset] = useState<'standard' | 'ssh'>('standard')
   if (source?.projectionValues?.agentPreset !== 'chat') return null
   const title = zh ? '新建 Agent 任务' : 'New Agent task'
-  const close = () => { setWorkspace(null); setPrompt('') }
+  const close = () => { setWorkspace(null); setPrompt(''); setPreset('standard') }
   return <>
     <Button variant="outline" onClick={() => {
       setPrompt(window.getSelection()?.toString().trim() ?? '')
@@ -1275,16 +1328,21 @@ function TaskDraft({ sessionId, useSessions, create }: TaskDraftProps) {
         <Button variant="primary" disabled={!prompt.trim() || !items.some(w => w.workspaceId === workspace)}
           onClick={() => {
             if (!workspace) return
-            create(workspace, prompt.trim())
+            create(workspace, prompt.trim(), preset)
             close()
           }}>{zh ? '创建草稿' : 'Create draft'}</Button>
       </>}>
       <div style={{ display: 'grid', gap: 12 }}>
         <div style={note(false)}>{zh ? '来源 · ' : 'From · '}{source.displayTitle}</div>
-        <select aria-label={zh ? '目标工作区' : 'Target workspace'} value={workspace ?? ''} style={selectStyle}
+        <select aria-label={zh ? '执行环境' : 'Execution environment'} style={selectStyle} value={preset}
+          onChange={event => setPreset(event.currentTarget.value === 'ssh' ? 'ssh' : 'standard')}>
+          <option value="standard">{zh ? '本地 Agent' : 'Local Agent'}</option>
+          <option value="ssh">SSH Agent</option>
+        </select>
+        {preset === 'ssh' ? <span style={desc}>{zh ? '在任务中选择 SSH 主机和远程目录。' : 'Select an SSH host and directory in the task.'}</span> : <select aria-label={zh ? '目标工作区' : 'Target workspace'} value={workspace ?? ''} style={selectStyle}
           onChange={event => setWorkspace(event.currentTarget.value)}>
           {items.map(w => <option key={w.workspaceId} value={w.workspaceId}>{w.title} · {w.path}</option>)}
-        </select>
+        </select>}
         <textarea rows={6} value={prompt} aria-label={zh ? '任务说明' : 'Task instructions'}
           placeholder={zh ? '输入任务说明或粘贴需要的聊天内容' : 'Enter instructions or paste the relevant parts of the chat'}
           style={{ ...selectStyle, resize: 'vertical', font: 'inherit' }} onChange={event => setPrompt(event.currentTarget.value)} />
@@ -1307,11 +1365,17 @@ export function apply(ctx: Context): void {
     name: 'settings.section.icon', id: 'dsh-anywhere',
   }, ({ size }: { size: number }) => <IconGlobeOutlineMedium size={size} />))
 
+  slots.inject('conversation.input.left', () => slots.register({
+    name: 'conversation.input.left', id: 'browser-ssh-workspace',
+  }, ({ sessionId, useSessions }: TaskDraftProps) => {
+    const preset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
+    return preset === 'ssh' ? <SshWorkspace key={sessionId} session={sessionId} /> : null
+  }))
   slots.inject('conversation.session.header.actions', () => slots.register({
     name: 'conversation.session.header.actions', id: 'browser-task-draft',
     inject: () => ({
-      create: (workspaceId: string, prompt: string) => {
-        ctx.get('uiWorkspace').startSession(workspaceId, { agentPreset: 'standard', prompt, whenDraftExists: 'append' })
+      create: (workspaceId: string, prompt: string, preset: 'standard' | 'ssh') => {
+        ctx.get('uiWorkspace').startSession(workspaceId, { agentPreset: preset, prompt, whenDraftExists: 'append' })
       },
     }),
   }, TaskDraft))

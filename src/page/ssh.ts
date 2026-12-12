@@ -72,9 +72,9 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     const current = store.getHost(id)
     if (!current || JSON.stringify(current) !== JSON.stringify(host)) throw new Error('SSH host changed during verification')
     if (!host.hostKeyFingerprint) await store.setHostPin(id, conn.hostKeyType, conn.hostKeyFingerprint)
-    const exec = (command: string, timeout = 30_000) => client.sshExec(conn.connId, cd + ' && ' + command, timeout)
+    const exec = (command: string, timeout = 30_000) => client.sshExec(conn.connId, cd + ' || exit 1\n' + command, timeout)
     const result = await exec('pwd -P')
-    const cwd = result.stdout.trimEnd()
+    const cwd = result.stdout.replace(/\r?\n$/, '')
     if (result.exitCode || !cwd.startsWith('/') || /[\r\n]/.test(cwd)) throw new Error(result.stderr || 'SSH directory unavailable')
     return { cwd, exec, close }
   } catch (err) {
@@ -128,8 +128,9 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
         return value
       } finally { ssh.close() }
     },
-    async run(session: string, command: string, signal?: AbortSignal) {
+    async run(session: string, command: string, signal?: AbortSignal, approved?: Binding) {
       const expected = await target(session)
+      if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
       const ssh = await open(expected.id, signal)
       try {
         const current = await target(session)

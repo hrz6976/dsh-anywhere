@@ -20,6 +20,7 @@ import { execaModule } from './execa.ts'
 import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
 import { HOST_TMP } from './opfs-vfs.ts'
+import { sshToolModule } from './ssh-tool.ts'
 import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
@@ -124,6 +125,7 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
     tmpdir: () => HOST_TMP,
   })
   Object.assign(workerFs.realpathSync, { native: workerFs.realpathSync })
+  table['@dsh-browser/ssh-tool'] = () => sshToolModule
   table['@dsh-browser/vm-bridge'] = () => vmBridgeModule
   // Search tools (`glob` / `grep`) spawn ripgrep via `ctx.subprocess` inside the Linux VM.
   table['@vscode/ripgrep'] = () => ripgrepModule

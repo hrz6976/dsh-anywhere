@@ -39,6 +39,7 @@ export type ControlResponse =
 
 /** Unsolicited Worker → page notifications on the control port. */
 export type ControlEvent =
+  | { readonly event: 'ssh-command'; readonly session: string; readonly command: string; readonly reply: MessagePort }
   | { readonly event: 'boot'; readonly phase: 'storage' | 'download' | 'unpack' | 'restore' | 'host'; readonly bytes?: number }
   | { readonly event: 'vm-asset'; readonly asset: 'kernel' | 'alpine'; readonly state: 'loading' | 'cached' | 'ready' | 'failed'; readonly loaded: number; readonly total: number }
   | { readonly event: 'boot-error' | 'storage-error'; readonly message: string }

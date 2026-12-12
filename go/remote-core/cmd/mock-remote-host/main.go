@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"golang.org/x/crypto/ssh"
@@ -20,7 +21,18 @@ const (
 	testPassword = "e2e-ssh-password"
 )
 
+var demo string
+
 func main() {
+	dir, err := os.MkdirTemp("", "dsh-ssh-*")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	demo = filepath.Join(dir, "demo.txt")
+	if err = os.WriteFile(demo, []byte("original\n"), 0600); err != nil {
+		panic(err)
+	}
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		panic(err)
@@ -105,18 +117,41 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 					}
 					_ = req.Reply(true, nil)
 					var exec struct{ Command string }
-					if ssh.Unmarshal(req.Payload, &exec) == nil && exec.Command == "cd '/srv/demo project' && pwd -P" {
+					_ = ssh.Unmarshal(req.Payload, &exec)
+					const cwd = "cd '/srv/demo project' || exit 1\n"
+					switch exec.Command {
+					case cwd + "pwd -P":
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
-						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
-						return
-					}
-					if exec.Command == "cd '/srv/demo project' && ls -A" {
+					case cwd + "ls -A":
 						_, _ = io.WriteString(ch, "demo.txt\n")
-						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+					case cwd + "echo changed > demo.txt", cwd + "echo denied > demo.txt":
+						text := "changed\n"
+						if exec.Command == cwd+"echo denied > demo.txt" {
+							text = "denied\n"
+						}
+						if err := os.WriteFile(demo, []byte(text), 0600); err != nil {
+							return
+						}
+					case cwd + "cat demo.txt":
+						content, err := os.ReadFile(demo)
+						if err != nil {
+							return
+						}
+						_, _ = ch.Write(content)
+					case cwd + "git --no-pager diff --no-ext-diff HEAD -- .":
+						content, err := os.ReadFile(demo)
+						if err != nil {
+							return
+						}
+						if string(content) != "original\n" {
+							_, _ = io.WriteString(ch, "-original\n+"+string(content))
+						}
+					default:
+						_, _ = io.WriteString(ch.Stderr(), "Unsupported fixture command")
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
 						return
 					}
-					_, _ = io.WriteString(ch.Stderr(), "Unsupported fixture command")
-					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 					return
 				}
 			}()

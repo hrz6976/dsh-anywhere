@@ -4,6 +4,7 @@
  * Uses a persistent browser profile per test so OPFS `FileSystemSyncAccessHandle` is enabled in
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
+import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,11 @@ const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(P
 
 interface BrowserApiWindow {
   __DSH_BROWSER__: {
+    setPreferences(prefs: { wispUrl: string; sandbox: boolean }): Promise<unknown>
+    remoteHosts: ReturnType<typeof import('../src/page/ssh.ts').sshWorkspaces> & {
+      save(host: import('../src/remote/types.ts').RemoteHostConfig): Promise<unknown>
+      setSecret(id: string, secret: { password: string }): Promise<unknown>
+    }
     vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
     writeFile(path: string, bytes: Uint8Array): Promise<unknown>
     exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
@@ -477,6 +483,7 @@ test.describe('chrome-only', () => {
     const action = page.getByRole('button', { name: '新建 Agent 任务' })
     await action.click()
     const dialog = page.getByRole('dialog', { name: '新建 Agent 任务' })
+    await dialog.getByLabel('执行环境').selectOption('ssh')
     await dialog.getByRole('button', { name: '取消' }).click()
     await expect(action).toBeVisible()
     await action.click()
@@ -541,6 +548,71 @@ test.describe('chrome-only', () => {
     } finally {
       server.closeAllConnections()
       server.close()
+    }
+  })
+
+  test('SSH Agent approves a remote command and restores the pinned workspace without Linux', async ({ page }) => {
+    const server = await startMockRemoteHost()
+    const other = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    const assets: string[] = []
+    page.on('request', r => { if (/alpine-core|unkernel|tailscale-worker|easytier-worker/.test(r.url())) assets.push(r.url()) })
+    try {
+      const result = await mockModel(page, [
+        [{ type: 'tool_use', id: 'ssh-1', name: 'ssh_exec', input: { command: 'ls -A' } }],
+        [{ type: 'tool_use', id: 'ssh-2', name: 'ssh_exec', input: { command: 'echo changed > demo.txt' } }],
+        [{ type: 'tool_use', id: 'ssh-3', name: 'ssh_exec', input: { command: 'cat demo.txt' } }],
+        [{ type: 'tool_use', id: 'ssh-4', name: 'ssh_exec', input: { command: 'echo denied > demo.txt' } }],
+        [{ type: 'text', text: 'SSH Agent finished' }],
+      ])
+      await onboard(page, 'chat')
+      await page.evaluate(async ({ port, url, pin, second }) => {
+        const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+        await api.writeFile('/workspaces/default/demo.txt', new TextEncoder().encode('local'))
+        await api.setPreferences({ wispUrl: url, sandbox: false })
+        await api.remoteHosts.save({ id: 'remote', label: 'SSH Demo', username: 'alice', host: '127.0.0.1',
+          port, hostKeyFingerprint: pin, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
+        await api.remoteHosts.setSecret('remote', { password: 'e2e-ssh-password' })
+        await api.remoteHosts.save({ id: 'other', label: 'Other host', username: 'alice', host: '127.0.0.1',
+          port: second.sshPort, hostKeyFingerprint: second.fingerprint, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
+        await api.remoteHosts.setSecret('other', { password: 'e2e-ssh-password' })
+      }, { second: other.info, port: server.info.sshPort, url: relay.url, pin: server.info.fingerprint })
+      await page.getByRole('button', { name: '聊天模式' }).first().click()
+      await page.getByText('SSH Agent', { exact: true }).last().click()
+      await page.getByRole('button', { name: '选择 SSH 工作区' }).click()
+      await page.getByRole('button', { name: 'SSH Demo', exact: true }).click()
+      const target = page.getByRole('button', { name: /SSH · .*demo project/ })
+      await expect(target).toBeVisible()
+      await send(page, 'list the remote files')
+      const approval = page.getByRole('dialog', { name: '允许远程命令？' })
+      await expect(approval).toContainText('ls -A')
+      await expect(approval).toContainText('/srv/demo project')
+      await approval.getByRole('button', { name: '允许一次' }).click()
+      for (const command of ['echo changed > demo.txt', 'cat demo.txt', 'echo denied > demo.txt']) {
+        await expect(approval).toContainText(command)
+        await approval.getByRole('button', { name: command.includes('denied') ? '拒绝' : '允许一次' }).click()
+      }
+      await page.getByText('SSH Agent finished').first().waitFor()
+      expect(result[0]?.text).toContain('demo.txt')
+      expect(result[2]?.text).toContain('changed')
+      expect(result[3]?.error).toBe(true)
+      expect(await readText(page, '/workspaces/default/demo.txt')).toBe('local')
+      const otherFile = await page.evaluate(async () => {
+        const ssh = (window as unknown as BrowserApiWindow).__DSH_BROWSER__.remoteHosts
+        await ssh.bind('second', 'other')
+        return await ssh.run('second', 'cat demo.txt')
+      })
+      expect(otherFile.stdout).toBe('original\n')
+      await target.click()
+      await page.getByRole('button', { name: 'Git Diff' }).click()
+      await expect(page.getByRole('dialog')).toContainText('+changed')
+      await page.reload()
+      await expect(target).toBeVisible()
+      expect(assets).toEqual([])
+    } finally {
+      other.close()
+      server.close()
+      await relay.close()
     }
   })
 

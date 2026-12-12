@@ -9,6 +9,7 @@
  * 4. The DeepSeek Account bridge (relay + loopback callback rewrite), see `account-bridge.ts`.
  */
 import '../shared/polyfills.ts'
+import { attachSshTools } from './ssh-tool.ts'
 import { createWorkerHost, type WorkerHost } from '#dsh-runtime/worker-host.ts'
 import '#dsh-runtime/node/builtin_modules/implemented/buffer.ts'
 import { alsCausality, runAtAsyncContextRoot } from '#dsh-runtime/node/builtin_modules/implemented/async_hooks.ts'
@@ -319,6 +320,7 @@ self.addEventListener('message', (event: MessageEvent) => {
     if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
     if (easytierPort instanceof MessagePort) attachEasyTier(easytierPort)
     controlPort = port
+    attachSshTools(port)
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)
     return
