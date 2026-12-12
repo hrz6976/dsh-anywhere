@@ -172,6 +172,15 @@ async function openWorkspaceFiles(page: Page): Promise<void> {
 }
 
 // ── Cross-engine scenarios (Chrome + WebKit iPhone 13) ───────────────────────
+test('the browser bundle offers Chat and Standard before the first turn', async ({ page }) => {
+  await onboard(page)
+  const preset = page.getByRole('button', { name: /标准模式|聊天模式/ }).first()
+  await preset.click()
+  for (const label of ['聊天模式', '标准模式']) {
+    await expect(page.getByText(label, { exact: true }).last()).toBeVisible()
+  }
+})
+
 test('boot', async ({ page }) => {
   const wheelRequests: string[] = []
   page.on('request', req => { if (req.url().includes('/wheels/')) wheelRequests.push(req.url()) })

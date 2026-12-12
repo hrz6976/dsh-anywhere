@@ -53,7 +53,7 @@ declare module '#unkernel/core/worker-serve.ts' {
   ): void
 }
 
-declare module '#unkernel/core/instance.ts' {
+declare module '#unkernel/core/create-kernel.ts' {
   import type { CreateKernelOptions, WorkerKernel } from 'unkernel/web'
   export function createKernelOn(
     platform: Record<string, unknown>,

@@ -5,7 +5,7 @@
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
 [![Live](https://img.shields.io/badge/Live-dsh--anywhere.dpsk.dev-0969da?style=flat-square)](https://dsh-anywhere.dpsk.dev/)
-[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.2.3--alpha.3-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.3.0--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
 </div>
@@ -69,10 +69,23 @@ npx -p @mercuryworkshop/wisp-js wisp-js-server
 
 ## Local Development & Self-Hosting
 
+Use Node.js 24.22.3+ on the 24.x line and pnpm 11.28.5 for the pinned Harness build.
+
 ```bash
 git submodule update --init
 npm run patch:upstream   # apply tracked patches to pinned submodules
-npm run build            # build dist/ (requires built vendor/deepseek-harness or DSH_REPO_ROOT)
+(
+  set -e
+  cd vendor/deepseek-harness
+  CI=true pnpm install --frozen-lockfile
+  pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries
+  pnpm --filter @deepseek-ai/dsh-desktop run bundle
+  pnpm exec tsx scripts/compile-referenced-projects.ts client
+  pnpm exec tsdown --config-loader native --env.DSH_BUILD_FACE client
+  pnpm run build:web
+)
+npm ci
+npm run build            # build dist/
 npm run serve            # http://127.0.0.1:4173/ (includes /_relay + /oauth/callback)
 ```
 
@@ -104,7 +117,8 @@ src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
-vendor/deepseek-harness/     git submodule pinned to dsh-v0.2.3-alpha.3 (patched via patches/)
+vendor/deepseek-harness/     git submodule pinned to dsh-v0.3.0-alpha.1 (patched via patches/)
+vendor/unkernel/             git submodule pinned to v0.3.0-261211-8c60aa6, matching the npm package
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
 
@@ -137,7 +151,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 - **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
-- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against `dsh-v0.2.3-alpha.3` (`841f76d3c`), applied via `npm run patch:upstream`.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against `dsh-v0.3.0-alpha.1` (`741a7ae1a`), applied via `npm run patch:upstream`.
 
 </details>
 

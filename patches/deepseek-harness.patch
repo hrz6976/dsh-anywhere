@@ -68,19 +68,19 @@ index b03c4b9562..dedd28bd9e 100644
    try {
      while (true) {
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-index b587f982bf..f5e9213ef8 100644
+index 220f017080..34fea29b6e 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
 +++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-@@ -105,7 +105,6 @@ export function Deliverables({
+@@ -128,7 +128,6 @@ export function Deliverables({
          <span>{t('presented.hostError')}</span>
-         <Button size="sm" onClick={() => { void reloadPresentedHost() }}>{t('presented.retry')}</Button>
+         <Button size="sm" onClick={retryPresentedHost}>{t('presented.retry')}</Button>
        </div>}
 -      {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
        <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
-         {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
+         {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
            phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/client/ui-layout/src/client/AppFrame.module.css b/packages/client/ui-layout/src/client/AppFrame.module.css
-index 9eabceee90..fb2948fefb 100644
+index 31d559158a..b17d7d8052 100644
 --- a/packages/client/ui-layout/src/client/AppFrame.module.css
 +++ b/packages/client/ui-layout/src/client/AppFrame.module.css
 @@ -6,6 +6,12 @@
@@ -104,15 +104,15 @@ index 9eabceee90..fb2948fefb 100644
    -webkit-app-region: no-drag;
  }
  
-@@ -317,6 +324,7 @@
+@@ -323,6 +330,7 @@
    inset: 0 auto 0 0;
    z-index: 71;
    box-sizing: border-box;
 +  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
    border-right: none;
-   transform: translateX(0);
+   transform: none;
    visibility: visible;
-@@ -390,7 +398,7 @@
+@@ -396,7 +404,7 @@
  
  .overlayLayer {
    position: absolute;
@@ -122,10 +122,10 @@ index 9eabceee90..fb2948fefb 100644
    pointer-events: none;
  }
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 223eb44cc4..d3d53069b7 100644
+index 6d105de8f1..6cc5f73984 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
 +++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-@@ -78,12 +78,13 @@ export function registerContextMenus(
+@@ -82,12 +82,13 @@ export function registerContextMenus(
        await directories.load()
        signal.throwIfAborted()
        const manager = directories.apps.getSnapshot()?.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
@@ -142,7 +142,7 @@ index 223eb44cc4..d3d53069b7 100644
      },
    }), 'open-in-app: Workspace context menu')
    ctx.effect(() => ctx.contextMenus.register({
-@@ -94,8 +95,8 @@ export function registerContextMenus(
+@@ -98,8 +99,8 @@ export function registerContextMenus(
        const absolutePath = resolveWorkspacePath(cwd, path)
        signal.throwIfAborted()
        return [
@@ -150,10 +150,10 @@ index 223eb44cc4..d3d53069b7 100644
 -          run: () => open(absolutePath, 'reveal') },
 +        ...paths.desktop.getSnapshot() === true ? [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
 +          run: () => open(absolutePath, 'reveal') }] : [],
-         { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), failureLabel: t('menu.copyFailed'), run: async () => {
-           await navigator.clipboard.writeText(absolutePath)
-           ctx.contextMenus.notify(t('menu.copied'), true)
-@@ -123,11 +124,13 @@ export function registerContextMenus(
+         { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
+       ]
+     },
+@@ -124,11 +125,13 @@ export function registerContextMenus(
      return [
        { id: 'sidebar', icon: { key: 'open-in-app.sidebar' }, label: t('menu.openInSidebar'), disabled: !available, run: openIn('sidebar') },
        { id: 'float', icon: { key: 'open-in-app.float' }, label: t('menu.openInFloat'), disabled: !available, run: openIn('float') },
@@ -169,9 +169,9 @@ index 223eb44cc4..d3d53069b7 100644
 +          icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
 +          disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
 +      ] : [],
-       { id: 'copyPath', icon: { key: 'open-in-app.copy' }, failureLabel: t('menu.copyFailed'), label: t('menu.copyPath'),
-         run: async () => {
-           const cwd = selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId)
+       { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
+         run: () => copy(absolutePath ?? resolveWorkspacePath(selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
+     ]
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
 index c064fb294c..56a0269939 100644
 --- a/packages/core/tools/src/json-schema.ts
@@ -186,10 +186,10 @@ index c064fb294c..56a0269939 100644
      return false
    }
 diff --git a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-index 11a6e1c787..786046b983 100644
+index a947062ec0..93d45583b0 100644
 --- a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
 +++ b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-@@ -106,6 +106,6 @@ export class ConnectorsController {
+@@ -109,6 +109,6 @@ export class ConnectorsController {
  }
  
  function statusOf(bundle: BundleInfo | undefined): ConnectorStatus {
@@ -258,12 +258,12 @@ index 788120c22d..b0d760d608 100644
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-index 15473542d4..1aba735faf 100644
+index 32ebdbfbe6..43e2be06c7 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-@@ -8,9 +8,7 @@ import { sha256, sha512 } from '@noble/hashes/sha2.js'
- import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
+@@ -10,9 +10,7 @@ import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
  import { Buffer } from 'buffer'
+ import { notAvailableError } from '../../notImplementedFail.ts'
  
 -type Hasher = (input: Uint8Array) => Uint8Array
 -
@@ -272,7 +272,7 @@ index 15473542d4..1aba735faf 100644
    sha1,
    sha256,
    sha512,
-@@ -37,25 +35,19 @@ export interface Hash {
+@@ -39,11 +37,12 @@ export interface Hash {
   * @returns the streaming hash face.
   */
  export function createHash(algorithm: string): Hash {
@@ -282,8 +282,23 @@ index 15473542d4..1aba735faf 100644
    if (hasher === undefined) {
      throw new Error(`web-preview: node:crypto.createHash("${algorithm}") is not available in the worker host`)
    }
+-  return streamingDigest(hasher)
++  return streamingDigest(hasher.create())
+ }
+
+ /**
+@@ -57,26 +56,17 @@ export function createHmac(algorithm: string, key: string | Uint8Array): Hash {
+   if (algorithm.toLowerCase() !== 'sha256') {
+     throw notAvailableError('node:crypto', `createHmac(${JSON.stringify(algorithm)})`)
+   }
+-  const secret = Buffer.from(toBytes(key))
+-  return streamingDigest(data => hmac(sha256, secret, data))
++  return streamingDigest(hmac.create(sha256, toBytes(key)))
+ }
+
+-function streamingDigest(hasher: Hasher): Hash {
 -  const chunks: Uint8Array[] = []
-+  const state = hasher.create()
++function streamingDigest(state: { update(data: Uint8Array): unknown; digest(): Uint8Array }): Hash {
    const hash: Hash = {
      update(data) {
 -      chunks.push(toBytes(data))
@@ -886,10 +901,10 @@ index eaf801ac1b..cf380a52be 100644
    return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded), profile, environment }
  }
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index 9dc53b6ee6..43ed1d0ad6 100644
+index 906ef7b577..3da531f743 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
 +++ b/packages/extensions/cordis-host-runner/src/guard.ts
-@@ -49,7 +49,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+@@ -48,7 +48,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
    try {
      return constructor.name === name
        && constructor.prototype === prototype
@@ -899,10 +914,10 @@ index 9dc53b6ee6..43ed1d0ad6 100644
      return false
    }
 diff --git a/packages/fs/fs-local/src/index.ts b/packages/fs/fs-local/src/index.ts
-index 18f5e67a73..d3f701974a 100644
+index 5133652932..57708765c5 100644
 --- a/packages/fs/fs-local/src/index.ts
 +++ b/packages/fs/fs-local/src/index.ts
-@@ -87,6 +87,8 @@ export class LocalFileSystem extends FileSystem {
+@@ -69,6 +69,8 @@ export class LocalFileSystem extends FileSystem {
      watcher.on('all', (_event, entry) => {
        if (directory || resolve(entry) === path) changed()
      })
@@ -912,31 +927,15 @@ index 18f5e67a73..d3f701974a 100644
      try {
        await once(watcher, 'ready', { signal })
 diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
-index 01fe5b9cd2..75126e23af 100644
+index 01fe5b9cd2..bfa6107a35 100644
 --- a/packages/host/directory-picker-browse/src/index.ts
 +++ b/packages/host/directory-picker-browse/src/index.ts
-@@ -181,6 +181,7 @@ async function directoryRow(
- export interface Config {
-   /** Complete-result bound of one listing level; see {@link BrowseDirectoryPicker.Config}. */
-   maxEntries: number
-+  defaultPath?: string
- }
- 
- /** The `ctx.directoryPicker` browse implementation (stable capability object per service life). */
-@@ -194,6 +195,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
-    */
-   static Config: z<Config> = z.object({
-     maxEntries: z.natural().min(1).default(1000),
-+    defaultPath: z.string(),
-   })
- 
-   private readonly browseCapability: DirectoryPickerCapability = {
-@@ -222,7 +224,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+@@ -222,7 +222,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
      if (path !== undefined && !fullyQualified(path)) {
        throw new DirectoryPickerError('directory-unreadable', path, `cannot list "${path}": not a fully qualified path`)
      }
 -    const target = resolve(path ?? home)
-+    const target = resolve(path ?? this.config.defaultPath ?? home)
++    const target = resolve(path ?? '/workspaces')
      // Stream the level (opendir, one dirent at a time) into a name-sorted
      // window of maxEntries + 1 candidates: memory stays bounded no matter how
      // many children the directory holds, the window keeps the name-sorted

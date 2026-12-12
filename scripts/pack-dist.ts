@@ -110,15 +110,12 @@ const platformPatch = [
   }),
   { id: 'subprocess', disabled: true },
   { id: 'sandbox', disabled: true },
-  { id: 'directory-picker', disabled: true },
   { id: 'feishu', config: { binDir: '/root/.dsh/bin' } },
   { id: 'wecom', config: { binDir: '/root/.dsh/bin' } },
   {
     insert: [
       { id: 'dsh-browser-linux-runtime', name: linuxRuntimeManifest.name },
       { id: 'dsh-browser-workspace', name: pluginManifest.name },
-      { id: 'directory-picker-browse', name: '@deepseek-ai/dsh-host-directory-picker-browse', config: { defaultPath: '/workspaces' } },
-      { id: 'directory-picker-browse-ui', name: '@deepseek-ai/dsh-client-ui-directory-picker-browse' },
     ],
   },
 ]

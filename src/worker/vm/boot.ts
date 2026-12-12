@@ -3,7 +3,7 @@
  *
  * The VM keeps its private root on ext4 and mounts the host's OPFS volumes over 9p.
  */
-import { createKernelOn } from '#unkernel/core/instance.ts'
+import { createKernelOn } from '#unkernel/core/create-kernel.ts'
 import { webPlatform } from '#unkernel/web/platform.ts'
 import {
   checkSupport,
