@@ -173,3 +173,11 @@ it('does not learn from aborts, redirects, or failed relays', async () => {
   expect(wispFetch).toHaveBeenCalledTimes(2)
   expect(router.learned.size).toBe(0)
 })
+
+it('never probes a known EasyTier subnet over the LAN or another mesh', async () => {
+  const nativeFetch = vi.fn()
+  const router = createHttpRouter({ pageOrigin: 'https://test.local', nativeFetch, wispFetch: nativeFetch,
+    getClient: () => null, getStatus: () => null, getBackend: () => 'wisp', easyTierCidr: () => '10.20.30.5/24' })
+  await expect(router.fetch('https://10.20.30.9')).rejects.toThrow(/EasyTier/)
+  expect(nativeFetch).not.toHaveBeenCalled()
+})

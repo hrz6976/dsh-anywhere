@@ -18,6 +18,7 @@ export interface ControlHandshake {
 
 /** Page-decided settings the Worker needs before boot. */
 export interface BrowserHostConfig {
+  readonly easyTierCidr?: string
   /**
    * Loopback origin handed to DeepSeek as the OAuth `redirect_uri` origin when the page itself is
    * not served from loopback HTTP (for example GitHub Pages or an iPhone Home Screen app).
@@ -62,6 +63,7 @@ export interface HostPreferences {
 
 /** Preferences plus the resolved Wisp endpoints the Settings UI displays. */
 export interface HostPreferencesStatus extends HostPreferences {
+  readonly networkError: string | null
   readonly effectiveWispUrl: string
   readonly defaultWispUrl: string
 }

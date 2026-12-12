@@ -39,6 +39,8 @@ export interface UnkernelEasyTierPortMessage {
 
 export interface UnkernelNetBackendMessage {
   readonly t: 'dsh-net-backend'
+  readonly wispUrl: string
+  readonly cidr: string | null
   readonly backend: VmNetworkBackend
 }
 
@@ -54,6 +56,7 @@ let easytier: { client: EasyTierWorkerClient; backend: NetBackend } | null = nul
 let egressKind: VmNetworkBackend = 'wisp'
 let wispServers: readonly string[] = []
 let wisp: NetBackend | null = null
+let savedCidr: string | null = null
 
 function setTailscalePort(port: MessagePort | null): void {
   tailscale?.backend.close?.()
@@ -80,19 +83,16 @@ function wispEgress(): NetBackend {
   return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → DSH Anywhere → Internet egress)')
 }
 
-/**
- * Public traffic leaves through the selected mesh's exit node when that mesh is connected and has
- * one; otherwise it uses Wisp. Mesh peers themselves are reached through the overlays below
- * whatever the selection is.
- */
 function egress(): NetBackend {
   if (egressKind === 'tailscale') {
     const status = tailscale?.client.status
     if (status?.ipnState === 'Running' && Boolean(status.config.exitNodeId) && tailscale) return tailscale.backend
+    return unreachableBackend('Tailscale exit node unavailable')
   }
   if (egressKind === 'easytier') {
     const status = easytier?.client.status
     if (status?.running && (status.config.exitNodes?.length ?? 0) > 0 && easytier) return easytier.backend
+    return unreachableBackend('EasyTier exit node unavailable')
   }
   return wispEgress()
 }
@@ -107,7 +107,8 @@ const easytierOverlay: Overlay = {
   backend: () => easytier?.client.status?.running ? easytier.backend : null,
   ownsName: () => false,
   ownsAddress: (address) => {
-    const cidr = easytier?.client.status?.running ? easytier.client.status.ipv4 : null
+    const status = easytier?.client.status
+    const cidr = status ? status.config.ipv4 || status.ipv4 : savedCidr
     return cidr !== null && ipv4InCidr(address, cidr)
   },
 }
@@ -162,7 +163,14 @@ serveKernel(
         return
       }
       if (isNetBackendMessage(e.data)) {
-        egressKind = e.data.backend
+        const { backend, wispUrl, cidr } = e.data
+        savedCidr = cidr
+        if (egressKind !== backend || wispServers[0] !== wispUrl) {
+          wisp?.close?.()
+          wisp = null
+          wispServers = wispUrl ? [wispUrl] : []
+          egressKind = backend
+        }
         return
       }
       handler(e.data as ToWorker)

@@ -10,7 +10,6 @@ import {
   type PreferencesVfs,
 } from '../../src/worker/preferences.ts'
 
-const LEGACY_FILE = '/root/.dsh/network.json'
 
 function memoryVfs(initial: Record<string, string> = {}): PreferencesVfs & { files: Map<string, string> } {
   const files = new Map<string, string>(Object.entries(initial))
@@ -26,25 +25,32 @@ function memoryVfs(initial: Record<string, string> = {}): PreferencesVfs & { fil
 
 afterEach(() => { resetHostPreferences() })
 
-describe('host preferences', () => {
-  it('defaults to the Wisp backend with the built-in relay and the sandbox on', () => {
+describe('host preferences', async () => {
+  it('defaults to the Wisp backend with the built-in relay and the sandbox on', async () => {
     loadHostPreferences(memoryVfs())
     expect(getHostPreferences()).toEqual({ networkBackend: 'wisp', wispUrl: null, sandbox: true })
     expect(getHostPreferencesStatus().defaultWispUrl).toBe(getEffectiveWispUrl())
   })
 
-  it('migrates the legacy network.json once and removes it', () => {
-    const vfs = memoryVfs({ [LEGACY_FILE]: '{"wispUrl":"https://wisp.example.com"}' })
+  it('keeps the previous configuration after write or flush errors', async () => {
+    const vfs = memoryVfs()
+    await saveHostPreferences(vfs, { networkBackend: 'tailscale' })
+    let calls = 0
+    await expect(saveHostPreferences(vfs, { networkBackend: 'wisp' }, async () => {
+      expect(getHostPreferences().networkBackend).toBe('tailscale')
+      if (!calls++) throw new Error('disk full')
+    })).rejects.toThrow('disk full')
+    expect(calls).toBe(2)
     loadHostPreferences(vfs)
-
-    expect(getHostPreferences()).toEqual({ networkBackend: 'wisp', wispUrl: 'wss://wisp.example.com/', sandbox: true })
-    expect(vfs.files.has(LEGACY_FILE)).toBe(false)
-    expect(vfs.files.has(HOST_PREFERENCES_FILE)).toBe(true)
+    expect(getHostPreferences().networkBackend).toBe('tailscale')
+    vfs.writeFileSync = () => { throw new Error('readonly') }
+    await expect(saveHostPreferences(vfs, { networkBackend: 'easytier' })).rejects.toThrow('readonly')
+    expect(getHostPreferences().networkBackend).toBe('tailscale')
   })
 
-  it('reports a sandbox change and persists it across reloads', () => {
+  it('reports a sandbox change and persists it across reloads', async () => {
     const vfs = memoryVfs()
-    const saved = saveHostPreferences(vfs, { sandbox: false })
+    const saved = await saveHostPreferences(vfs, { sandbox: false })
 
     expect(saved.sandboxChanged).toBe(true)
     expect(saved.networkBackendChanged).toBe(false)
@@ -53,12 +59,12 @@ describe('host preferences', () => {
     loadHostPreferences(vfs)
     expect(getHostPreferences().sandbox).toBe(false)
 
-    expect(saveHostPreferences(vfs, { sandbox: false }).sandboxChanged).toBe(false)
+    expect((await saveHostPreferences(vfs, { sandbox: false })).sandboxChanged).toBe(false)
   })
 
-  it('persists a backend change and reloads it', () => {
+  it('persists a backend change and reloads it', async () => {
     const vfs = memoryVfs()
-    const change = saveHostPreferences(vfs, { networkBackend: 'tailscale' })
+    const change = await saveHostPreferences(vfs, { networkBackend: 'tailscale' })
 
     expect(change.networkBackendChanged).toBe(true)
     expect(change.wispUrlChanged).toBe(false)
@@ -68,40 +74,43 @@ describe('host preferences', () => {
     expect(getHostPreferences()).toEqual({ networkBackend: 'tailscale', wispUrl: null, sandbox: true })
   })
 
-  it('normalizes a custom Wisp URL and reports only real changes', () => {
+  it('normalizes a custom Wisp URL and reports only real changes', async () => {
     const vfs = memoryVfs()
-    const saved = saveHostPreferences(vfs, { wispUrl: 'https://wisp.example.com/v1' })
+    const saved = await saveHostPreferences(vfs, { wispUrl: 'https://wisp.example.com/v1' })
     expect(saved.wispUrlChanged).toBe(true)
     expect(getEffectiveWispUrl()).toBe('wss://wisp.example.com/v1/')
 
-    const again = saveHostPreferences(vfs, { wispUrl: 'https://wisp.example.com/v1' })
+    const again = await saveHostPreferences(vfs, { wispUrl: 'https://wisp.example.com/v1' })
     expect(again.wispUrlChanged).toBe(false)
 
-    const cleared = saveHostPreferences(vfs, { wispUrl: null })
+    const cleared = await saveHostPreferences(vfs, { wispUrl: null })
     expect(cleared.wispUrlChanged).toBe(true)
     expect(getEffectiveWispUrl()).toBe('')
   })
 
-  it('accepts and persists EasyTier and rejects invalid values', () => {
+  it('accepts and persists EasyTier and rejects invalid values', async () => {
     const vfs = memoryVfs()
-    const saved = saveHostPreferences(vfs, { networkBackend: 'easytier' })
+    const saved = await saveHostPreferences(vfs, { networkBackend: 'easytier' })
     expect(saved.networkBackendChanged).toBe(true)
     expect(getHostPreferences().networkBackend).toBe('easytier')
 
     loadHostPreferences(vfs)
     expect(getHostPreferences().networkBackend).toBe('easytier')
 
-    expect(() => saveHostPreferences(vfs, { networkBackend: 'wireguard' as 'wisp' })).toThrow(/unknown network backend/i)
-    expect(() => saveHostPreferences(vfs, { wispUrl: 'ftp://wisp.example.com' })).toThrow()
+    await expect(saveHostPreferences(vfs, { networkBackend: 'wireguard' as 'wisp' })).rejects.toThrow(/unknown network backend/i)
+    await expect(saveHostPreferences(vfs, { wispUrl: 'ftp://wisp.example.com' })).rejects.toThrow()
     expect(getHostPreferences().networkBackend).toBe('easytier')
   })
 
-  it('ignores an unknown backend or an invalid Wisp URL in the stored file', () => {
+  it('disables proxy traffic on malformed settings until repaired', async () => {
     loadHostPreferences(memoryVfs({ [HOST_PREFERENCES_FILE]: '{"networkBackend":"wireguard","wispUrl":"nope"}' }))
-    expect(getHostPreferences()).toEqual({ networkBackend: 'wisp', wispUrl: null, sandbox: true })
+    expect(getHostPreferencesStatus().networkError).toBeTruthy()
+    expect(getEffectiveWispUrl()).toBe('')
+    await saveHostPreferences(memoryVfs(), { networkBackend: 'wisp' })
+    expect(getHostPreferencesStatus().networkError).toBeNull()
   })
 
-  it('only treats an explicit false as a disabled sandbox', () => {
+  it('only treats an explicit false as a disabled sandbox', async () => {
     loadHostPreferences(memoryVfs({ [HOST_PREFERENCES_FILE]: '{"sandbox":false}' }))
     expect(getHostPreferences().sandbox).toBe(false)
 

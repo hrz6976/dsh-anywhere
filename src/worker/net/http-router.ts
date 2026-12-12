@@ -1,6 +1,7 @@
 import type { NetworkBackendKind } from '../../shared/protocol.ts'
 import type { TailscaleStatus } from '../tailscale/protocol.ts'
 import { isLoopbackHost, isTailnetHost } from './address.ts'
+import { ipv4InCidr } from '../easytier/protocol.ts'
 import { PROXY_ORIGINS } from './http-routes.ts'
 
 /** True for loopback, RFC1918, link-local, CGNAT, and IPv6 local addresses that must stay on the client. */
@@ -31,6 +32,7 @@ interface Routes {
   getClient(): { fetch: typeof fetch } | null
   getStatus(): TailscaleStatus | null
   getBackend(): NetworkBackendKind
+  easyTierCidr?(): string | null
   ready?(signal?: AbortSignal | null): Promise<void>
 }
 
@@ -50,6 +52,11 @@ export function createHttpRouter(deps: Routes) {
     const status = deps.getStatus()
     const ts = deps.getClient()
     const privateHost = isTailnetHost(url.hostname, status?.netMap ?? null)
+    const cidr = deps.easyTierCidr?.()
+    if (cidr && ipv4InCidr(url.hostname, cidr)) {
+      if (privateHost) throw new TypeError('Ambiguous private network')
+      throw new TypeError('EasyTier HTTP is unavailable')
+    }
     if (!privateHost && isLocalOrPrivateHost(url.hostname)) return direct(input, init)
 
     const method = (init?.method ?? request?.method ?? 'GET').toUpperCase()

@@ -50,9 +50,13 @@ const wisp = createWispTransport({
   loadWasm: () => nativeFetch(new URL(`../vm/epoxy.wasm${self.location.search}`, self.location.href)),
 })
 let tailscale: TailscaleWorkerClient | null = null
+let easytier: EasyTierWorkerClient | null = null
+let savedCidr: string | null = null
+const easyTierCidr = () => easytier?.status ? easytier.status.config.ipv4 || easytier.status.ipv4 : savedCidr
 let imageUrl: URL | undefined
 const http = createHttpRouter({
   nativeFetch, wispFetch: wisp.fetch, pageOrigin: self.location.origin,
+  easyTierCidr,
   getClient: () => tailscale,
   getStatus: () => tailscale?.status ?? null,
   getBackend: () => getHostPreferencesStatus().networkBackend,
@@ -91,6 +95,8 @@ function attachTailscale(port: MessagePort): void {
 
 function attachEasyTier(port: MessagePort): void {
   const client = new EasyTierWorkerClient(port)
+  easytier?.close()
+  easytier = client
   setVmEasyTierClient(client)
 }
 
@@ -123,6 +129,7 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
     loadHostPreferences(disk)
     wisp.setWispUrl(getEffectiveWispUrl())
     setVmStore(disk)
+    setVmNetworkBackend(getHostPreferencesStatus().networkBackend, easyTierCidr())
     return disk
   } catch (error) {
     await disk.close().catch(() => {})
@@ -150,20 +157,22 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       resetHostPreferences()
       wisp.setWispUrl(getEffectiveWispUrl())
       http.learned.clear()
+      savedCidr = null
+      setVmNetworkBackend('wisp', null)
       await resetLinuxVmData()
       await disk.clear()
       return { reset: true, backend: disk.backend }
     case 'getPreferences':
       return getHostPreferencesStatus()
     case 'setPreferences': {
-      const { preferences, networkBackendChanged, wispUrlChanged, sandboxChanged } = saveHostPreferences(
+      const { preferences, networkBackendChanged, wispUrlChanged, sandboxChanged } = await saveHostPreferences(
         requireVfs() as unknown as PreferencesVfs,
         req.payload ?? {},
+        () => disk.flush(),
       )
-      await disk.flush()
       if (wispUrlChanged) wisp.setWispUrl(getEffectiveWispUrl())
-      if (networkBackendChanged) {
-        setVmNetworkBackend(preferences.networkBackend)
+      if (networkBackendChanged || wispUrlChanged) {
+        setVmNetworkBackend(preferences.networkBackend, easyTierCidr())
       }
       if (sandboxChanged && !preferences.sandbox) await stopLinuxVm()
       return getHostPreferencesStatus()
@@ -304,6 +313,8 @@ self.addEventListener('message', (event: MessageEvent) => {
 
   if (isControlHandshake(data)) {
     const { port, config, tailscalePort, easytierPort } = data
+    savedCidr = config.easyTierCidr ?? null
+    setVmNetworkBackend(getHostPreferencesStatus().networkBackend, savedCidr)
     setVmMemoryMiB(data.memoryMiB)
     if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
     if (easytierPort instanceof MessagePort) attachEasyTier(easytierPort)

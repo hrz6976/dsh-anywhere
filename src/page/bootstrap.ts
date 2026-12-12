@@ -374,11 +374,12 @@ if (activeHost.kind === 'remote') {
     overlays = (await chooseWorkerHostSource({ image })).overlays
   }
 
-  const config = resolveHostConfig()
-  const [autoStartTailscale, autoStartEasyTier] = await Promise.all([
+  const [autoStartTailscale, autoStartEasyTier, savedEasyTier] = await Promise.all([
     shouldStartMesh('tailscale'),
     browserSupportsJspi() && shouldStartMesh('easytier'),
+    savedNode('easytier'),
   ])
+  const config = { ...resolveHostConfig(), easyTierCidr: savedEasyTier?.ipv4 }
   let tailscaleAttachedToHost = autoStartTailscale
   const initialTailscalePort = autoStartTailscale
     ? (() => {

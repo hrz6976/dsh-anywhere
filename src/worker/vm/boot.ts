@@ -83,9 +83,11 @@ async function sendEasyTierPort(w: Worker): Promise<void> {
 }
 
 /** Point the VM's public egress at Wisp, Tailscale, or EasyTier without restarting it. */
-export function setVmNetworkBackend(backend: VmNetworkBackend): void {
+let storedCidr: string | null = null
+export function setVmNetworkBackend(backend: VmNetworkBackend, cidr: string | null = storedCidr): void {
+  storedCidr = cidr
   if (kernelWorker === null) return
-  const msg: UnkernelNetBackendMessage = { t: 'dsh-net-backend', backend }
+  const msg: UnkernelNetBackendMessage = { t: 'dsh-net-backend', backend, wispUrl: getEffectiveWispUrl(), cidr }
   kernelWorker.postMessage(msg)
 }
 

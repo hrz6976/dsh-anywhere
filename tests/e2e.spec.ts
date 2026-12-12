@@ -142,7 +142,8 @@ async function selectDefaultWorkspace(page: Page): Promise<void> {
 }
 
 async function send(page: Page, text: string): Promise<void> {
-  await selectDefaultWorkspace(page)
+  // Workspace controls can briefly mount before the Chat projection arrives.
+  if (await page.getByRole('button', { name: '标准模式' }).first().isVisible()) await selectDefaultWorkspace(page)
   const editor = page.locator('[data-composer-input]')
   await expect(editor).toBeEditable()
   await editor.click()

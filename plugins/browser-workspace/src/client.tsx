@@ -109,6 +109,7 @@ interface AssetEvent { event: 'vm-asset'; asset: 'kernel' | 'alpine'; state: 'ca
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
 interface HostPreferencesStatus {
+  networkError: string | null
   networkBackend: NetworkBackendKind
   wispUrl: string | null
   effectiveWispUrl: string
@@ -184,17 +185,17 @@ const T = zh
       dataGroup: '数据',
       egressGroup: '公网出口',
       egressTitle: '出口',
-      egressDesc: '浏览器能直接访问的请求总是直连。沙箱的网络流量，以及浏览器无法直连的请求（例如不支持跨域的 API），从这里选择的出口出去。',
+      egressDesc: '浏览器优先直连。内置代理列表、需要代理的只读请求和沙箱公网连接使用所选出口。出口不可用时不会切换到其他代理。',
       egressWisp: 'Wisp 代理',
       egressTailscale: 'Tailscale',
       egressEasytier: 'EasyTier',
       routeWisp: (server: string) => `当前经 Wisp 代理（${server}）。`,
-      routeTsOffline: 'Tailscale 未连接，当前仍经 Wisp 代理。请在下方「组网」中连接 Tailscale。',
-      routeTsNoExit: '尚未选择 Exit Node，当前仍经 Wisp 代理。',
+      routeTsOffline: 'Tailscale 未连接，需要代理的请求将失败。请在下方「组网」中连接 Tailscale。',
+      routeTsNoExit: '尚未选择 Exit Node，需要代理的请求将失败。',
       routeTsExit: (name: string) => `当前经 Tailscale Exit Node ${name}。`,
-      routeEtOffline: 'EasyTier 未连接，当前仍经 Wisp 代理。请在下方「组网」中连接 EasyTier。',
-      routeEtNoExit: 'EasyTier 未设置出口节点，当前仍经 Wisp 代理。在下方 EasyTier 中填写出口节点后重新连接。',
-      routeEtExit: (ip: string) => `沙箱经 EasyTier 出口节点 ${ip}；浏览器无法直连的请求仍经 Wisp 代理。`,
+      routeEtOffline: 'EasyTier 未连接，需要代理的请求将失败。请在下方「组网」中连接 EasyTier。',
+      routeEtNoExit: 'EasyTier 未设置出口节点，需要代理的请求将失败。在下方 EasyTier 中填写出口节点后重新连接。',
+      routeEtExit: (ip: string) => `沙箱经 EasyTier 出口节点 ${ip}。浏览器暂不支持通过 EasyTier 代理 HTTP。`,
       wispServerDefault: '默认节点',
       wispServerLocal: '本机',
       wispTitle: 'Wisp 代理服务器',
@@ -219,7 +220,7 @@ const T = zh
       tsExitDesc: '公网流量从所选的 tailnet 设备出去。',
       tsExitOffline: '在下方「组网」中连接 Tailscale 后选择。',
       tsExitNoneAvailable: '当前 tailnet 没有在线的 Exit Node。在一台设备上运行 tailscale set --advertise-exit-node，并在 Tailscale 管理后台批准。',
-      tsExitNone: '不使用（经 Wisp 代理）',
+      tsExitNone: '未选择出口节点',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
       etTitle: 'EasyTier',
       etDesc: '经 wss:// 中继加入 EasyTier 网络后，沙箱可以访问网内地址。',
@@ -278,17 +279,17 @@ const T = zh
       dataGroup: 'Data',
       egressGroup: 'Internet egress',
       egressTitle: 'Exit through',
-      egressDesc: 'Requests the browser can make itself always go direct. Sandbox traffic, and requests the browser cannot make (such as APIs without CORS), leave through the exit chosen here.',
+      egressDesc: 'The browser tries direct access first. Preset origins, blocked reads and sandbox traffic use the selected exit. If unavailable, requests fail.',
       egressWisp: 'Wisp proxy',
       egressTailscale: 'Tailscale',
       egressEasytier: 'EasyTier',
       routeWisp: (server: string) => `Now using the Wisp proxy (${server}).`,
-      routeTsOffline: 'Tailscale is not connected, so the Wisp proxy is used. Connect it under Private networks below.',
-      routeTsNoExit: 'No Exit Node selected, so the Wisp proxy is used.',
+      routeTsOffline: 'Tailscale is not connected, so requests requiring a proxy will fail. Connect it under Private networks below.',
+      routeTsNoExit: 'No Exit Node selected, so requests requiring a proxy will fail.',
       routeTsExit: (name: string) => `Now using the Tailscale Exit Node ${name}.`,
-      routeEtOffline: 'EasyTier is not connected, so the Wisp proxy is used. Connect it under Private networks below.',
-      routeEtNoExit: 'EasyTier has no exit node set, so the Wisp proxy is used. Add one under EasyTier below and reconnect.',
-      routeEtExit: (ip: string) => `Sandbox traffic uses the EasyTier exit node ${ip}; requests the browser cannot make still use the Wisp proxy.`,
+      routeEtOffline: 'EasyTier is not connected, so requests requiring a proxy will fail. Connect it under Private networks below.',
+      routeEtNoExit: 'EasyTier has no exit node set, so requests requiring a proxy will fail. Add one under EasyTier below and reconnect.',
+      routeEtExit: (ip: string) => `Sandbox traffic uses the EasyTier exit node ${ip}. Browser HTTP over EasyTier is unavailable.`,
       wispServerDefault: 'built-in server',
       wispServerLocal: 'this machine',
       wispTitle: 'Wisp proxy server',
@@ -313,7 +314,7 @@ const T = zh
       tsExitDesc: 'Public traffic leaves through the selected tailnet device.',
       tsExitOffline: 'Connect Tailscale under Private networks below, then pick one.',
       tsExitNoneAvailable: 'No Exit Node is online in this tailnet. Run tailscale set --advertise-exit-node on a device and approve it in the Tailscale admin console.',
-      tsExitNone: 'None (use the Wisp proxy)',
+      tsExitNone: 'No exit node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
       etTitle: 'EasyTier',
       etDesc: 'Once on an EasyTier network through a wss:// relay, the sandbox can reach its addresses.',
@@ -543,27 +544,23 @@ const peerLabel = (peer: TailscalePeer): string => `${peer.name || peer.hostName
 type WispMode = 'default' | 'local' | 'custom'
 const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
 
-/**
- * Where public traffic leaves right now. Mirrors the host's rule (`unkernel-worker.ts` `egress()`,
- * `tailscale-fetch.ts`): the selected mesh's exit node when that mesh is connected and has one,
- * otherwise Wisp. EasyTier carries only sandbox traffic; the browser's own blocked requests stay on Wisp.
- */
-function egressRoute(prefs: HostPreferencesStatus, ts: TailscaleStatus | null, et: EasyTierStatus | null): { text: string; fallback: boolean } {
+function egressRoute(prefs: HostPreferencesStatus, ts: TailscaleStatus | null, et: EasyTierStatus | null): { text: string; unavailable: boolean } {
+  if (prefs.networkError) return { text: (zh ? '网络配置读取失败，请重新选择出口。' : 'Could not read network settings. Select an exit again. ') + prefs.networkError, unavailable: true }
   if (prefs.networkBackend === 'tailscale') {
-    if (!tsRunning(ts)) return { text: T.routeTsOffline, fallback: true }
+    if (!tsRunning(ts)) return { text: T.routeTsOffline, unavailable: true }
     const exit = ts?.netMap?.peers.find(p => p.id === ts.config.exitNodeId)
-    if (!ts?.config.exitNodeId) return { text: T.routeTsNoExit, fallback: true }
-    return { text: T.routeTsExit(exit ? peerLabel(exit) : ts.config.exitNodeId), fallback: false }
+    if (!ts?.config.exitNodeId) return { text: T.routeTsNoExit, unavailable: true }
+    return { text: T.routeTsExit(exit ? peerLabel(exit) : ts.config.exitNodeId), unavailable: false }
   }
   if (prefs.networkBackend === 'easytier') {
-    if (et?.running !== true) return { text: T.routeEtOffline, fallback: true }
+    if (et?.running !== true) return { text: T.routeEtOffline, unavailable: true }
     const exits = et.config.exitNodes ?? []
-    if (exits.length === 0) return { text: T.routeEtNoExit, fallback: true }
-    return { text: T.routeEtExit(exits.join(', ')), fallback: false }
+    if (exits.length === 0) return { text: T.routeEtNoExit, unavailable: true }
+    return { text: T.routeEtExit(exits.join(', ')), unavailable: false }
   }
   const mode = wispMode(prefs.wispUrl)
   const server = mode === 'default' ? T.wispServerDefault : mode === 'local' ? T.wispServerLocal : prefs.effectiveWispUrl
-  return { text: T.routeWisp(server), fallback: false }
+  return { text: T.routeWisp(server), unavailable: false }
 }
 
 function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; ts: TailscaleStatus | null; et: EasyTierStatus | null }) {
@@ -572,7 +569,7 @@ function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | 
   return (
     <Row heading={T.egressTitle} message={message} description={<>
       {T.egressDesc}
-      {route ? <div role="note" style={{ ...note(false), marginTop: 4, color: route.fallback ? 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary))' : 'var(--dsw-alias-label-secondary)' }}>{route.text}</div> : null}
+      {route ? <div role="note" style={{ ...note(false), marginTop: 4, color: route.unavailable ? 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary))' : 'var(--dsw-alias-label-secondary)' }}>{route.text}</div> : null}
     </>}>
       <SegmentedControl id="dsh-browser-egress" label={T.egressTitle} value={prefs?.networkBackend ?? 'wisp'}
         disabled={busy || prefs === null}

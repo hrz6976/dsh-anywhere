@@ -50,30 +50,61 @@ export function unreachableBackend(reason: string): NetBackend {
 export function routedBackend(options: { egress: () => NetBackend; overlays: readonly Overlay[] }): NetBackend {
   const { egress: currentEgress, overlays } = options
 
-  const forAddress = (host: string): NetBackend => {
-    if (isEgressSyntheticAddress(host)) return currentEgress()
-    for (const overlay of overlays) {
-      if (overlay.ownsAddress(host)) return overlay.backend() ?? unreachableBackend(`overlay for ${host} is not connected`)
+  // Each Wisp instance starts allocating at 198.18.0.1. Never reuse a guest
+  // address after the relay changes, even if the guest has cached it.
+  const byName = new Map<string, string>()
+  const aliases = new Map<string, string>()
+  let next = 1
+  let previous: NetBackend | undefined
+  const egress = () => {
+    const backend = currentEgress()
+    if (previous !== backend) {
+      byName.clear()
+      aliases.clear()
+      previous = backend
     }
-    return currentEgress()
+    return backend
   }
-
+  const owner = (host: string): NetBackend | null => {
+    const matches = overlays.filter(o => o.ownsName(host) || o.ownsAddress(host))
+    if (matches.length > 1) return unreachableBackend('Ambiguous private network for ' + host)
+    return matches.length ? matches[0]!.backend() ?? unreachableBackend('Network for ' + host + ' is not connected') : null
+  }
+  const route = (addr: { host: string; port: number }) => {
+    if (!isEgressSyntheticAddress(addr.host)) return { backend: owner(addr.host) ?? egress(), addr }
+    const backend = egress()
+    const alias = aliases.get(addr.host)
+    if (!alias || owner(alias)) return { backend: unreachableBackend('Stale synthetic address'), addr }
+    return { backend, addr: { ...addr, host: alias } }
+  }
   return {
-    connect: (addr, ev) => forAddress(addr.host).connect(addr, ev),
+    connect(addr, ev) {
+      const target = route(addr)
+      return target.backend.connect(target.addr, ev)
+    },
     udp(addr, ev) {
-      const backend = forAddress(addr.host)
-      if (backend.udp) return backend.udp(addr, ev)
+      const target = route(addr)
+      if (target.backend.udp) return target.backend.udp(target.addr, ev)
       return unreachableBackend('UDP is not supported on this route').udp!(addr, ev)
     },
-    lookup(name) {
-      for (const overlay of overlays) {
-        const backend = overlay.backend()
-        if (backend !== null && overlay.ownsName(name)) return backend.lookup(name)
-      }
-      return currentEgress().lookup(name)
+    async lookup(name) {
+      const overlay = owner(name)
+      if (overlay) return overlay.lookup(name)
+      const backend = egress()
+      const addresses = await backend.lookup(name)
+      if (addresses.length !== 1 || !isEgressSyntheticAddress(addresses[0]!)) return addresses
+      if (backend !== egress()) throw notFound(name, 'egress changed')
+      const cached = byName.get(name)
+      if (cached) return [cached]
+      if (next >= 131072) throw notFound(name, 'synthetic address pool exhausted')
+      const ip = `198.${18 + (next >> 16)}.${(next >> 8) & 255}.${next & 255}`
+      next++
+      byName.set(name, ip)
+      aliases.set(ip, name)
+      return [ip]
     },
     close() {
-      currentEgress().close?.()
+      previous?.close?.()
     },
   }
 }

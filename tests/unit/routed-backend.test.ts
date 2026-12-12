@@ -54,25 +54,27 @@ describe('routedBackend', () => {
     const state = { backend: ts as NetBackend | null, netMap }
     const net = routedBackend({ egress: () => wisp, overlays: [tailscaleLikeOverlay(state)] })
 
-    expect(await net.lookup('github.com')).toEqual(['198.18.0.5'])
+    expect(await net.lookup('github.com')).toEqual(['198.18.0.1'])
     expect(await net.lookup('devbox')).toEqual(['100.64.0.42'])
     expect(await net.lookup('devbox.tail1234.ts.net')).toEqual(['100.64.0.42'])
     // Single-label names that are not netmap peers stay on the egress.
-    expect(await net.lookup('localhost')).toEqual(['198.18.0.5'])
+    expect(await net.lookup('localhost')).toEqual(['198.18.0.2'])
 
-    net.connect({ host: '198.18.0.5', port: 443 }, noopEvents)
+    net.connect({ host: '198.18.0.1', port: 443 }, noopEvents)
     net.connect({ host: '100.64.0.42', port: 22 }, noopEvents)
     net.udp!({ host: '100.64.0.42', port: 53 }, { onMessage() {}, onClose() {} })
-    expect(wisp.connects).toEqual(['198.18.0.5:443'])
+    expect(wisp.connects).toEqual(['github.com:443'])
     expect(ts.connects).toEqual(['100.64.0.42:22', 'udp:100.64.0.42:53'])
   })
 
-  it('falls back to the egress while the overlay is down, and refuses its addresses', async () => {
+  it('refuses names and addresses while the owning overlay is offline', async () => {
     const wisp = fakeBackend('wisp', ['198.18.0.9'])
     const state = { backend: null as NetBackend | null, netMap }
     const net = routedBackend({ egress: () => wisp, overlays: [tailscaleLikeOverlay(state)] })
 
-    expect(await net.lookup('devbox')).toEqual(['198.18.0.9'])
+    await expect(net.lookup('devbox')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+    await expect(net.lookup('offline.ts.net')).rejects.toThrow()
+    expect(wisp.lookup).not.toHaveBeenCalled()
     const closed = await new Promise<Error | null>((resolve) => {
       net.connect({ host: '100.64.0.42', port: 22 }, { ...noopEvents, onClose: resolve })
     })
@@ -92,7 +94,7 @@ describe('routedBackend', () => {
     let egress: NetBackend = wisp
     const net = routedBackend({ egress: () => egress, overlays: [tailscaleLikeOverlay(state)] })
 
-    expect(await net.lookup('example.com')).toEqual(['198.18.0.5'])
+    expect(await net.lookup('example.com')).toEqual(['198.18.0.1'])
     net.connect({ host: '93.184.216.34', port: 443 }, noopEvents)
     expect(wisp.connects).toEqual(['93.184.216.34:443'])
 
@@ -102,11 +104,24 @@ describe('routedBackend', () => {
     net.connect({ host: '93.184.216.34', port: 443 }, noopEvents)
     expect(exit.connects).toEqual(['93.184.216.34:443'])
 
-    // Synthetic Wisp addresses follow the currently selected egress; switching backends does not
-    // keep a stale Wisp route (already-open VM connections fail and the guest re-resolves).
-    net.connect({ host: '198.18.0.5', port: 443 }, noopEvents)
+    // Retired synthetic addresses must never be delivered to the new exit.
+    net.connect({ host: '198.18.0.1', port: 443 }, noopEvents)
     expect(wisp.connects).toEqual(['93.184.216.34:443'])
-    expect(exit.connects).toEqual(['93.184.216.34:443', '198.18.0.5:443'])
+    expect(exit.connects).toEqual(['93.184.216.34:443'])
+  })
+
+  it('keeps synthetic names distinct across relay replacements', async () => {
+    const a = fakeBackend('a', ['198.18.0.1'])
+    const b = fakeBackend('b', ['198.18.0.1'])
+    let relay = a
+    const net = routedBackend({ egress: () => relay, overlays: [] })
+    const [first] = await net.lookup('one.example')
+    relay = b
+    const [second] = await net.lookup('two.example')
+    expect(first).not.toBe(second)
+    net.connect({ host: first!, port: 80 }, noopEvents)
+    net.connect({ host: second!, port: 80 }, noopEvents)
+    expect(b.connects).toEqual(['two.example:80'])
   })
 
   it('unreachableBackend fails lookups with ENOTFOUND', async () => {
@@ -123,7 +138,7 @@ describe('routedBackend', () => {
     const easytierOverlay: Overlay = {
       backend: () => etState.backend,
       ownsName: () => false,
-      ownsAddress: ip => etState.backend !== null && etState.ipv4 !== null && ipv4InCidr(ip, etState.ipv4),
+      ownsAddress: ip => etState.ipv4 !== null && ipv4InCidr(ip, etState.ipv4),
     }
 
     let egress: NetBackend = wisp
@@ -132,15 +147,16 @@ describe('routedBackend', () => {
     // Overlay peer IP routes to EasyTier even while public egress is Wisp.
     net.connect({ host: '10.144.144.20', port: 8080 }, noopEvents)
     // Wisp synthetic 198.18.0.0/15 and non-overlay IPs stay on Wisp egress.
-    net.connect({ host: '198.18.0.7', port: 443 }, noopEvents)
+    const [relayIp] = await net.lookup('public.example')
+    net.connect({ host: relayIp!, port: 443 }, noopEvents)
     net.connect({ host: '10.0.0.5', port: 80 }, noopEvents)
     expect(et.connects).toEqual(['10.144.144.20:8080'])
-    expect(wisp.connects).toEqual(['198.18.0.7:443', '10.0.0.5:80'])
+    expect(wisp.connects).toEqual(['public.example:443', '10.0.0.5:80'])
 
-    // Disconnecting EasyTier stops claiming the private CIDR, so egress takes over cleanly.
+    // A disconnected network keeps ownership of its known addresses.
     etState.backend = null
     net.connect({ host: '10.144.144.20', port: 8081 }, noopEvents)
-    expect(wisp.connects).toEqual(['198.18.0.7:443', '10.0.0.5:80', '10.144.144.20:8081'])
+    expect(wisp.connects).toEqual(['public.example:443', '10.0.0.5:80'])
 
     // Switching egress to EasyTier routes all traffic to EasyTier (or unreachable when down).
     egress = et

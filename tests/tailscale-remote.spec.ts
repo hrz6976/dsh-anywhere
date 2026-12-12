@@ -415,16 +415,16 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     await expect(meshes.getByRole('button', { name: '连接 Tailscale' })).toBeVisible()
     await expect(meshes.getByRole('button', { name: '连接 EasyTier' })).toBeVisible()
 
-    // EasyTier selected but not connected: the route says Wisp is still used.
+    // EasyTier selected but not connected: the UI must report the outage.
     await egress.getByRole('tab', { name: 'EasyTier' }).click()
     await expect.poll(backend).toBe('easytier')
-    await expect(egress.getByText(/EasyTier 未连接，当前仍经 Wisp 代理/)).toBeVisible()
+    await expect(egress.getByText(/EasyTier 未连接，需要代理的请求将失败/)).toBeVisible()
     await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
 
     // Tailscale selected but not connected: an Exit Node row points at Private networks.
     await egress.getByRole('tab', { name: 'Tailscale' }).click()
     await expect.poll(backend).toBe('tailscale')
-    await expect(egress.getByText(/Tailscale 未连接，当前仍经 Wisp 代理/)).toBeVisible()
+    await expect(egress.getByText(/Tailscale 未连接，需要代理的请求将失败/)).toBeVisible()
     await expect(egress.getByText('Exit Node', { exact: true })).toBeVisible()
     await expect(egress.getByText('在下方「组网」中连接 Tailscale 后选择。')).toBeVisible()
 
