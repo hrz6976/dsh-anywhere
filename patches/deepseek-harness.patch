@@ -952,6 +952,24 @@ index e3dfede704..8c1a648bc9 100644
    } catch {
      return false
    }
+diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
+index 6fbbf62728..17d94765ed 100644
+--- a/packages/bundle/web-app/cordis.patch.yml
++++ b/packages/bundle/web-app/cordis.patch.yml
+@@ -705,6 +705,13 @@
+ - id: tool-web
+   disabled: true
+
++# An interrupted browser request may have been delivered. Respect explicit profile overrides.
++- id: llm-deepseek
++  config:
++    retryPolicy:
++      mode: normal
++      retryableCodes: [RATE_LIMIT, SERVER]
++
+ # The preset selection registry. The shipped preset declarations follow as
+ # separate patch files under `presets/`, listed after this file in
+ # `package.json` `dsh.bundle.patch`.
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 index 9ba7c151c0..22486e3444 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx

@@ -495,7 +495,7 @@ test.describe('chrome-only', () => {
     expect(results).toHaveLength(0)
   })
 
-  test('default Chat never replays an interrupted main POST', async ({ page }) => {
+  for (const existing of [false, true]) test(`default Chat never replays an interrupted main POST (existing profile: ${existing})`, async ({ page }) => {
     const received: string[] = []
     const server = createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*')
@@ -512,6 +512,14 @@ test.describe('chrome-only', () => {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     try {
       const port = (server.address() as { port: number }).port
+      if (existing) {
+        await page.goto('/')
+        await page.waitForFunction(() => '__ModuleLoader__' in window)
+        await page.evaluate(async () => {
+          const api = (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__
+          await api.writeFile('/root/.dsh/profiles/web/cordis.patch.yml', new TextEncoder().encode('[]\n'))
+        })
+      }
       await mockModel(page, [[{ type: 'text', text: 'aux' }]])
       await onboard(page, 'chat')
       await page.getByText('更多').last().click()
@@ -524,6 +532,7 @@ test.describe('chrome-only', () => {
       await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
       await page.reload()
       await page.locator('[data-composer-input]').waitFor()
+      await expect(page.getByRole('button', { name: '聊天模式' }).first()).toBeVisible()
       await send(page, 'ambiguous delivery')
       await expect.poll(() => received.length).toBeGreaterThan(0)
       await page.waitForTimeout(20_000)

@@ -152,8 +152,6 @@ try {
   packResult = packVfsImage({
     root: '/opt/dsh',
     profile: 'web',
-    // Keep provider settings editable. A lost response may already have been billed.
-    profilePatch: [{ id: 'llm-deepseek', config: { retryPolicy: { mode: 'normal', retryableCodes: ['RATE_LIMIT', 'SERVER'] } } }],
     roster: [...rosterSet],
     emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {
       const target = join(DIST_DIR, 'plugins', packageName, 'assets', assetPath)
