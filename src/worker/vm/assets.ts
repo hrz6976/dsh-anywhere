@@ -1,3 +1,4 @@
+import { fetchAsset } from './fetch-asset.ts'
 // The kernel and the base distro are immutable. Cache complete responses across app builds,
 // then let unkernel read the local distro Blob (including its HTTP-style Range probes).
 import { VM_ASSET_CACHE, type ControlEvent } from '../../shared/protocol.ts'
@@ -19,7 +20,7 @@ export async function loadVmAsset(
   const notify = (loaded: number, state: VmAssetProgress['state']) =>
     report({ event: 'vm-asset', asset, state, loaded, total: size })
   notify(0, 'loading')
-  const response = await fetch(url, { cache: 'force-cache' })
+  const response = await fetchAsset(url, { cache: 'force-cache' })
   if (!response.ok || !response.body) throw new Error(`Failed to load ${asset}: HTTP ${response.status}`)
   let loaded = 0
   let last = -Infinity

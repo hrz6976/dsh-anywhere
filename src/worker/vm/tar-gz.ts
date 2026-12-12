@@ -1,3 +1,4 @@
+import { fetchAsset } from './fetch-asset.ts'
 /**
  * Streaming gzipped POSIX/ustar tar extractor shared by host WASM capability modules
  * (LibreOffice and FFmpeg on-demand fonts).
@@ -92,7 +93,7 @@ export async function readTarGzArchive(url: string, tracker?: DownloadProgressTr
     }
   }
   try {
-    const res = await fetch(url, { cache: 'force-cache' })
+    const res = await fetchAsset(url, { cache: 'force-cache' })
     if (!res.ok || !res.body) {
       tracker?.addTotal(null)
       return null

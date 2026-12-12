@@ -1,69 +1,14 @@
-import { DSH_HOME } from './opfs-vfs.ts'
-/**
- * Adaptive `fetch` transport for `dsh-host`:
- *
- * 1. Same-origin, non-HTTP(S), and loopback/private/LAN URLs always use native browser `fetch`.
- * 2. Cross-origin HTTP(S) requests try native browser `fetch` first and remember reachable CORS
- *    origins (`'direct'`), keeping zero-overhead browser networking whenever possible.
- * 3. Known non-CORS DeepSeek origins and
- *    any cross-origin request that fails with a network/CORS `TypeError` (or returns an
- *    `opaqueredirect` when `redirect: 'manual'` is requested) lazily load `@mercuryworkshop/epoxy-tls`
- *    (`minimal`, single-threaded `rustls` + `hyper` WASM) and tunnel end-to-end TLS over `/_relay/wisp/`.
- */
 import initEpoxy, {
   EpoxyClient,
   EpoxyClientOptions,
   type InitInput,
 } from '@mercuryworkshop/epoxy-tls/minimal-epoxy'
-import { getEffectiveWispUrl } from './preferences.ts'
-
-import { PROXY_ORIGINS } from './net/http-routes.ts'
-
-export type OriginRouteMode = 'direct' | 'wisp'
 
 const WISP_HANDSHAKE_TIMEOUT_MS = 15_000
 
-export interface SmartFetchOptions {
-  readonly nativeFetch: typeof fetch
-  readonly selfOrigin: string
+export interface WispOptions {
   readonly wispUrl: string
   readonly loadWasm: () => InitInput | Promise<InitInput>
-  readonly presetWispOrigins?: readonly string[]
-}
-
-export interface SmartFetchController {
-  readonly fetch: typeof fetch
-  readonly originModes: Map<string, OriginRouteMode>
-  getWispUrl(): string
-  setWispUrl(nextUrl: string): void
-  dispose(): void
-}
-
-/** True for loopback, RFC1918, link-local, CGNAT, and IPv6 local addresses that must stay on the client. */
-export function isLocalOrPrivateHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || host === '::') {
-    return true
-  }
-  if (/^fe[89ab][0-9a-f]:/.test(host) || /^f[cd][0-9a-f]{2}:/.test(host)) {
-    return true
-  }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (ipv4 === null) return false
-  const a = Number(ipv4[1])
-  const b = Number(ipv4[2])
-  if (a === 127 || a === 10 || a === 0) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  return false
-}
-
-function isReplayableBody(body: BodyInit | null | undefined): boolean {
-  if (body === undefined || body === null) return true
-  if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) return false
-  return true
 }
 
 function isRequestLike(input: RequestInfo | URL): input is Request {
@@ -162,16 +107,9 @@ function ensureEpoxyWasm(loadWasm: () => InitInput | Promise<InitInput>): Promis
   return wasmInitPromise
 }
 
-export function createSmartFetch(options: SmartFetchOptions): SmartFetchController {
-  const { nativeFetch, selfOrigin, loadWasm } = options
+export function createWispTransport(options: WispOptions) {
+  const { loadWasm } = options
   let currentWispUrl = options.wispUrl
-  const presets = options.presetWispOrigins ?? PROXY_ORIGINS
-  const originModes = new Map<string, OriginRouteMode>()
-  const seedPresets = () => {
-    for (const origin of presets) originModes.set(origin, 'wisp')
-  }
-  seedPresets()
-
   let client: EpoxyClient | null = null
   let wsAlive = false
   let activeSocket: WebSocket | null = null
@@ -252,8 +190,8 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
     })
   }
 
-  function getOrCreateClient(forceNew = false): EpoxyClient {
-    if (!forceNew && client !== null && wsAlive) return client
+  function getOrCreateClient(): EpoxyClient {
+    if (client !== null && wsAlive) return client
     if (client !== null) {
       try { client.free() } catch { /* ignore */ }
       client = null
@@ -266,12 +204,12 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
   }
 
   async function fetchViaWisp(
-    url: URL,
     reqInput: RequestInfo | URL,
-    init: RequestInit | undefined,
-    onUpstreamReached: () => void,
+    init?: RequestInit,
   ): Promise<Response> {
     const reqObj = isRequestLike(reqInput) ? reqInput : null
+    if (!currentWispUrl) throw new TypeError('No Wisp proxy configured')
+    const url = new URL(reqObj?.url ?? String(reqInput))
     const signal = init?.signal ?? reqObj?.signal ?? undefined
     if (signal?.aborted) throw abortReason(signal)
 
@@ -311,129 +249,24 @@ export function createSmartFetch(options: SmartFetchOptions): SmartFetchControll
       ...(body !== undefined ? { body } : {}),
     }
 
-    const canRetrySocket = !(typeof ReadableStream !== 'undefined' && body instanceof ReadableStream)
-    const runAttempt = async (forceNew: boolean): Promise<Response> => {
-      const active = getOrCreateClient(forceNew)
-      const rawPromise = active.fetch(url.href, epoxyOpts)
-      let aborted = false
-      const res = await raceSignal(rawPromise, signal, () => {
-        aborted = true
-        void rawPromise.then(r => r.body?.cancel()).catch(() => {})
-      })
-      if (aborted) {
-        await res.body?.cancel().catch(() => {})
-        throw abortReason(signal!)
-      }
-      return res
-    }
-
-    let res: Response
-    const hadLiveSocket = client !== null && wsAlive
-    try {
-      res = await runAttempt(false)
-    } catch (err) {
-      if (signal?.aborted || !hadLiveSocket || !canRetrySocket || wsAlive) throw err
-      // Existing multiplexed WebSocket dropped mid-flight (e.g. idle timeout); reconnect once cleanly.
-      res = await runAttempt(true)
-    }
-
-    onUpstreamReached()
+    const raw = getOrCreateClient().fetch(url.href, epoxyOpts)
+    const res = await raceSignal(raw, signal, () => {
+      void raw.then(r => r.body?.cancel()).catch(() => {})
+    })
     if (redirect === 'error' && res.status >= 300 && res.status < 400) {
-      await res.body?.cancel().catch(() => {})
-      throw new TypeError('Failed to fetch: unexpected redirect')
+      await res.body?.cancel()
+      throw new TypeError('Unexpected redirect')
     }
     return bindStreamAbort(res, signal)
   }
 
-  const smartFetch: typeof fetch = async function smartFetch(
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ): Promise<Response> {
-    if (currentWispUrl === '') return await nativeFetch(input, init)
-
-    const rawHref = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    let url: URL
-    try {
-      url = new URL(rawHref, selfOrigin || undefined)
-    } catch {
-      return await nativeFetch(input, init)
-    }
-
-    if ((url.protocol !== 'http:' && url.protocol !== 'https:')
-      || url.origin === selfOrigin
-      || isLocalOrPrivateHost(url.hostname)) {
-      return await nativeFetch(input, init)
-    }
-
-    const markWisp = () => { originModes.set(url.origin, 'wisp') }
-    if (originModes.get(url.origin) === 'wisp') {
-      return await fetchViaWisp(url, input, init, markWisp)
-    }
-
-    const reqObj = isRequestLike(input) ? input : null
-    const signal = init?.signal ?? reqObj?.signal ?? undefined
-    const redirect = init?.redirect ?? reqObj?.redirect ?? 'follow'
-    const canReplay = init?.body !== undefined
-      ? isReplayableBody(init.body)
-      : !(reqObj !== null && reqObj.body !== null && reqObj.bodyUsed)
-    const backup = canReplay && reqObj !== null && init?.body === undefined && reqObj.body !== null
-      ? reqObj.clone()
-      : null
-
-    try {
-      const res = await nativeFetch(input, init)
-      if (redirect === 'manual' && res.type === 'opaqueredirect' && canReplay) {
-        await res.body?.cancel().catch(() => {})
-        return await fetchViaWisp(url, backup ?? input, init, () => {})
-      }
-      void backup?.body?.cancel().catch(() => {})
-      if (!originModes.has(url.origin)) originModes.set(url.origin, 'direct')
-      return res
-    } catch (err) {
-      if (!(err instanceof TypeError) || signal?.aborted || !canReplay) {
-        void backup?.body?.cancel().catch(() => {})
-        throw err
-      }
-      return await fetchViaWisp(url, backup ?? input, init, markWisp)
-    }
-  }
-
   return {
-    fetch: smartFetch,
-    originModes,
-    getWispUrl: () => currentWispUrl,
+    fetch: fetchViaWisp,
     setWispUrl(nextUrl: string) {
       if (nextUrl === currentWispUrl) return
       currentWispUrl = nextUrl
       resetClient()
-      originModes.clear()
-      seedPresets()
     },
-    dispose() {
-      resetClient()
-    },
+    dispose: resetClient,
   }
-}
-
-let activeController: SmartFetchController | null = null
-
-/** Hot-swap the Wisp endpoint without reinstalling `fetch` (Settings → DSH Anywhere → Internet egress). */
-export function setActiveWispUrl(url: string): void {
-  activeController?.setWispUrl(url)
-}
-
-/** Install direct-first `fetch` with automatic Wisp (`epoxy-tls`) fallback on `globalThis.fetch`. */
-export function installWispFallbackFetch(): SmartFetchController {
-  const nativeFetch = globalThis.fetch.bind(globalThis)
-  const selfOrigin = self.location.origin
-  const wasmUrl = new URL(`../vm/epoxy.wasm${self.location.search}`, self.location.href).href
-  const controller = createSmartFetch({
-    nativeFetch,
-    selfOrigin,
-    wispUrl: getEffectiveWispUrl(),
-    loadWasm: () => nativeFetch(wasmUrl),
-  })
-  activeController = controller
-  globalThis.fetch = controller.fetch
-  return controller
 }

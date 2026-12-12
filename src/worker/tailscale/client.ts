@@ -20,6 +20,8 @@ interface PendingRpc {
 }
 
 interface ActiveFetchStream {
+  url: string
+  method: string
   resolveResponse: (res: Response) => void
   rejectResponse: (err: Error) => void
   controller: ReadableStreamDefaultController<Uint8Array> | null
@@ -203,7 +205,7 @@ export class TailscaleWorkerClient {
       try { headers.append(k, v) } catch { /* ignore invalid header names */ }
     }
 
-    const bodyLessStatus = info.status === 204 || info.status === 205 || info.status === 304
+    const bodyLessStatus = st.method === 'HEAD' || info.status === 204 || info.status === 205 || info.status === 304
     let body: ReadableStream<Uint8Array> | null = null
     if (!bodyLessStatus) {
       body = new ReadableStream<Uint8Array>({
@@ -225,6 +227,7 @@ export class TailscaleWorkerClient {
       headers,
     })
     Object.defineProperty(res, 'url', { value: info.url, configurable: true })
+    Object.defineProperty(res, 'redirected', { value: info.url !== st.url, configurable: true })
     st.resolveResponse(res)
   }
 
@@ -285,7 +288,7 @@ export class TailscaleWorkerClient {
   // ── Direct Stateless Tailscale HTTP/HTTPS Fetch ──────────────────────────
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const req = input instanceof Request ? input : null
+    const req = typeof input === 'object' && 'url' in input ? input : null
     const url = typeof input === 'string'
       ? input
       : input instanceof URL
@@ -313,10 +316,11 @@ export class TailscaleWorkerClient {
       if (buf.byteLength > 0) body = new Uint8Array(buf)
     }
 
+    signal?.throwIfAborted()
     const fetchId = this.nextFetchId++
     return await new Promise<Response>((resolveResponse, rejectResponse) => {
       const entry: ActiveFetchStream = {
-        resolveResponse,
+        url, method, resolveResponse,
         rejectResponse,
         controller: null,
         headersReceived: false,

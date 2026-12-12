@@ -22,10 +22,20 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { server as wispServer } from '../../node_modules/@mercuryworkshop/wisp-js/src/entrypoints/server.mjs'
 import { configureWispOptions, handleWispUpgrade } from '../../src/edge/wisp-server.mjs'
 import { normalizeCustomWispUrl } from '../../src/shared/protocol.ts'
-import {
-  createSmartFetch,
-  isLocalOrPrivateHost,
-} from '../../src/worker/wisp-fetch.ts'
+import { createWispTransport } from '../../src/worker/wisp-fetch.ts'
+import { createHttpRouter, isLocalOrPrivateHost } from '../../src/worker/net/http-router.ts'
+
+function createSmartFetch(options: Parameters<typeof createWispTransport>[0] & {
+  nativeFetch: typeof fetch
+  selfOrigin: string
+  presetWispOrigins?: string[]
+}) {
+  const wisp = createWispTransport(options)
+  const router = createHttpRouter({ nativeFetch: options.nativeFetch, pageOrigin: options.selfOrigin,
+    wispFetch: wisp.fetch, getBackend: () => 'wisp', getStatus: () => null, getClient: () => null })
+  for (const origin of options.presetWispOrigins ?? []) router.learned.add(origin)
+  return { ...wisp, ...router }
+}
 
 // Node's undici `new Request("", init)` requires a base URL; in browsers `""` resolves against `self.location.href`.
 const OrigRequest = globalThis.Request
@@ -164,7 +174,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
 
       const corsApi = await ctrl.fetch('https://api.deepseek.com/v1/models')
       expect(await corsApi.text()).toBe('direct-ok')
-      expect(ctrl.originModes.get('https://api.deepseek.com')).toBe('direct')
+      expect(ctrl.learned.size).toBe(0)
 
       // Private / loopback failures must NOT fall back to remote Wisp.
       await expect(ctrl.fetch('http://127.0.0.1:11434/api/tags')).rejects.toThrow(TypeError)
@@ -192,7 +202,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
       const fallbackFailure = await ctrl.fetch('https://example.test/messages', post)
         .catch((error: unknown) => String(error))
       expect(nativeAttempts).toBe(1)
-      expect(fallbackFailure).toBe(relayFailure)
+      expect(fallbackFailure).toMatch(/native preflight failed/)
     } finally {
       ctrl.dispose()
     }
@@ -259,14 +269,15 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
       expect(await presetRes.text()).toBe('echo:GET:/hello')
       expect(nativeAttempts).toBe(0)
 
-      // 2. First call to `nocors.example.test` tries nativeFetch (1), catches TypeError, tunnels POST + SSE over Wisp, and caches `'wisp'`.
+      // Learn only after a successful read through the selected egress.
+      await (await ctrl.fetch(`${targetOrigin}/models`)).text()
       const sseRes = await ctrl.fetch(new Request(`${targetOrigin}/v1/messages`, {
         method: 'POST',
         headers: { authorization: 'Bearer sk-test-wisp', 'content-type': 'application/json' },
         body: JSON.stringify({ model: 'deepseek-chat' }),
       }))
       expect(nativeAttempts).toBe(1)
-      expect(ctrl.originModes.get(targetOrigin)).toBe('wisp')
+      expect(ctrl.learned.has(targetOrigin)).toBe(true)
       expect(sseRes.status).toBe(200)
       expect(sseRes.headers.get('x-seen-auth')).toBe('Bearer sk-test-wisp')
       expect(sseRes.headers.get('x-seen-body')).toBe('{"model":"deepseek-chat"}')

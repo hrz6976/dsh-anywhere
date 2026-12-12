@@ -26,8 +26,8 @@ import { getBootManifest, setVmAssetReporter, execInVm, getVmStatus, resetLinuxV
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import { TailscaleWorkerClient } from './tailscale/client.ts'
 import { EasyTierWorkerClient } from './easytier/client.ts'
-import { attachTailscaleFetchClient, installTailscaleFetch, resetTailscaleFetchCache, setTailscaleFetchBackend } from './tailscale-fetch.ts'
-import { installWispFallbackFetch, setActiveWispUrl } from './wisp-fetch.ts'
+import { createHttpRouter } from './net/http-router.ts'
+import { createWispTransport } from './wisp-fetch.ts'
 import {
   getEffectiveWispUrl,
   getHostPreferencesStatus,
@@ -44,14 +44,48 @@ installTimerGlobals()
 installCryptoGlobals()
 patchBufferBase64Url()
 patchNumericOpenFlags()
-// Public egress is Wisp (direct-first); the optional Tailscale overlay is layered on top.
 const nativeFetch = globalThis.fetch.bind(globalThis)
-installWispFallbackFetch()
-installTailscaleFetch(nativeFetch)
+const wisp = createWispTransport({
+  wispUrl: getEffectiveWispUrl(),
+  loadWasm: () => nativeFetch(new URL(`../vm/epoxy.wasm${self.location.search}`, self.location.href)),
+})
+let tailscale: TailscaleWorkerClient | null = null
+let imageUrl: URL | undefined
+const http = createHttpRouter({
+  nativeFetch, wispFetch: wisp.fetch, pageOrigin: self.location.origin,
+  getClient: () => tailscale,
+  getStatus: () => tailscale?.status ?? null,
+  getBackend: () => getHostPreferencesStatus().networkBackend,
+  async ready(signal) {
+    await diskReady()
+    if (tailscale && !tailscale.status) {
+      const initial = tailscale
+      const timeout = AbortSignal.timeout(5000)
+      const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
+      stop.throwIfAborted()
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(stop.reason)
+        stop.addEventListener('abort', abort, { once: true })
+        void initial.getStatus().then(() => resolve(), reject).finally(() => stop.removeEventListener('abort', abort))
+      })
+      if (initial !== tailscale) throw new TypeError('Tailscale connection changed')
+    }
+  },
+})
+globalThis.fetch = (input, init) => {
+  // The upstream image loader also fetches content-addressed archives beside the image.
+  if (imageUrl && typeof input === 'string' && !init) {
+    const url = new URL(input, self.location.href)
+    if (url.href === imageUrl.href || (url.href.startsWith(new URL('lazy/', imageUrl).href)
+      && /\/lazy\/[a-f0-9]{64}\.tar\.gz$/.test(url.href))) return nativeFetch(input)
+  }
+  return http.fetch(input, init)
+}
 
 function attachTailscale(port: MessagePort): void {
   const client = new TailscaleWorkerClient(port)
-  attachTailscaleFetchClient(client)
+  tailscale?.close()
+  tailscale = client
   setVmTailscaleClient(client)
 }
 
@@ -87,8 +121,7 @@ const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportSt
       }
     }
     loadHostPreferences(disk)
-    setActiveWispUrl(getEffectiveWispUrl())
-    setTailscaleFetchBackend(getHostPreferencesStatus().networkBackend)
+    wisp.setWispUrl(getEffectiveWispUrl())
     setVmStore(disk)
     return disk
   } catch (error) {
@@ -115,8 +148,8 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { backend: disk.backend, usage: disk.usage() }
     case 'resetStorage':
       resetHostPreferences()
-      setActiveWispUrl(getEffectiveWispUrl())
-      resetTailscaleFetchCache()
+      wisp.setWispUrl(getEffectiveWispUrl())
+      http.learned.clear()
       await resetLinuxVmData()
       await disk.clear()
       return { reset: true, backend: disk.backend }
@@ -128,9 +161,8 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
         req.payload ?? {},
       )
       await disk.flush()
-      if (wispUrlChanged) setActiveWispUrl(getEffectiveWispUrl())
+      if (wispUrlChanged) wisp.setWispUrl(getEffectiveWispUrl())
       if (networkBackendChanged) {
-        setTailscaleFetchBackend(preferences.networkBackend)
         setVmNetworkBackend(preferences.networkBackend)
       }
       if (sandboxChanged && !preferences.sandbox) await stopLinuxVm()
@@ -217,7 +249,7 @@ function startHost(image: string, overlays: string[]): void {
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void Promise.all([diskReady(), getBootManifest()]).then(([disk, manifest]) => {
     setVmAssetReporter(event => controlPort?.postMessage(event))
-    const imageUrl = resolveVfsImageUrl(image, manifest.distrosBase)
+    imageUrl = new URL(resolveVfsImageUrl(image, manifest.distrosBase), self.location.href)
     let bytes = 0
     let lastReport = -Infinity
     reportBoot('download', 0)
@@ -226,7 +258,7 @@ function startHost(image: string, overlays: string[]): void {
       staticModulePrefixes: REPLACED_PREFIXES,
       requestListener: whenRequestListener,
       alsCausality,
-      image: imageUrl,
+      image: imageUrl.href,
       imageStream: new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
           bytes += chunk.byteLength

@@ -1,3 +1,4 @@
+import { fetchAsset } from './fetch-asset.ts'
 /**
  * Linux VM lifecycle manager for `dsh-host` (`unkernel` UP kernel in a nested Worker).
  *
@@ -201,7 +202,7 @@ function assetUrl(relativePath: string): string {
 export async function getBootManifest(): Promise<DistroManifest> {
   if (cachedBootManifest !== null) return await cachedBootManifest
   cachedBootManifest = (async () => {
-    const res = await fetch(assetUrl(`../vm/distro-manifest.json${self.location.search}`))
+    const res = await fetchAsset(assetUrl(`../vm/distro-manifest.json${self.location.search}`))
     if (!res.ok) throw new Error(`dsh-browser: failed to load distro-manifest.json (HTTP ${String(res.status)})`)
     return await res.json() as DistroManifest
   })()
@@ -213,7 +214,7 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
   if (cachedManifest !== null) return await cachedManifest
   cachedManifest = (async () => {
     const manifest = await getBootManifest()
-    const index = await fetch(resolveDistrosUrl(manifest.index, self.location.href, manifest.distrosBase), { cache: 'force-cache' })
+    const index = await fetchAsset(resolveDistrosUrl(manifest.index, self.location.href, manifest.distrosBase), { cache: 'force-cache' })
     if (!index.ok) throw new Error(`Failed to load package index (HTTP ${index.status})`)
     return { ...manifest, packages: await index.json() as ToolPackages }
   })()

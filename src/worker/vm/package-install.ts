@@ -1,3 +1,4 @@
+import { fetchAsset } from './fetch-asset.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
 import { OPENCV_VERSION, type ToolPackages } from '../../shared/protocol.ts'
 import { DownloadProgressTracker, formatByteSize, readResponseBytes } from './fetch-progress.ts'
@@ -103,7 +104,7 @@ export function packageCommands(
     const label = group
     const tracker = new DownloadProgressTracker('[dsh]', label, log)
     tracker.start()
-    const response = await fetch(urlFor(pack.url), { cache: 'force-cache' })
+    const response = await fetchAsset(urlFor(pack.url), { cache: 'force-cache' })
     if (!response.ok) throw new Error(`${label}: HTTP ${response.status}`)
     const bytes = await readResponseBytes(response, tracker, pack.bytes)
     if (bytes.length !== pack.bytes) throw new Error(`${label}: incomplete download`)
@@ -137,7 +138,7 @@ export function packageCommands(
     const tracker = new DownloadProgressTracker('[dsh]', name, log, { expectedResponses: urls.length })
     tracker.start()
     for (const url of urls) {
-      const response = await fetch(url, { cache: 'force-cache' })
+      const response = await fetchAsset(url, { cache: 'force-cache' })
       if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
       await readResponseBytes(response, tracker)
     }

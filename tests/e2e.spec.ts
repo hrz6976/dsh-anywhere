@@ -4,6 +4,7 @@
  * Uses a persistent browser profile per test so OPFS `FileSystemSyncAccessHandle` is enabled in
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
+import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -494,6 +495,45 @@ test.describe('chrome-only', () => {
     expect(results).toHaveLength(0)
   })
 
+  test('default Chat never replays an interrupted main POST', async ({ page }) => {
+    const received: string[] = []
+    const server = createServer((req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ?? '*')
+      if (req.method !== 'POST') return res.end('{}')
+      let body = ''
+      req.setEncoding('utf8')
+      req.on('data', data => { body += data })
+      req.on('end', () => {
+        if (JSON.parse(body).tools?.length) received.push(createHash('sha256').update(body).digest('hex'))
+        req.socket.destroy()
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (server.address() as { port: number }).port
+      await mockModel(page, [[{ type: 'text', text: 'aux' }]])
+      await onboard(page, 'chat')
+      await page.getByText('更多').last().click()
+      await page.getByText('设置', { exact: true }).click()
+      await page.getByText('模型', { exact: true }).first().click()
+      await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
+      await page.getByRole('button', { name: '高级设置' }).click()
+      await page.getByLabel('API 地址').fill(`http://127.0.0.1:${port}/anthropic`)
+      await page.getByRole('button', { name: '保存' }).click()
+      await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
+      await page.reload()
+      await page.locator('[data-composer-input]').waitFor()
+      await send(page, 'ambiguous delivery')
+      await expect.poll(() => received.length).toBeGreaterThan(0)
+      await page.waitForTimeout(20_000)
+      expect(received).toHaveLength(1)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
   test('wispAutoFallback', async ({ page }) => {
     interface WsClient {
       send(data: Buffer): void
@@ -535,7 +575,6 @@ test.describe('chrome-only', () => {
       ws.send(wispFrame(0x03, 0, credit))
 
       const streams = new Map<number, { host: string; buf: string }>()
-      let turnIndex = 0
       ws.on('message', (raw: Buffer) => {
         const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
         if (bytes.byteLength < 5) return
@@ -554,26 +593,8 @@ test.describe('chrome-only', () => {
           if (!st) return
           st.buf += payload.toString('utf8')
           if (!st.buf.includes('\r\n\r\n')) return
-          const firstLine = st.buf.split('\r\n')[0] ?? ''
-          let httpResp: string
-          if (firstLine.includes('/v1/messages')) {
-            const headerEnd = st.buf.indexOf('\r\n\r\n')
-            const headers = st.buf.slice(0, headerEnd)
-            const bodyPart = st.buf.slice(headerEnd + 4)
-            const contentLength = /content-length:\s*(\d+)/i.exec(headers)
-            const expectedLen = contentLength ? Number(contentLength[1]) : 1
-            if (Buffer.byteLength(bodyPart, 'utf8') < expectedLen) return
-            const req = JSON.parse(bodyPart) as { tools?: unknown[] }
-            const body = !req.tools?.length
-              ? sse([{ type: 'text', text: 'Title' }], 0)
-              : (++turnIndex === 1
-                ? sse([{ type: 'tool_use', id: 'wf-1', name: 'web_fetch', input: { url: 'http://docs.nocors.example/guide' } }], 1)
-                : sse([{ type: 'text', text: 'Wisp auto-fallback OK' }], 2))
-            httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`
-          } else {
-            const html = '<html><body><h1>No-CORS Guide Content</h1></body></html>'
-            httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(html))}\r\nConnection: close\r\n\r\n${html}`
-          }
+          const html = '<html><body><h1>No-CORS Guide Content</h1></body></html>'
+          const httpResp = `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(html))}\r\nConnection: close\r\n\r\n${html}`
           streams.delete(streamId)
           ws.send(wispFrame(0x02, streamId, Buffer.from(httpResp, 'utf8')))
           ws.send(wispFrame(0x04, streamId, new Uint8Array([0x02])))
@@ -583,7 +604,13 @@ test.describe('chrome-only', () => {
 
     const customWispBase = `ws://127.0.0.1:${String(wispPort)}/custom-wisp`
     try {
-      await onboard(page)
+      const results = await mockModel(page, [
+        [{ type: 'tool_use', id: 'wf-1', name: 'web_fetch', input: { url: 'http://docs.nocors.example/guide' } }],
+        [{ type: 'text', text: 'Wisp read OK' }],
+        [{ type: 'tool_use', id: 'wf-2', name: 'web_fetch', input: { url: 'http://docs.nocors.example/more' } }],
+        [{ type: 'text', text: 'Wisp second read OK' }],
+      ])
+      await onboard(page, 'chat')
       await page.getByText('更多').last().click()
       await page.getByText('设置', { exact: true }).click()
       await page.getByRole('button', { name: 'DSH Anywhere' }).click()
@@ -599,30 +626,22 @@ test.describe('chrome-only', () => {
       const savedNet = JSON.parse((await readText(page, '/root/.dsh/dsh-browser.json')) ?? '{}') as { wispUrl?: string | null }
       expect(savedNet.wispUrl).toBe(`${customWispBase}/`)
 
-      await page.getByText('模型', { exact: true }).first().click()
-      await page.getByRole('button', { name: '编辑 DeepSeek API (deepseek-official)' }).click()
-      await page.getByRole('button', { name: '高级设置' }).click()
-      // Confirm the legacy manual CORS proxy checkbox has been completely removed from UI.
-      await expect(page.getByRole('checkbox', { name: '通过 CORS 代理转发请求' })).toHaveCount(0)
-      await page.getByLabel('API 地址').fill('http://api.nocors.example/anthropic')
-      await page.getByRole('button', { name: '保存' }).click()
-      await page.getByText('已保存 DeepSeek API (deepseek-official)。').waitFor()
-
       await page.reload()
       await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
       await send(page, 'fetch guide over wisp')
-      await page.getByText('Wisp auto-fallback OK').first().waitFor({ timeout: 25_000 })
+      await page.getByText('Wisp read OK').first().waitFor({ timeout: 25_000 })
 
       expect(seenWispPaths).toContain('/custom-wisp/')
-      expect(wispConnectTargets).toContain('api.nocors.example:80')
+      expect(results[0]?.error).toBe(false)
       expect(wispConnectTargets).toContain('docs.nocors.example:80')
       const countAfterFirst = nativeFailedCount
-      expect(countAfterFirst).toBeGreaterThanOrEqual(2)
+      expect(countAfterFirst).toBeGreaterThanOrEqual(1)
 
       // Subsequent requests to cached `'wisp'` origins skip `nativeFetch` completely (`0` new failed native requests).
-      const apiHitsBeforeFollowUp = wispConnectTargets.filter(t => t === 'api.nocors.example:80').length
+      const hits = wispConnectTargets.length
       await send(page, 'follow up turn')
-      await expect.poll(() => wispConnectTargets.filter(t => t === 'api.nocors.example:80').length).toBeGreaterThanOrEqual(apiHitsBeforeFollowUp + 1)
+      await page.getByText('Wisp second read OK').first().waitFor()
+      expect(wispConnectTargets.length).toBeGreaterThan(hits)
       expect(nativeFailedCount).toBe(countAfterFirst)
 
       // Verify resetting custom Wisp proxy back to built-in default clears `wispUrl` in `/root/.dsh/dsh-browser.json`.
