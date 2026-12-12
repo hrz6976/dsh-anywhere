@@ -189,10 +189,12 @@ function createRemoteHostsApi() {
       const saved = await store.saveHost(host)
       // saveHost invalidates credentials whenever the destination or account changes.
       if (persist !== undefined) await store.setHostSecret(host.id, secret ?? store.getHostSecret(host.id), persist)
+      window.dispatchEvent(new Event('dsh-browser:hosts-changed'))
       return saved
     },
     delete: async (hostId: string): Promise<{ deleted: true }> => {
       await (await getRemoteHostStore()).deleteHost(hostId)
+      window.dispatchEvent(new Event('dsh-browser:hosts-changed'))
       return { deleted: true }
     },
     setSecret: async (hostId: string, secret: RemoteHostSecret | null, persist = false): Promise<{ saved: true }> => {

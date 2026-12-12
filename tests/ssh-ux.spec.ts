@@ -114,4 +114,46 @@ test.describe('SSH UX (chrome-only)', () => {
       await relay.close()
     }
   })
+
+  test('SSH tasks require a host, support inline setup and forget a reused blank selection', async ({ page }) => {
+    const remote = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    try {
+      await start(page)
+      await page.evaluate(async url => {
+        const api = (window as unknown as { __DSH_BROWSER__: { setPreferences(p: { wispUrl: string }): Promise<unknown> } }).__DSH_BROWSER__
+        await api.setPreferences({ wispUrl: url })
+      }, relay.url)
+      const chooseSsh = async () => {
+        await page.getByRole('button', { name: '聊天模式' }).first().click()
+        await page.getByText('SSH Agent', { exact: true }).last().click()
+      }
+      await chooseSsh()
+      const input = page.locator('[data-composer-input]')
+      await expect(input).not.toBeEditable()
+      const choose = button(page, '选择 SSH 工作区')
+      await choose.click()
+      const picker = dialog(page, '选择 SSH 工作区')
+      await button(picker, '添加主机').click()
+      const form = dialog(page, '添加远程主机')
+      await fillHost(form, remote.info.sshPort, 'Project A')
+      await button(form, '保存主机').click()
+      await button(picker, 'Project A').click()
+      await button(page, '信任并继续').click()
+      const chip = page.getByRole('button', { name: /SSH · Project A .*demo project/ })
+      await expect(chip).toBeVisible()
+      await expect(input).toBeEditable()
+      await chip.click()
+      await button(page, '重新选择主机').click()
+      await button(picker, 'Project A').click()
+      await expect(chip).toBeVisible()
+      await page.getByRole('button', { name: /^新建会话/ }).first().click()
+      await chooseSsh()
+      await expect(choose).toBeVisible()
+      await expect(input).not.toBeEditable()
+    } finally {
+      remote.close()
+      await relay.close()
+    }
+  })
 })

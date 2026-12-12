@@ -608,6 +608,7 @@ test.describe('chrome-only', () => {
       expect(otherFile.stdout).toBe('original\n')
       await target.click()
       const workspace = page.getByRole('dialog')
+      await expect(workspace.getByRole('button', { name: '重新选择主机' })).toHaveCount(0)
       await workspace.getByRole('button', { name: '文件', exact: true }).click()
       await workspace.getByRole('button', { name: 'src/', exact: true }).click()
       await workspace.getByRole('button', { name: "a'b.txt", exact: true }).click()
@@ -639,6 +640,14 @@ test.describe('chrome-only', () => {
       await expect(screen).toHaveCount(0)
       await page.reload()
       await expect(target).toBeVisible()
+      await page.evaluate(async () => {
+        const api = (window as unknown as { __DSH_BROWSER__: { remoteHosts: { delete(id: string): Promise<unknown> } } }).__DSH_BROWSER__
+        await api.remoteHosts.delete('remote')
+      })
+      await target.click()
+      await expect(workspace).toContainText('主机已删除或配置已更改')
+      await expect(workspace.getByRole('button', { name: 'SSH 终端' })).toHaveCount(0)
+      await expect(page.locator('[data-composer-input]')).not.toBeEditable()
       expect(assets).toEqual([])
     } finally {
       other.close()

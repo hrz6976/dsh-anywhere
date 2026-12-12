@@ -95,7 +95,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
 }
 
 
-type Binding = { id: string; identity: string; cwd: string }
+type Binding = { id: string; identity: string; cwd: string; draft?: boolean }
 const bindingKey = (session: string) => 'dsh-browser:ssh:' + session
 
 function identity(host: RemoteHostConfig): string {
@@ -131,6 +131,13 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
   }
   return {
     binding,
+    // Upstream may recycle a blank session id when switching presets. Started tasks never change targets.
+    finishDraft(session: string, keep: boolean) {
+      const selected = binding(session)
+      if (!selected?.draft) return
+      if (keep) localStorage.setItem(bindingKey(session), JSON.stringify({ ...selected, draft: false }))
+      else localStorage.removeItem(bindingKey(session))
+    },
     async terminal(session: string, container: HTMLElement, signal: AbortSignal) {
       const ssh = await verified(session, signal)
       try { await displayTerminal(container, ssh.terminal, signal) } finally { ssh.close() }
@@ -141,13 +148,14 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       ssh.close()
       return ssh.cwd
     },
-    async bind(session: string, id: string, signal?: AbortSignal) {
+    async bind(session: string, id: string, signal?: AbortSignal, draft = false) {
       if (binding(session)) throw new Error('SSH workspace is already assigned')
       const ssh = await open(id, signal)
       try {
         const host = (await store()).getHost(id)
         if (!host?.hostKeyFingerprint || binding(session)) throw new Error('SSH target changed')
-        const value: Binding = { id, identity: identity(host), cwd: ssh.cwd }
+        signal?.throwIfAborted()
+        const value: Binding = { id, identity: identity(host), cwd: ssh.cwd, draft }
         localStorage.setItem(bindingKey(session), JSON.stringify(value))
         return value
       } finally { ssh.close() }

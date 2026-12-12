@@ -125,8 +125,10 @@ interface BrowserApi {
   }
   remoteHosts?: {
     terminal(session: string, container: HTMLElement, signal: AbortSignal): Promise<void>
-    binding(session: string): { id: string; cwd: string } | null
-    bind(session: string, id: string, signal?: AbortSignal): Promise<{ id: string; cwd: string }>
+    binding(session: string): { id: string; cwd: string; draft?: boolean } | null
+    target(session: string): Promise<unknown>
+    finishDraft(session: string, keep: boolean): void
+    bind(session: string, id: string, signal?: AbortSignal, draft?: boolean): Promise<{ id: string; cwd: string; draft?: boolean }>
     run(session: string, command: string, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }>
     check(id: string, signal: AbortSignal): Promise<string>
     list(): Promise<RemoteHostConfig[]>
@@ -1265,7 +1267,7 @@ function DshAnywhereSection() {
 
 interface TaskDraftProps {
   sessionId: string
-  useSessions<T>(select: (s: { byId: Record<string, { displayTitle: string; projectionValues?: { agentPreset?: string } }> }) => T): T
+  useSessions<T>(select: (s: { byId: Record<string, { displayTitle: string; blank: boolean; projectionValues?: { agentPreset?: string } }> }) => T): T
   create: (workspaceId: string, prompt: string, preset: 'standard' | 'ssh') => void
 }
 
@@ -1285,19 +1287,64 @@ function SshTerminal({ session, close }: { session: string; close(): void }) {
   </>
 }
 
-function SshWorkspace({ session }: { session: string }) {
+interface ComposerBlocks {
+  set(id: string, block: { reason: string } | undefined): void
+  storeFor(id: string): { getSnapshot(): { reason: string } | undefined }
+}
+
+function SshWorkspace({ session, blank, blocks }: { session: string; blank: boolean; blocks: ComposerBlocks }) {
   const ssh = api()!.remoteHosts!
   const [target, setTarget] = useState(() => ssh.binding(session))
   const [folder, setFolder] = useState<{ path: string[]; items: string[] } | null>(null)
   const [terminal, setTerminal] = useState(false)
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
+  const [editor, setEditor] = useState<HostFormDraft | null>(null)
+  const [stale, setStale] = useState(false)
+  const [missingSecret, setMissingSecret] = useState(false)
   const [open, setOpen] = useState(false)
   const [output, setOutput] = useState('')
   const [controller, setController] = useState<AbortController | null>(null)
   const { busy, message, run } = useAction()
   useEffect(() => () => controller?.abort(), [controller])
   const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
-  const label = target ? 'SSH · ' + target.cwd : zh ? '选择 SSH 工作区' : 'Select SSH workspace'
+  const current = hosts.find(h => h.id === target?.id)
+  const choose = zh ? '选择 SSH 工作区' : 'Select SSH workspace'
+  const unavailable = zh ? '主机已删除或配置已更改' : 'Host deleted or configuration changed'
+  const credentials = zh ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.'
+  const label = target ? 'SSH · ' + (current?.label ?? (zh ? '主机不可用' : 'Unavailable')) + ' · ' + target.cwd : choose
+  const reason = !target ? choose : stale ? unavailable : missingSecret ? credentials : undefined
+  useEffect(() => {
+    if (!reason) return
+    const block = { reason }
+    blocks.set(session, block)
+    return () => {
+      if (blocks.storeFor(session).getSnapshot() === block) blocks.set(session, undefined)
+    }
+  }, [blocks, session, reason])
+  useEffect(() => {
+    if (!blank && target?.draft) ssh.finishDraft(session, true)
+  }, [session, blank, target])
+  useEffect(() => {
+    let active = true
+    const refresh = async () => {
+      const list = await ssh.list()
+      const host = list.find(h => h.id === target?.id)
+      const valid = !target || await ssh.target(session).then(() => true, () => false)
+      const missing = !!host && host.authMethod !== 'tailscale' && !await ssh.credentialScope(host.id)
+      if (active) {
+        setHosts(list)
+        setStale(!valid)
+        setMissingSecret(missing)
+      }
+    }
+    void refresh()
+    window.addEventListener('dsh-browser:hosts-changed', refresh)
+    return () => {
+      active = false
+      window.removeEventListener('dsh-browser:hosts-changed', refresh)
+    }
+  }, [session, target, open])
+  const edit = (host: RemoteHostConfig) => setEditor(emptyDraft({ ...host, port: String(host.port) }))
   const quote = (path: string[]) => "'./" + path.join('/').replaceAll("'", "'\\''") + "'"
   const browse = (path: string[]) => execute("cd " + quote(path) + " || exit 1\n"
     + 'for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; '
@@ -1318,19 +1365,58 @@ function SshWorkspace({ session }: { session: string }) {
     })
   }
   return <>
-    <Button variant="outline" onClick={() => {
-      setOpen(true)
-      run(async () => setHosts(await ssh.list()))
-    }}>{label}</Button>
-    <Modal open={open} title={label} closeLabel={T.close} onClose={close}
-      description={zh ? '命令使用远程账号权限。绑定后如需更换目标，请新建任务。' : 'Commands use your SSH account. Start a new task to change targets.'}
+    <Button variant="outline" title={label} onClick={() => setOpen(true)}>
+      <span style={{ maxWidth: 'min(32vw, 280px)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{label}</span>
+    </Button>
+    <Modal open={open} title={target ? (zh ? 'SSH 工作区' : 'SSH workspace') : choose} closeLabel={T.close} onClose={close}
+      className="ssh-workspace" contentClassName="ssh-workspace-content"
+      description={blank
+        ? (zh ? '命令以远程账号权限执行。首次发送后，任务将固定使用所选主机和目录。' : 'Commands run as your remote account. The first message locks the host and directory for this task.')
+        : (zh ? '此任务的主机和目录已固定。切换主机请新建任务。' : 'This task has a fixed host and directory. Start a new task to switch hosts.')}
       footer={<Button variant="outline" onClick={close}>{busy ? T.cancel : T.close}</Button>}>
-      {message && <p role="alert">{message.text}</p>}
-      {terminal ? <SshTerminal session={session} close={() => setTerminal(false)} /> : target ? <>
-        <p>{hosts.find(h => h.id === target.id)?.label} · {target.cwd}</p>
+      <style>{'.ssh-workspace[role=dialog]{width:min(720px,100%);max-height:100%}.ssh-workspace .ssh-workspace-content{min-height:0;overflow:auto;overflow-wrap:anywhere}.ssh-workspace button{max-width:100%}'}</style>
+      {message && <p role="alert" style={note(true)}>{message.text}</p>}
+      {busy && <div role="status" style={desc}>{T.working}</div>}
+      {target && !terminal && <div style={{ display: 'grid', gap: 8, marginBottom: 12, justifyItems: 'start' }}>
+        {stale ? <div role="alert" style={note(true)}>{unavailable}</div> : current && <>
+          <div style={title}>{current.label} · {hostLine(current)}</div>
+          <code>{target.cwd}</code>
+          {missingSecret && <>
+            <div role="alert">{credentials}</div>
+            <Button variant="outline" onClick={() => edit(current)}>{T.editHost}</Button>
+          </>}
+        </>}
+        {blank && target.draft && <Button variant="outline" disabled={busy} onClick={() => {
+          ssh.finishDraft(session, false)
+          setTarget(ssh.binding(session))
+          setFolder(null)
+          setOutput('')
+        }}>{zh ? '重新选择主机' : 'Change host'}</Button>}
+      </div>}
+      {!target ? <>
+        {hosts.length === 0 && <p style={note(false)}>{T.noHosts}</p>}
+        {hosts.map(host => <div key={host.id} style={{ ...row, justifyContent: 'space-between' }}>
+          <div style={{ minWidth: 0, flex: '1 1 160px' }}>
+            <Button variant="outline" disabled={busy} onClick={() => {
+              const ac = new AbortController()
+              setController(ac)
+              run(async () => {
+                const selected = await ssh.bind(session, host.id, ac.signal, blank)
+                setTarget(selected)
+                setOpen(false)
+              })
+            }}>{host.label}</Button>
+            <div style={desc}>{hostLine(host)} · {host.workingDirectory || '~'}</div>
+          </div>
+          <Button variant="outline" disabled={busy} onClick={() => edit(host)}>{T.editHost}</Button>
+        </div>)}
+        <Button variant="primary" disabled={busy} onClick={() => setEditor(emptyDraft())}>{T.addHost}</Button>
+      </> : stale || missingSecret ? null : terminal ? <SshTerminal session={session} close={() => setTerminal(false)} /> : <>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         <Button variant="outline" disabled={busy} onClick={() => browse([])}>{zh ? '文件' : 'Files'}</Button>
         <Button variant="outline" disabled={busy} onClick={() => execute('git --no-pager diff --no-ext-diff HEAD -- .')}>Git Diff</Button>
         <Button variant="outline" disabled={busy} onClick={() => setTerminal(true)}>{zh ? 'SSH 终端' : 'SSH terminal'}</Button>
+        </div>
         {folder && <div style={{ maxHeight: '22vh', overflow: 'auto', marginTop: 8 }}>
           <div style={desc}>./{folder.path.join('/')}</div>
           {folder.path.length > 0 && <Button variant="outline" disabled={busy}
@@ -1343,19 +1429,10 @@ function SshWorkspace({ session }: { session: string }) {
           <div style={desc}>{zh ? '文本预览最多 64 KiB，不列出符号链接。' : 'Text previews show up to 64 KiB. Symlinks are hidden.'}</div>
         </div>}
         <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '32vh', overflow: 'auto' }}>{output}</pre>
-      </> : hosts.length === 0 ? <p>{zh ? '请先在设置 → DSH Anywhere 中添加 SSH 主机。' : 'Add a host in Settings → DSH Anywhere.'}</p> : hosts.map(host =>
-        <div key={host.id} style={{ marginBottom: 12 }}>
-          <Button variant="outline" disabled={busy} onClick={() => {
-            const ac = new AbortController()
-            setController(ac)
-            run(async () => {
-              setTarget(await ssh.bind(session, host.id, ac.signal))
-              setOpen(false)
-            })
-          }}>{host.label}</Button>
-          <div style={desc}>{host.username}@{host.host}:{host.port} · {host.workingDirectory || '~'}</div>
-        </div>)}
+      </>}
     </Modal>
+    {editor && <HostEditor initial={editor} existing={hosts.find(h => h.id === editor.id)}
+      close={() => setEditor(null)} saved={() => setEditor(null)} />}
   </>
 }
 
@@ -1420,8 +1497,14 @@ export function apply(ctx: Context): void {
   slots.inject('conversation.input.left', () => slots.register({
     name: 'conversation.input.left', id: 'browser-ssh-workspace',
   }, ({ sessionId, useSessions }: TaskDraftProps) => {
-    const preset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
-    return preset === 'ssh' ? <SshWorkspace key={sessionId} session={sessionId} /> : null
+    const summary = useSessions(s => s.byId[sessionId])
+    const preset = summary?.projectionValues?.agentPreset
+    const blank = summary?.blank
+    useEffect(() => {
+      if (blank && preset && preset !== 'ssh') api()!.remoteHosts!.finishDraft(sessionId, false)
+    }, [sessionId, blank, preset])
+    return preset === 'ssh' ? <SshWorkspace key={sessionId} session={sessionId} blank={blank}
+      blocks={ctx.get('conversation').blocks} /> : null
   }))
   slots.inject('conversation.session.header.actions', () => slots.register({
     name: 'conversation.session.header.actions', id: 'browser-task-draft',
