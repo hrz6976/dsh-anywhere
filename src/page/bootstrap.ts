@@ -242,6 +242,11 @@ function createRemoteHostsApi(
 
 const activeHost = readActiveHostRef()
 
+// The next module script can run during IndexedDB reads. Both Host transports
+// settle this same deferred once they have registered the client modules.
+const boot = globalThis as { __DSH_BOOT_READY__?: PromiseWithResolvers<void> }
+boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
+
 if (activeHost.kind === 'remote') {
   // ── Remote Host Mode (dsh-go model: no local dsh-host Worker, no local VM) ──
   const remoteWorker = new Worker(remoteWorkerUrl, { type: 'module', name: 'dsh-remote-ssh' })

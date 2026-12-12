@@ -87,6 +87,8 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     await page.goto('/')
     const ready = () => page.waitForFunction(() => '__DSH_BROWSER__' in window)
     await ready()
+    // Client scripts can run while the browser is still reading IndexedDB.
+    await page.waitForFunction(() => '__ModuleLoader__' in window)
     const workers: string[] = []
     page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
     // Count node creation without contacting Tailscale's control plane.
