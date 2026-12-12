@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
@@ -114,6 +115,55 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await page.waitForFunction(() => '__ModuleLoader__' in window)
     expect(await page.evaluate(() => 'switchHost' in (window as any).__DSH_BROWSER__)).toBe(false)
     expect(requestedUrls.filter(u => /remote-worker|unkernel|alpine-core|tailscale-worker/.test(u))).toEqual([])
+  })
+
+  test('closing the SSH fixture releases its loopback port', async () => {
+    const fixture = await startMockRemoteHost()
+    const listening = () => new Promise<boolean>(resolve => {
+      const socket = connect(fixture.info.sshPort, '127.0.0.1')
+      socket.once('connect', () => { socket.destroy(); resolve(true) })
+      socket.once('error', () => resolve(false))
+    })
+    try { expect(await listening()).toBe(true) } finally { fixture.close() }
+    await expect.poll(listening, { timeout: 3000 }).toBe(false)
+  })
+
+  test('SSH never sends offline private or ambiguous destinations to the public relay', async ({ page }) => {
+    const relay = await startLoopbackWispServer()
+    const workers: string[] = []
+    page.on('worker', worker => workers.push(worker.url()))
+    try {
+      await page.goto('/')
+      await page.waitForFunction(() => '__ModuleLoader__' in window)
+      const failures = await page.evaluate(async wispUrl => {
+        const api = (window as unknown as { __DSH_BROWSER__: {
+          setPreferences(prefs: { wispUrl: string }): Promise<unknown>
+          easytier: { setConfig(config: { ipv4: string }): Promise<unknown> }
+          remoteHosts: {
+            save(host: import('../src/remote/types.ts').RemoteHostConfig): Promise<unknown>
+            check(id: string): Promise<string>
+          }
+        } }).__DSH_BROWSER__
+        await api.setPreferences({ wispUrl })
+        const check = async (host: string) => {
+          await api.remoteHosts.save({ id: 'offline', label: host, host, username: 'alice', port: 22,
+            transport: 'auto', authMethod: 'password' })
+          return api.remoteHosts.check('offline').catch(err => String(err))
+        }
+        await api.easytier.setConfig({ ipv4: '10.42.0.5/24' })
+        const easy = await check('10.42.0.7')
+        const tail = await check('demo.example.ts.net')
+        await api.easytier.setConfig({ ipv4: '100.64.1.1/24' })
+        return [easy, tail, await check('100.64.1.7')]
+      }, relay.url)
+      expect(failures[0]).toContain('EasyTier route unavailable')
+      expect(failures[1]).toContain('Tailscale route unavailable')
+      expect(failures[2]).toContain('Ambiguous SSH destination')
+      expect(relay.connections).toBe(0)
+      expect(workers.filter(url => /remote-worker|unkernel-worker|tailscale-worker/.test(url))).toEqual([])
+    } finally {
+      await relay.close()
+    }
   })
 
   test('checks a plain SSH directory, pins the key and never starts Linux', async ({ page }) => {

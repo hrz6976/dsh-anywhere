@@ -556,6 +556,7 @@ test.describe('chrome-only', () => {
     const server = await startMockRemoteHost()
     const other = await startMockRemoteHost()
     const relay = await startLoopbackWispServer()
+    const nextRelay = await startLoopbackWispServer()
     const assets: string[] = []
     page.on('request', r => { if (/alpine-core|unkernel|tailscale-worker|easytier-worker/.test(r.url())) assets.push(r.url()) })
     try {
@@ -620,6 +621,18 @@ test.describe('chrome-only', () => {
       await page.getByRole('button', { name: 'SSH 终端' }).click()
       const screen = page.locator('.xterm-accessibility-tree')
       await expect(screen).toContainText('PTY-ready')
+      // The terminal stays on the old socket, but another host must use the newly saved exit.
+      const firstCount = relay.connections
+      expect(firstCount).toBeGreaterThan(0)
+      expect(nextRelay.connections).toBe(0)
+      const afterSwitch = await page.evaluate(async (wispUrl) => {
+        const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+        await api.setPreferences({ wispUrl, sandbox: false })
+        return await api.remoteHosts.run('second', 'cat demo.txt')
+      }, nextRelay.url)
+      expect(afterSwitch.stdout).toBe('original\n')
+      expect(nextRelay.connections).toBeGreaterThan(0)
+      expect(relay.connections).toBe(firstCount)
       await page.keyboard.type('hello')
       await expect(screen).toContainText('hello')
       await page.getByRole('button', { name: '断开终端' }).click()
@@ -630,6 +643,7 @@ test.describe('chrome-only', () => {
     } finally {
       other.close()
       server.close()
+      await nextRelay.close()
       await relay.close()
     }
   })

@@ -9,9 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -76,9 +74,8 @@ func main() {
 	enc, _ := json.Marshal(info)
 	fmt.Println(string(enc))
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	// go run launches a separate child. EOF also closes it if the runner exits.
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
 func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {

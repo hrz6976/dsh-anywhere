@@ -14,7 +14,7 @@ export async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo;
   const cwd = resolve(process.cwd(), 'go/remote-core')
   const proc: ChildProcess = spawn('go', ['run', './cmd/mock-remote-host'], {
     cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   })
 
   let stderr = ''
@@ -23,7 +23,7 @@ export async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo;
   const info = await new Promise<MockRemoteHostInfo>((resolveInfo, rejectInfo) => {
     let stdout = ''
     const timer = setTimeout(() => {
-      proc.kill('SIGTERM')
+      proc.stdin?.end()
       rejectInfo(new Error(`Timed out starting mock-remote-host. stderr: ${stderr}`))
     }, 30_000)
 
@@ -35,6 +35,7 @@ export async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo;
         try {
           resolveInfo(JSON.parse(stdout.slice(0, nl)) as MockRemoteHostInfo)
         } catch (err) {
+          proc.stdin?.end()
           rejectInfo(err)
         }
       }
@@ -47,11 +48,11 @@ export async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo;
 
   return {
     info,
-    close: () => { proc.kill('SIGTERM') },
+    close: () => { proc.stdin?.end() },
   }
 }
 
-export async function startLoopbackWispServer(): Promise<{ url: string; close: () => Promise<void> }> {
+export async function startLoopbackWispServer(): Promise<{ url: string; readonly connections: number; close: () => Promise<void> }> {
   logging.set_level(logging.ERROR)
   Object.assign(wisp.options, {
     allow_private_ips: true,
@@ -64,7 +65,9 @@ export async function startLoopbackWispServer(): Promise<{ url: string; close: (
     res.writeHead(426, { 'content-type': 'text/plain' })
     res.end('Upgrade Required')
   })
+  let connections = 0
   srv.on('upgrade', (req, socket, head) => {
+    connections++
     if (!req.url?.endsWith('/')) req.url = `${(req.url ?? '/').replace(/\/+$/, '')}/`
     wisp.routeRequest(req, socket, head)
   })
@@ -72,6 +75,7 @@ export async function startLoopbackWispServer(): Promise<{ url: string; close: (
   const addr = srv.address()
   const port = typeof addr === 'object' && addr ? addr.port : 0
   return {
+    get connections() { return connections },
     url: `ws://127.0.0.1:${String(port)}/`,
     close: () => new Promise<void>((resolveClose) => {
       srv.closeAllConnections()
