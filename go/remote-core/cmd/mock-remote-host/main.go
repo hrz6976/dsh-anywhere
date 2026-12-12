@@ -205,6 +205,12 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig, httpAddr string) {
 						continue
 					}
 					_ = req.Reply(true, nil)
+					var exec struct{ Command string }
+					if ssh.Unmarshal(req.Payload, &exec) == nil && exec.Command == "cd '/srv/demo project' && pwd -P" {
+						_, _ = io.WriteString(ch, "/srv/demo project\n")
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						return
+					}
 					// Answer RemoteDshBootstrap probe with a reusable managed instance pointing at our loopback server.
 					_, _ = fmt.Fprintf(ch,
 						"DSHAPP home /home/alice\nDSHAPP alive 4242\nDSHAPP samecmd\nDSHAPP url dsh web: http://%s/?token=%s\n",

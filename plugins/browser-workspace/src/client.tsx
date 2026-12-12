@@ -140,6 +140,7 @@ interface BrowserApi {
     onEvent(listener: (evt: { event: string; status?: EasyTierStatus }) => void): () => void
   }
   remoteHosts?: {
+    check?(id: string, signal: AbortSignal): Promise<string>
     list(): Promise<RemoteHostConfig[]>
     save(host: RemoteHostConfig): Promise<RemoteHostConfig>
     delete(hostId: string): Promise<{ deleted: true }>
@@ -894,6 +895,8 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
   const [linkStatus, setLinkStatus] = useState<RemoteLinkStatus | null>(() => api()?.remoteHosts?.getLinkStatus() ?? null)
   const [draft, setDraft] = useState<HostFormDraft | null>(null)
+  const [checking, setChecking] = useState<AbortController | null>(null)
+  useEffect(() => () => checking?.abort(), [checking])
   const [editingExisting, setEditingExisting] = useState(false)
   const { message, busy, run } = useAction()
 
@@ -1020,6 +1023,19 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
+                  {browser?.remoteHosts?.check && (checking
+                    ? <Button variant="outline" onClick={() => checking.abort()}>{T.cancel}</Button>
+                    : <Button variant="outline" disabled={busy} onClick={() => {
+                        const controller = new AbortController()
+                        setChecking(controller)
+                        run(async () => {
+                          try {
+                            const path = await browser.remoteHosts!.check!(h.id, controller.signal)
+                            reloadHosts()
+                            return h.label + ' · ' + path
+                          } finally { setChecking(null) }
+                        })
+                      }}>{zh ? '测试 SSH' : 'Test SSH'}</Button>)}
                   {!isCurrent ? (
                     <Button variant="primary" onClick={() => { browser?.switchHost?.({ kind: 'remote', hostId: h.id }) }}>
                       {T.connectHost}

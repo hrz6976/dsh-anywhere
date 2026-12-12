@@ -1,7 +1,7 @@
 /**
  * Shared types and active-host persistence for Remote Server Backends (`dsh-go` model).
  */
-export type RemoteTransportKind = 'wisp' | 'tailscale'
+export type RemoteTransportKind = 'wisp' | 'tailscale' | 'easytier'
 export type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
 export type RemoteDshMode = 'managed' | 'attachOnly'
 

@@ -15,6 +15,8 @@ import {
   type DistroManifest,
 } from '../../shared/protocol.ts'
 import { loadGoWasm } from '../go-wasm.ts'
+import { EasyTierWorkerClient } from '../easytier/client.ts'
+import { createEasyTierNetBackend } from '../vm/easytier-net.ts'
 import { TailscaleWorkerClient } from '../tailscale/client.ts'
 import { createTailscaleNetBackend } from '../vm/tailscale-net.ts'
 import type {
@@ -157,8 +159,8 @@ let activeWispBackend: WispBackendInstance | null = null
 let wispRuntime: GoWasmSshRuntime | null = null
 
 let tailscaleClient: TailscaleWorkerClient | null = null
-let tailscaleBackend: NetBackend | null = null
-let tailscaleRuntime: GoWasmSshRuntime | null = null
+let meshBackend: NetBackend | null = null
+let meshRuntime: GoWasmSshRuntime | null = null
 
 function getOrCreateWispBackend(url: string): WispBackendInstance {
   if (activeWispBackend !== null && activeWispUrl === url) return activeWispBackend
@@ -273,18 +275,18 @@ async function getRuntime(transport: RemoteTransportKind, wispUrl?: string): Pro
     return wispRuntime
   }
 
-  if (tailscaleBackend === null) {
-    throw new Error('Tailscale port is not attached to the remote SSH worker')
+  if (meshBackend === null) {
+    throw new Error('Mesh port is not attached to the remote SSH worker')
   }
-  if (tailscaleRuntime === null) {
+  if (meshRuntime === null) {
     const created = globals.__sshWasmCreateRuntime!(createBridge(() => {
-      if (tailscaleBackend === null) throw new Error('Tailscale backend is not attached')
-      return tailscaleBackend
+      if (meshBackend === null) throw new Error('Mesh backend is not attached')
+      return meshBackend
     }, true))
     if (created instanceof Error) throw created
-    tailscaleRuntime = created
+    meshRuntime = created
   }
-  return tailscaleRuntime
+  return meshRuntime
 }
 
 let nextConnId = 1
@@ -313,17 +315,24 @@ function requireSession(sessionId: number) {
 
 async function handleRequest(req: RemoteRpcRequest): Promise<unknown> {
   switch (req.op) {
+    case 'attachEasyTierPort': {
+      const { port } = req.payload as { port: MessagePort }
+      if (!(port instanceof MessagePort)) throw new Error('Missing EasyTier port')
+      meshBackend?.close?.()
+      meshBackend = createEasyTierNetBackend(new EasyTierWorkerClient(port))
+      return { attached: true }
+    }
     case 'attachTailscalePort': {
       const { port } = (req.payload ?? {}) as { port?: MessagePort | null }
-      tailscaleBackend?.close?.()
+      meshBackend?.close?.()
       tailscaleClient?.close()
-      tailscaleBackend = null
+      meshBackend = null
       tailscaleClient = null
       if (port instanceof MessagePort) {
         tailscaleClient = new TailscaleWorkerClient(port)
-        tailscaleBackend = createTailscaleNetBackend(tailscaleClient)
+        meshBackend = createTailscaleNetBackend(tailscaleClient)
       }
-      return { attached: tailscaleBackend !== null }
+      return { attached: meshBackend !== null }
     }
 
     case 'sshConnect': {

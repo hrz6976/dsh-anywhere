@@ -116,6 +116,16 @@ describe('RemoteHostStore', () => {
     expect(store2.getHost('wisp-1')?.hostKeyFingerprint).toBeUndefined()
   })
 
+  it('does not reuse a saved credential after changing account or address', async () => {
+    const store = await RemoteHostStore.open({ indexedDB: null, sessionStorage: null })
+    await store.saveHost(wispHost)
+    for (const patch of [{ username: 'root' }, { host: 'another.example' }]) {
+      await store.setHostSecret(wispHost.id, { password: 'old' })
+      await store.saveHost({ ...wispHost, ...patch })
+      expect(store.getHostSecret(wispHost.id)).toBeNull()
+    }
+  })
+
   it('rejects authMethod=tailscale when transport is wisp', async () => {
     const store = await RemoteHostStore.open({ indexedDB: null, sessionStorage: null })
     await expect(store.saveHost({ ...wispHost, authMethod: 'tailscale' })).rejects.toThrow(/transport="tailscale"/)

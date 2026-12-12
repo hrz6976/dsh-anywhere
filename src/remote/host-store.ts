@@ -149,6 +149,9 @@ export class RemoteHostStore {
     const prev = this.hosts.get(host.id)
     const endpointChanged = prev !== undefined
       && (prev.host !== host.host || prev.port !== host.port || prev.transport !== host.transport)
+    if (prev && (endpointChanged || prev.username !== host.username || prev.authMethod !== host.authMethod)) {
+      await this.setHostSecret(host.id, null)
+    }
     const normalized: RemoteHostConfig = endpointChanged
       ? { ...host, hostKeyType: undefined, hostKeyFingerprint: undefined }
       : { ...host }

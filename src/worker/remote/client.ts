@@ -182,6 +182,10 @@ export class RemoteSshWorkerClient {
     st.resolveResponse(res)
   }
 
+  attachEasyTierPort(port: MessagePort): Promise<{ attached: boolean }> {
+    return this.call('attachEasyTierPort', { port }, [port])
+  }
+
   attachTailscalePort(port: MessagePort | null): Promise<{ attached: boolean }> {
     return this.call('attachTailscalePort', { port }, port !== null ? [port] : undefined)
   }

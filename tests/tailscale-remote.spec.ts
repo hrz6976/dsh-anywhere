@@ -208,6 +208,46 @@ test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => 
     })
   })
 
+  test('checks a plain SSH directory, pins the key and never starts Linux', async ({ page }) => {
+    const target = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    const optional: string[] = []
+    page.on('request', r => {
+      if (/unkernel|alpine-core|tailscale-worker|easytier-worker/.test(r.url())) optional.push(r.url())
+    })
+    try {
+      await page.goto('/')
+      await page.waitForFunction(() => '__ModuleLoader__' in window)
+      const result = page.evaluate(async ({ port, url }) => {
+        const api = (window as unknown as { __DSH_BROWSER__: {
+          setPreferences(patch: { wispUrl: string }): Promise<unknown>
+          remoteHosts: {
+            save(host: Record<string, unknown>): Promise<unknown>
+            setSecret(id: string, secret: { password: string }): Promise<unknown>
+            check(id: string): Promise<string>
+            list(): Promise<{ hostKeyFingerprint: string }[]>
+          }
+        } }).__DSH_BROWSER__
+        await api.setPreferences({ wispUrl: url })
+        const ssh = api.remoteHosts
+        await ssh.save({ id: 'plain', label: 'Plain SSH', transport: 'wisp', host: '127.0.0.1', port,
+          username: 'alice', authMethod: 'password', workingDirectory: '/srv/demo project' })
+        await ssh.setSecret('plain', { password: 'e2e-ssh-password' })
+        const cwd = await ssh.check('plain')
+        return { cwd, fingerprint: (await ssh.list())[0]?.hostKeyFingerprint }
+      }, { port: target.info.sshPort, url: relay.url })
+      const modal = page.locator('#dsh-remote-host-modal')
+      await Promise.race([modal.waitFor(), result])
+      await expect(modal).toContainText(target.info.fingerprint)
+      await modal.getByRole('button', { name: /Trust and continue|信任并继续/ }).click()
+      expect(await result).toEqual({ cwd: '/srv/demo project', fingerprint: target.info.fingerprint })
+      expect(optional).toEqual([])
+    } finally {
+      target.close()
+      await relay.close()
+    }
+  })
+
   test('boots Remote Mode end-to-end over SSH + Wisp (TOFU, bootstrap, HTTP cookie, FIFO WS mux, plugin mount, zero Tailscale/VM)', async ({ page }) => {
     test.setTimeout(60_000)
     const mockHost = await startMockRemoteHost()

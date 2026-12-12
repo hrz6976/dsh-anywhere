@@ -23,6 +23,7 @@ import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { connectRemoteHost } from './remote-transport.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+import { connectSsh } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
 import { SshHostLink } from '../remote/ssh-link.ts'
 import {
@@ -438,7 +439,20 @@ if (activeHost.kind === 'remote') {
     config,
     tailscale: tailscaleApi,
     easytier: easytierApi,
-    remoteHosts: createRemoteHostsApi(() => null),
+    remoteHosts: {
+      ...createRemoteHostsApi(() => null),
+      async check(id: string, signal: AbortSignal = new AbortController().signal) {
+        const ssh = await connectSsh(await getRemoteHostStore(), id, {
+          preferences: api.getPreferences,
+          tailscale: tailscaleApi.getStatus,
+          easytier: easytierApi.getStatus,
+          tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
+          easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
+        }, remoteWorkerUrl, signal)
+        ssh.close()
+        return ssh.cwd
+      },
+    },
     runSandboxedJs,
     onEvent: ctrl.onEvent,
     resetStorage: async () => {
