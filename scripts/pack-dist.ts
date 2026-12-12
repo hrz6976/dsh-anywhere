@@ -46,6 +46,7 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
   .filter((bundle: string) => !UNPACKABLE_BUNDLES.has(bundle))
 
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  'agent-preset-registry': { default: 'chat' },
   'session-persistence-jsonl': { compression: 'none' },
   'sandbox-policy': { workspaceRoot: '/workspaces/default' },
   'fs-sandbox': { cwd: '/workspaces/default' },
@@ -347,10 +348,10 @@ async function packLinuxVmAssets() {
     `      linux vm assets: unkernel.wasm UP (${(upKernel.byteLength / 1048576).toFixed(2)} MB, stripped from ${(rawByteLength / 1048576).toFixed(2)} MB) → dist/vm/\n`
     + `      R2: ${r2Keys.length} immutable objects including ${coreFileName}`,
   )
-  return { linuxBytes: upKernel.byteLength + coreBytes, indexKey: keys['index.json'] }
+  return { indexKey: keys['index.json'] }
 }
 
-const { linuxBytes, indexKey } = await packLinuxVmAssets()
+const { indexKey } = await packLinuxVmAssets()
 
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
@@ -398,7 +399,7 @@ const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'ut
 html = html.replace('<body>', '<body>' + appShell + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
   .replace('IMAGE_URL', `./${imageName}`)
-  .replace('STARTUP_BYTES', String(packResult.image.byteLength + linuxBytes))
+  .replace('STARTUP_BYTES', String(packResult.image.byteLength))
   .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
 

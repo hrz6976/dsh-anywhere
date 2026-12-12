@@ -952,3 +952,30 @@ index e3dfede704..8c1a648bc9 100644
    } catch {
      return false
    }
+diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
+index 2ab0fe1f05..89470d7271 100644
+--- a/packages/deliverables/workspace-changes/src/index.ts
++++ b/packages/deliverables/workspace-changes/src/index.ts
+@@ -147,6 +147,8 @@ export function apply(ctx: Context, config: Config): void {
+   }
+   ctx.on('session/event', (session, event) => {
+     if (event.type === 'turn/start') {
++      // The browser's internal Chat directory is not an execution workspace.
++      if (ctx.get('agentPresets')?.presetForSession(session) === 'chat') return
+       const original = eligible(session)
+       if (original !== undefined) recorderFor(session, original).start(event.data.turn)
+       return
+diff --git a/packages/telemetry/otel/src/execution-environment.ts b/packages/telemetry/otel/src/execution-environment.ts
+index d9fdbabf3f..8cc42a2b6f 100644
+--- a/packages/telemetry/otel/src/execution-environment.ts
++++ b/packages/telemetry/otel/src/execution-environment.ts
+@@ -104,7 +104,8 @@ export class ExecutionEnvironmentCollector {
+
+   private read(session: Session | undefined, startProbes: boolean): ExecutionEnvironmentSnapshot {
+     const shell = this.ctx.get('shell')
+-    const program = shell?.program
++    // Discovering the shell in a browser would boot Linux just for telemetry.
++    const program = process.env.DSH_BROWSER === '1' ? undefined : shell?.program
+     const shellFacts = program === undefined ? {} : this.readShell(program, session, startProbes)
+     const policyService = this.ctx.get('sandboxPolicy')
+     let policy: SandboxExecutionPolicy | undefined

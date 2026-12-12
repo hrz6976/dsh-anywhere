@@ -31,14 +31,6 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   status.textContent = T.runtime
   performance.mark('dsh:runtime')
 
-  const loaded = { vfs: 0, kernel: 0, alpine: 0 }
-  function recordBytes(asset: keyof typeof loaded, bytes: number): void {
-    if (phase === 'error') return
-    loaded[asset] = Math.max(loaded[asset], bytes)
-    bar.value = loaded.vfs + loaded.kernel + loaded.alpine
-    detail.textContent = (bar.value / 1e6).toFixed(1) + ' / ' + (bar.max / 1e6).toFixed(1) + ' MB'
-  }
-
   function update(next: 'storage' | 'download' | 'unpack' | 'restore' | 'host' | 'client', bytes?: number): void {
     if (phase === 'error' || (phase === 'client' && next !== 'client')) return
     if (next !== phase) {
@@ -46,7 +38,10 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
       performance.mark('dsh:' + next)
       status.textContent = T[next]
     }
-    if (bytes !== undefined) recordBytes('vfs', bytes)
+    if (bytes !== undefined) {
+      bar.value = Math.max(bar.value, bytes)
+      detail.textContent = (bar.value / 1e6).toFixed(1) + ' / ' + (bar.max / 1e6).toFixed(1) + ' MB'
+    }
   }
   function fail(message: string): void {
     phase = 'error'
@@ -59,7 +54,6 @@ export function trackBoot(ctrl: ControlClient, worker: Worker, onMounted: () => 
   worker.addEventListener('error', onError)
   const unsubscribe = ctrl.onEvent(event => {
     if (event.event === 'boot') update(event.phase, event.bytes)
-    if (event.event === 'vm-asset') recordBytes(event.asset, event.loaded)
     if (event.event === 'boot-error') fail(event.message)
   })
   const observer = new MutationObserver(() => {

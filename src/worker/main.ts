@@ -22,7 +22,7 @@ import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME, WORKSPACES } from './opfs-vfs.ts'
-import { getBootManifest, preloadVmAssets, execInVm, getVmStatus, resetLinuxVmData, setVmEasyTierClient, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { getBootManifest, setVmAssetReporter, execInVm, getVmStatus, resetLinuxVmData, setVmEasyTierClient, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import { TailscaleWorkerClient } from './tailscale/client.ts'
 import { EasyTierWorkerClient } from './easytier/client.ts'
@@ -133,10 +133,7 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
         setTailscaleFetchBackend(preferences.networkBackend)
         setVmNetworkBackend(preferences.networkBackend)
       }
-      if (sandboxChanged) {
-        if (preferences.sandbox) warmVmAssets()
-        else await stopLinuxVm()
-      }
+      if (sandboxChanged && !preferences.sandbox) await stopLinuxVm()
       return getHostPreferencesStatus()
     }
     case 'setTailscalePort': {
@@ -215,17 +212,11 @@ function resolveVfsImageUrl(image: string, distrosBase?: string): string {
   return resolveDistrosUrl(file, self.location.href, distrosBase)
 }
 
-/** Download the VM assets early so the first shell command does not wait for them. */
-function warmVmAssets(): void {
-  void preloadVmAssets(event => controlPort?.postMessage(event)).catch(error => console.warn('Linux preload failed', error))
-}
-
 function startHost(image: string, overlays: string[]): void {
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void Promise.all([diskReady(), getBootManifest()]).then(([disk, manifest]) => {
-    // Preferences are loaded by `diskReady`, so this honors a stored `sandbox: false`.
-    warmVmAssets()
+    setVmAssetReporter(event => controlPort?.postMessage(event))
     const imageUrl = resolveVfsImageUrl(image, manifest.distrosBase)
     let bytes = 0
     let lastReport = -Infinity
@@ -254,7 +245,7 @@ function startHost(image: string, overlays: string[]): void {
       overlays,
       root: DSH_ROOT,
       home: DSH_HOME,
-      env: { HOME: USER_HOME },
+      env: { HOME: USER_HOME, DSH_BROWSER: '1' },
       profileOverlayPaths: [DSH_ROOT + '/config/browser-platform.patch.yml'],
       createVfs: (imageVfs) => {
         reportBoot('restore')

@@ -232,11 +232,9 @@ export class SandboxDisabledError extends Error {
   }
 }
 
-/** Start downloading the kernel and root image; a no-op while the sandbox is off. */
-export function preloadVmAssets(report: (event: VmAssetProgress) => void) {
-  if (!getHostPreferences().sandbox) return Promise.resolve(undefined)
+/** Report progress only when a caller actually requests Linux. */
+export function setVmAssetReporter(report: (event: VmAssetProgress) => void): void {
   reportAsset = report
-  return prepareVmAssets()
 }
 
 function prepareVmAssets() {

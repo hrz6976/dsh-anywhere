@@ -112,20 +112,24 @@ async function mockModel(page: Page, script: MockBlock[][]): Promise<ToolResult[
   return toolResults
 }
 
-async function onboard(page: Page): Promise<void> {
-  // A loaded machine can open the preview notice after the first click below gives up; dismiss it whenever it blocks.
-  await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async dialog => {
-    await dialog.getByRole('button', { name: '继续' }).click()
-  })
+async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard'): Promise<void> {
   await page.goto('/')
-  await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
+  const preview = page.getByRole('button', { name: '继续', exact: true })
   const addKey = page.getByRole('button', { name: '添加 API Key' })
-  if (await addKey.waitFor({ timeout: 15_000 }).then(() => true, () => false)) {
-    await addKey.click()
-    await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
-    await page.getByRole('button', { name: '保存并继续' }).click()
-  }
+  await preview.or(addKey).first().waitFor({ timeout: 60_000 })
+  if (await preview.isVisible()) await preview.click()
+  await addKey.click()
+  await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
+  await page.getByRole('button', { name: '保存并继续' }).click()
   await page.locator('[data-composer-input]').waitFor()
+  if (preset === 'standard') await selectStandard(page)
+}
+
+async function selectStandard(page: Page) {
+  const chat = page.getByRole('button', { name: '聊天模式' }).first()
+  await chat.click()
+  await page.getByText('标准模式', { exact: true }).last().click()
+  await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
 }
 
 async function selectDefaultWorkspace(page: Page): Promise<void> {
@@ -435,6 +439,32 @@ test('persistence', async ({ page }) => {
 test.describe('chrome-only', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
 
+  test('default Chat sends two turns, restores history and opens settings without optional runtimes', async ({ context, page }) => {
+    const optional: string[] = []
+    context.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (/\/(?:unkernel\.|alpine-core\.|epoxy\.wasm|python[.-]|ssh\.|tailscale\.|easytier\.|(?:tailscale|easytier|remote|unkernel)-worker\.js)/.test(path)) optional.push(path)
+    })
+    await mockModel(page, [[{ type: 'text', text: 'chat-answer-1' }], [{ type: 'text', text: 'chat-answer-2' }]])
+    await onboard(page, 'chat')
+    await expect(page.getByRole('button', { name: '聊天模式' }).first()).toBeVisible()
+    for (const n of [1, 2]) {
+      await send(page, 'chat-question-' + n)
+      await expect(page.getByText('chat-answer-' + n, { exact: true }).first()).toBeVisible()
+    }
+    await page.reload()
+    await expect(page.getByText('chat-answer-2', { exact: true }).first()).toBeVisible()
+    await page.getByText('更多').last().click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('button', { name: 'DSH Anywhere' }).click()
+    const toggle = page.getByRole('region', { name: 'Linux 沙箱' }).getByRole('switch')
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    expect(optional).toEqual([])
+  })
+
   test('turn', async ({ page }) => {
     const results = await mockModel(page, [[{ type: 'text', text: 'Hello from mock' }]])
     await onboard(page)
@@ -691,7 +721,7 @@ test.describe('chrome-only', () => {
       if (idx === 0) await onboard(page)
       else {
         await page.getByText('新会话', { exact: true }).first().click()
-        await page.waitForTimeout(300)
+        await selectStandard(page)
       }
       await choosePermission(page, mode)
       await send(page, `perm ${mode}`)

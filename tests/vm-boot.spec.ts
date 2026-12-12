@@ -151,7 +151,7 @@ test('Layer 0.1: UP unkernel boots Alpine, bind mounts are canonical, and OPFS p
   await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
 })
 
-test('kernel, Alpine and VFS overlap on cold start and work on offline reload', async ({ page, context, baseURL, browserName }) => {
+test('only VFS loads on cold start, Linux downloads on first use and works on offline reload', async ({ page, context, baseURL, browserName }) => {
   test.skip(browserName !== 'chromium', 'Measures an isolated persistent Chrome install')
   const { createServer, get } = await import('node:http')
   const { promise: release, resolve: resume } = Promise.withResolvers<void>()
@@ -193,15 +193,17 @@ test('kernel, Alpine and VFS overlap on cold start and work on offline reload', 
     await page.goto(`http://127.0.0.1:${addr.port}/`, { waitUntil: 'commit' })
     const bar = page.locator('#boot-progress progress')
     await expect(bar).toHaveCount(1)
-    // Only one byte per transfer can reach the browser until all three are in flight.
-    await expect(bar).toHaveJSProperty('value', 3)
-    expect(totals.size).toBe(3)
+    // Only the VFS should contribute to startup progress.
+    await expect(bar).toHaveJSProperty('value', 1)
+    expect(totals.size).toBe(1)
     await expect(bar).toHaveJSProperty('max', [...totals.values()].reduce((sum, size) => sum + size, 0))
     resume()
     await page.locator('[data-composer-input]').waitFor()
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
     const exec = () => page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('uname', ['-s']))
+    expect([...totals.keys()]).toEqual([expect.stringContaining('/vfs-image.')])
     expect((await exec()).stdout.trim()).toBe('Linux')
+    expect(totals.size).toBe(3)
     for (const [path, count] of counts) {
       if (/\/(unkernel\.|alpine-core\.|vfs-image\.)/.test(path)) expect(count, path).toBe(1)
       expect(path).not.toMatch(/\/(?:fonts|python(?:-packages)?|poppler-utils)\.[a-f0-9]{16}\./)

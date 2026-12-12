@@ -113,6 +113,8 @@ async function onboard(page: Page): Promise<void> {
     await page.getByRole('button', { name: '保存并继续' }).click()
   }
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  await page.getByRole('button', { name: '聊天模式' }).first().click()
+  await page.getByText('标准模式', { exact: true }).last().click()
 }
 
 async function send(page: Page, text: string): Promise<void> {

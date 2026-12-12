@@ -105,6 +105,7 @@ interface RemoteLinkStatus {
   hostKeyFingerprint: string | null
 }
 type ActiveHostRef = { kind: 'local' } | { kind: 'remote'; hostId: string }
+interface AssetEvent { event: 'vm-asset'; asset: 'kernel' | 'alpine'; state: 'cached' | 'loading' | 'failed' | 'ready'; loaded: number; total: number }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
 interface HostPreferencesStatus {
@@ -152,7 +153,7 @@ interface BrowserApi {
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
-  onEvent(listener: (event: SignInEvent) => void): () => void
+  onEvent(listener: (event: SignInEvent | AssetEvent) => void): () => void
 }
 /** The slice of upstream's `ctx.workspaces` (`@deepseek-ai/dsh-api-workspace-controller`) used here. */
 interface WorkspaceView { workspaceId: string; path: string; title: string }
@@ -179,9 +180,6 @@ const T = zh
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
       menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
-      jspiTitle: '当前浏览器不支持内置 Linux 沙箱',
-      jspiBody: '工作区文件系统与终端依赖 WebAssembly JSPI。请升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari / iOS 27+ 以使用完整功能。',
-      gotIt: '知道了',
       sectionTitle: 'DSH Anywhere',
       dataGroup: '数据',
       egressGroup: '公网出口',
@@ -241,7 +239,8 @@ const T = zh
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '启用 Linux 沙箱',
       sandboxDescOff: '聊天与工作区文件仍可使用；Bash、Python、ffmpeg 与终端需要沙箱。',
-      sandboxDescIdle: '首次使用时启动，约需 20–40 秒。',
+      sandboxProgress: (mb: string) => `正在准备本地 Linux · ${mb} MB`,
+      sandboxDescIdle: '允许本地任务按需下载并启动 Linux。聊天和 SSH 无需下载。',
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
       sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
       remoteGroup: '远程主机',
@@ -275,9 +274,6 @@ const T = zh
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
       menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
-      jspiTitle: 'Browser does not support the Linux sandbox',
-      jspiBody: 'Workspace tools and the terminal require WebAssembly JSPI. Upgrade to Chrome / Edge 137+, Firefox 153+, or Safari / iOS 27+ for full functionality.',
-      gotIt: 'Got it',
       sectionTitle: 'DSH Anywhere',
       dataGroup: 'Data',
       egressGroup: 'Internet egress',
@@ -337,7 +333,8 @@ const T = zh
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Enable Linux sandbox',
       sandboxDescOff: 'Chat and workspace files keep working; Bash, Python, ffmpeg, and the terminal need the sandbox.',
-      sandboxDescIdle: 'Starts on first use, about 20–40 seconds.',
+      sandboxProgress: (mb: string) => `Preparing local Linux · ${mb} MB`,
+      sandboxDescIdle: 'Local tasks download and start Linux on demand. Chat and SSH do not need it.',
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
       sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
       remoteGroup: 'Remote hosts',
@@ -1277,29 +1274,6 @@ const inBrowserStorage = (dir: string): boolean => /^(?:\/workspaces|\/root|\/tm
 
 export const inject = ['slots']
 
-function UnsupportedBrowserModal() {
-  const [problems, setProblems] = useState<string[] | null>(null)
-  useEffect(() => {
-    if (api()?.hostMode === 'remote') return
-    void api()?.vmStatus().then((vm) => {
-      if (vm.sandboxEnabled && !vm.support.ok) setProblems(vm.support.problems)
-    }, () => {})
-  }, [])
-  if (problems === null) return null
-  return (
-    <Modal
-      open
-      onClose={() => { setProblems(null) }}
-      title={T.jspiTitle}
-      closeLabel={T.close}
-      description={T.jspiBody}
-      footer={<Button variant="primary" onClick={() => { setProblems(null) }}>{T.gotIt}</Button>}
-    >
-      {problems.length > 0 ? <div style={note(true)}>{problems.join(' · ')}</div> : null}
-    </Modal>
-  )
-}
-
 // ── Settings → DSH Anywhere page (layout mirrors upstream General Settings) ──
 const pageStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 28, width: '100%', minWidth: 0, padding: '8px 0', color: 'var(--dsw-alias-label-primary)' }
 const pageTitle: CSSProperties = { margin: '0 0 -4px', fontSize: 18, lineHeight: '28px', fontWeight: 500 }
@@ -1314,6 +1288,26 @@ function Group({ id, label, children }: { id: string; label: string; children: R
       <h3 id={headingId} style={groupTitle}>{label}</h3>
       <div style={card}>{children}</div>
     </section>
+  )
+}
+
+function LinuxDownloadProgress() {
+  const [progress, setProgress] = useState<string | null>(null)
+  useEffect(() => {
+    const assets = new Map<string, AssetEvent>()
+    return api()?.onEvent(event => {
+      if (event.event !== 'vm-asset') return
+      assets.set(event.asset, event)
+      const parts = [...assets.values()]
+      const mb = (key: 'loaded' | 'total') => (parts.reduce((n, item) => n + item[key], 0) / 1e6).toFixed(1)
+      setProgress(parts.some(item => item.state === 'loading') ? T.sandboxProgress(mb('loaded') + ' / ' + mb('total')) : null)
+    })
+  }, [])
+  return progress === null ? null : (
+    <div role="status" style={{ position: 'fixed', bottom: 16, left: '50%', transform: 'translateX(-50%)', padding: '8px 16px',
+      borderRadius: 12, background: 'var(--dsw-alias-bg-base, Canvas)', color: 'CanvasText', zIndex: 100, pointerEvents: 'none', whiteSpace: 'nowrap' }}>
+      {progress}
+    </div>
   )
 }
 
@@ -1367,7 +1361,7 @@ export function apply(ctx: Context): void {
   if (browser?.hostMode === 'remote') return
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
-    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-unsupported-vm' }, UnsupportedBrowserModal)
+    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-linux-download' }, LinuxDownloadProgress)
   })
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
