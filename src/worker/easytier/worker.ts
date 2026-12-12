@@ -1,3 +1,4 @@
+import { meshPorts, sharedStart } from '../net/mesh-ports.ts'
 /**
  * Dedicated EasyTier Worker (`dist/dsh-browser/easytier-worker.js`).
  *
@@ -57,9 +58,12 @@ interface ActiveUdpFlow {
   closed: boolean
 }
 
-const ports = new Set<MessagePort>()
-const activeTcp = new Map<number, ActiveTcpStream>()
-const activeUdp = new Map<number, ActiveUdpFlow>()
+const createStreams = () => ({
+  activeTcp: new Map<number, ActiveTcpStream>(),
+  activeUdp: new Map<number, ActiveUdpFlow>(),
+})
+const ports = meshPorts(createStreams, closeStreams)
+const startShared = sharedStart(startNode)
 
 let storePromise: Promise<EasyTierStateStore> | undefined
 let compiledModulePromise: Promise<WebAssembly.Module> | undefined
@@ -101,12 +105,12 @@ function send(port: MessagePort, msg: EasyTierWorkerOutbound, transfer?: Transfe
     if (transfer && transfer.length > 0) port.postMessage(msg, transfer)
     else port.postMessage(msg)
   } catch {
-    ports.delete(port)
+    ports.detach(port)
   }
 }
 
 function broadcast(evt: EasyTierWorkerEvent): void {
-  for (const port of ports) send(port, evt)
+  for (const port of ports.keys()) send(port, evt)
 }
 
 function broadcastStatus(): void {
@@ -177,7 +181,7 @@ async function ensureWasmCompiled(): Promise<WebAssembly.Module> {
   return await compiledModulePromise
 }
 
-function closeAllStreams(reason: string | null): void {
+function closeStreams({ activeTcp, activeUdp }: ReturnType<typeof createStreams>, reason: string | null = null): void {
   for (const [id, st] of [...activeTcp]) {
     activeTcp.delete(id)
     st.closed = true
@@ -194,7 +198,7 @@ function closeAllStreams(reason: string | null): void {
 }
 
 async function stopNode(): Promise<EasyTierStatus> {
-  closeAllStreams('EasyTier stopped')
+  for (const client of ports.values()) closeStreams(client, 'EasyTier stopped')
   const prev = runtime
   runtime = null
   connections = 0
@@ -233,6 +237,7 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
     return snapshotStatus()
   }
 
+  if (runtime && options === undefined) return snapshotStatus()
   const store = await getStore()
   if (options !== undefined) {
     currentConfig = await store.setConfig(options)
@@ -352,7 +357,7 @@ async function resolveIpv4Target(host: string): Promise<string> {
 function finishTcpStream(st: ActiveTcpStream, err: string | null): void {
   if (st.closed) return
   st.closed = true
-  activeTcp.delete(st.streamId)
+  ports.get(st.port)?.activeTcp.delete(st.streamId)
   st.queue.length = 0
   st.buffered = 0
   const handle = st.stream
@@ -405,7 +410,7 @@ async function openTcpStream(port: MessagePort, streamId: number, host: string, 
     writing: false,
     closed: false,
   }
-  activeTcp.set(streamId, st)
+  ports.get(port)!.activeTcp.set(streamId, st)
 
   void (async () => {
     try {
@@ -447,7 +452,7 @@ async function openTcpStream(port: MessagePort, streamId: number, host: string, 
 function finishUdpFlow(flow: ActiveUdpFlow, err: string | null): void {
   if (flow.closed) return
   flow.closed = true
-  activeUdp.delete(flow.flowId)
+  ports.get(flow.port)?.activeUdp.delete(flow.flowId)
   const sock = flow.socket
   flow.socket = null
   if (sock !== null) void sock.close().catch(() => {})
@@ -465,7 +470,9 @@ async function openUdpFlow(port: MessagePort, flowId: number, host: string, remo
     socket: null,
     closed: false,
   }
-  activeUdp.set(flowId, flow)
+  const streams = ports.get(port)
+  if (!streams || rt !== runtime) throw new Error('EasyTier port closed')
+  streams.activeUdp.set(flowId, flow)
 
   const sock = await rt.bindUdp(0, 10_000)
   if (flow.closed) {
@@ -498,6 +505,10 @@ async function openUdpFlow(port: MessagePort, flowId: number, host: string, remo
 
 async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promise<unknown> {
   const store = await getStore()
+  const streams = ports.get(port)
+  if (!streams) throw new Error('Mesh port closed')
+  const { activeTcp, activeUdp } = streams
+  if (req.op === 'detach') { ports.detach(port); return }
   switch (req.op) {
     case 'createPort': {
       const channel = new MessageChannel()
@@ -508,7 +519,7 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
       await refreshHealth()
       return snapshotStatus()
     case 'start':
-      return await startNode(req.payload as EasyTierStartOptions | undefined)
+      return await startShared(req.payload as EasyTierStartOptions | undefined)
     case 'stop':
       return await stopNode()
     case 'setConfig': {
@@ -597,7 +608,7 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
 }
 
 function attachPort(port: MessagePort): void {
-  ports.add(port)
+  ports.attach(port)
   port.addEventListener('message', (event: MessageEvent<EasyTierRpcRequest>) => {
     const req = event.data
     if (!req || typeof req !== 'object' || req.kind !== 'req' || typeof req.id !== 'number') return

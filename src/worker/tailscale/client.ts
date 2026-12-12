@@ -70,6 +70,7 @@ export function createAttachedTailscalePort(worker: Worker): MessagePort {
 
 export class TailscaleWorkerClient {
   private readonly port: MessagePort
+  private closed = false
   private nextRpcId = 1
   private nextFetchId = 1
   private nextTcpId = 1
@@ -101,6 +102,7 @@ export class TailscaleWorkerClient {
   }
 
   private call<T>(op: string, payload?: unknown, transfer?: Transferable[]): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Mesh client closed'))
     const id = this.nextRpcId++
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
@@ -387,7 +389,7 @@ export class TailscaleWorkerClient {
   netDialUdp(host: string, port: number, callbacks: UdpClientCallbacks): UdpClientHandle {
     const flowId = this.nextUdpId++
     this.udpFlows.set(flowId, callbacks)
-    void this.call('netUdpOpen', { flowId, host, port }).catch((err: unknown) => {
+    const opened = this.call('netUdpOpen', { flowId, host, port }).catch((err: unknown) => {
       const cb = this.udpFlows.get(flowId)
       this.udpFlows.delete(flowId)
       cb?.onClose(err instanceof Error ? err : new Error(String(err)))
@@ -395,17 +397,29 @@ export class TailscaleWorkerClient {
     return {
       send: (data: Uint8Array) => {
         const copy = new Uint8Array(data)
-        void this.call('netUdpSend', { flowId, data: copy }, [copy.buffer]).catch(() => {})
+        void opened.then(() => {
+          if (this.udpFlows.has(flowId)) return this.call('netUdpSend', { flowId, data: copy }, [copy.buffer])
+        }).catch(() => {})
       },
       close: () => {
         this.udpFlows.delete(flowId)
-        void this.call('netUdpClose', { flowId }).catch(() => {})
+        void opened.then(() => this.call('netUdpClose', { flowId })).catch(() => {})
       },
     }
   }
 
   close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.port.postMessage({ kind: 'req', id: 0, op: 'detach' })
     this.port.close()
+    const error = new Error('Mesh client closed')
+    for (const cb of this.tcpStreams.values()) cb.onClose(error)
+    for (const cb of this.udpFlows.values()) cb.onClose(error)
+    this.tcpStreams.clear()
+    this.udpFlows.clear()
+    this.listeners.clear()
+    for (const fetchId of this.fetches.keys()) this.handleMessage({ kind: 'evt', event: 'httpError', fetchId, error: error.message })
     for (const p of this.pending.values()) p.reject(new Error('TailscaleWorkerClient closed'))
     this.pending.clear()
   }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { decodeDnsAResponse, encodeDnsAQuery } from '../../src/worker/easytier/dns.ts'
 import {
   encodeEasyTierToml,
@@ -219,7 +219,7 @@ describe('EasyTierWorkerClient & createEasyTierNetBackend', () => {
       })
       sock.send(new TextEncoder().encode('q'))
       expect(await udpGot.promise).toBe('pong')
-      expect(receivedUdp).toEqual(['q'])
+      await vi.waitFor(() => expect(receivedUdp).toEqual(['q']))
       sock.close()
     } finally {
       client.close()

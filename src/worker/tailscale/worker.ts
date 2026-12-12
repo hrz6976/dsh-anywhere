@@ -1,3 +1,4 @@
+import { meshPorts, sharedStart } from '../net/mesh-ports.ts'
 /**
  * Dedicated Tailscale Worker (`dist/dsh-browser/tailscale-worker.js`).
  *
@@ -90,10 +91,13 @@ const globals = globalThis as unknown as {
   __tsWasmCreateNode?: (config: Record<string, unknown>) => GoWasmTSNode | Error
 }
 
-const ports = new Set<MessagePort>()
-const activeFetches = new Map<number, GoWasmFetchHandle>()
-const activeTcp = new Map<number, GoWasmTcpHandle>()
-const activeUdp = new Map<number, GoWasmUdpHandle>()
+const createStreams = () => ({
+  activeFetches: new Map<number, GoWasmFetchHandle>(),
+  activeTcp: new Map<number, GoWasmTcpHandle>(),
+  activeUdp: new Map<number, GoWasmUdpHandle>(),
+})
+const ports = meshPorts(createStreams, closeStreams)
+const startShared = sharedStart(startNode)
 
 let storePromise: Promise<TailscaleStateStore> | undefined
 let wasmReadyPromise: Promise<void> | undefined
@@ -131,12 +135,12 @@ function send(port: MessagePort, msg: TailscaleWorkerOutbound, transfer?: Transf
     if (transfer && transfer.length > 0) port.postMessage(msg, transfer)
     else port.postMessage(msg)
   } catch {
-    ports.delete(port)
+    ports.detach(port)
   }
 }
 
 function broadcast(evt: TailscaleWorkerEvent): void {
-  for (const port of ports) send(port, evt)
+  for (const port of ports.keys()) send(port, evt)
 }
 
 function broadcastStatus(): void {
@@ -308,7 +312,7 @@ function requireNode(): GoWasmTSNode {
   return node
 }
 
-function abortAllActiveStreams(): void {
+function closeStreams({ activeFetches, activeTcp, activeUdp }: ReturnType<typeof createStreams>): void {
   for (const h of activeFetches.values()) h.abort()
   activeFetches.clear()
   for (const h of activeTcp.values()) h.destroy()
@@ -319,6 +323,10 @@ function abortAllActiveStreams(): void {
 
 async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promise<unknown> {
   const store = await getStore()
+  const streams = ports.get(port)
+  if (!streams) throw new Error('Mesh port closed')
+  const { activeFetches, activeTcp, activeUdp } = streams
+  if (req.op === 'detach') { ports.detach(port); return }
   switch (req.op) {
     case 'createPort': {
       // A fresh client port for another worker (e.g. unkernel VM or remote SSH worker).
@@ -331,7 +339,7 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       return snapshotStatus()
 
     case 'start':
-      return await startNode(req.payload as TailscaleStartOptions | undefined)
+      return await startShared(req.payload as TailscaleStartOptions | undefined)
 
     case 'login':
       requireNode().login()
@@ -379,7 +387,7 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       return { flushed: true }
 
     case 'resetState': {
-      abortAllActiveStreams()
+      for (const client of ports.values()) closeStreams(client)
       if (node !== null) {
         try { await node.logout() } catch { /* best-effort logout */ }
         node.close()
@@ -522,7 +530,7 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
 }
 
 function attachPort(port: MessagePort): void {
-  ports.add(port)
+  ports.attach(port)
   port.addEventListener('message', (event: MessageEvent<TailscaleRpcRequest>) => {
     const data = event.data
     if (!data || typeof data !== 'object' || data.kind !== 'req') return
