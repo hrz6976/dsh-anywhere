@@ -1,12 +1,5 @@
-/**
- * Dedicated Remote SSH WASM Worker (`dist/dsh-browser/remote-worker.js`).
- *
- * Hosts the transport-neutral Go SSH + pinned loopback HTTP/WebSocket runtime
- * (`go/ssh`, compressed as `ssh.<hash>.wasm.gz`). Dials remote SSH servers
- * over whichever `NetBackend` the host requires:
- *   - `'wisp'`: `wispBackend(wispUrl)` directly inside this Worker (never loads Tailscale)
- *   - `'tailscale'`: `createTailscaleNetBackend` over an attached Tailscale `MessagePort`
- */
+/** One standard SSH connection over the selected private network or global exit. */
+import { formatHostPort, isIpLiteral } from '../net/address.ts'
 import { wispBackend } from '#unkernel/core/net-wisp.ts'
 import type { NetBackend, NetConnection } from 'unkernel/web'
 import {
@@ -21,8 +14,6 @@ import { TailscaleWorkerClient } from '../tailscale/client.ts'
 import { createTailscaleNetBackend } from '../vm/tailscale-net.ts'
 import type {
   RemoteHostKeyInfo,
-  RemoteHttpRequestPayload,
-  RemoteHttpResponseHeaders,
   RemoteRpcRequest,
   RemoteSshConnectOptions,
   RemoteSshConnectResult,
@@ -45,15 +36,6 @@ interface GoDialBridge {
   dial(host: string, port: number, callbacks: GoDialCallbacks): NetConnection
 }
 
-interface GoWasmFetchHandle {
-  abort(): void
-}
-
-interface GoWasmWsHandle {
-  send(data: string | Uint8Array): void
-  close(code?: number, reason?: string): void
-}
-
 interface GoWasmSshRuntime {
   sshConnect(
     cfg: Record<string, unknown>,
@@ -64,28 +46,7 @@ interface GoWasmSshRuntime {
   ): Promise<RemoteSshConnectResult>
   sshExec(connId: number, command: string, timeoutMs?: number): Promise<RemoteSshExecResult>
   sshPing(connId: number, timeoutMs?: number): Promise<boolean>
-  sshOpenHttpSession(connId: number, remotePort: number, token?: string): Promise<{ sessionId: number }>
   sshClose(connId: number): void
-  fetch(
-    sessionId: number,
-    req: { method: string; url: string; headers: readonly (readonly [string, string])[]; body?: Uint8Array; redirect?: string },
-    callbacks: {
-      onHeaders: (h: RemoteHttpResponseHeaders) => void
-      onChunk: (chunk: Uint8Array) => void
-      onDone: () => void
-      onError: (err: string) => void
-    },
-  ): GoWasmFetchHandle
-  openWebSocket(
-    sessionId: number,
-    req: { url: string; protocols?: readonly string[]; headers?: readonly (readonly [string, string])[] },
-    callbacks: {
-      onOpen: () => void
-      onMessage: (data: string | Uint8Array, isBinary: boolean) => void
-      onClose: (code: number, reason: string) => void
-      onError: (err: string) => void
-    },
-  ): GoWasmWsHandle
   close(): void
 }
 
@@ -105,14 +66,6 @@ function send(msg: RemoteWorkerOutbound, transfer?: Transferable[]): void {
 
 function emit(evt: RemoteWorkerEvent, transfer?: Transferable[]): void {
   send(evt, transfer)
-}
-
-function isIpLiteral(host: string): boolean {
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')
-}
-
-function formatHostPort(host: string, port: number): string {
-  return host.includes(':') ? `[${host}]:${String(port)}` : `${host}:${String(port)}`
 }
 
 let wasmReadyPromise: Promise<void> | undefined
@@ -290,11 +243,7 @@ async function getRuntime(transport: RemoteTransportKind, wispUrl?: string): Pro
 }
 
 let nextConnId = 1
-let nextSessionId = 1
 const connEntries = new Map<number, { readonly rt: GoWasmSshRuntime; readonly goConnId: number }>()
-const sessionEntries = new Map<number, { readonly rt: GoWasmSshRuntime; readonly goSessionId: number }>()
-const activeFetches = new Map<number, GoWasmFetchHandle>()
-const activeSockets = new Map<number, GoWasmWsHandle>()
 const pendingHostKeys = new Map<string, {
   resolve: (ok: boolean) => void
   reject: (err: Error) => void
@@ -304,12 +253,6 @@ const pendingHostKeys = new Map<string, {
 function requireConn(connId: number) {
   const entry = connEntries.get(connId)
   if (!entry) throw new Error(`Unknown SSH connection ${String(connId)}`)
-  return entry
-}
-
-function requireSession(sessionId: number) {
-  const entry = sessionEntries.get(sessionId)
-  if (!entry) throw new Error(`Unknown remote HTTP session ${String(sessionId)}`)
   return entry
 }
 
@@ -407,115 +350,11 @@ async function handleRequest(req: RemoteRpcRequest): Promise<unknown> {
       return await entry.rt.sshPing(entry.goConnId, timeoutMs)
     }
 
-    case 'sshOpenHttpSession': {
-      const { connId, remotePort, token } = req.payload as { connId: number; remotePort: number; token?: string }
-      const entry = requireConn(connId)
-      const { sessionId: goSessionId } = await entry.rt.sshOpenHttpSession(entry.goConnId, remotePort, token ?? '')
-      const sessionId = nextSessionId++
-      sessionEntries.set(sessionId, { rt: entry.rt, goSessionId })
-      return { sessionId }
-    }
-
     case 'sshClose': {
       const { connId } = req.payload as { connId: number }
       const entry = connEntries.get(connId)
       connEntries.delete(connId)
       if (entry) entry.rt.sshClose(entry.goConnId)
-      return { closed: true }
-    }
-
-    case 'httpFetch': {
-      const p = req.payload as RemoteHttpRequestPayload
-      const entry = requireSession(p.sessionId)
-      const handle = entry.rt.fetch(
-        entry.goSessionId,
-        {
-          method: p.method,
-          url: p.url,
-          headers: p.headers,
-          body: p.body,
-          redirect: p.redirect,
-        },
-        {
-          onHeaders: (headers) => {
-            emit({ kind: 'evt', event: 'httpHeaders', fetchId: p.fetchId, headers })
-          },
-          onChunk: (chunk) => {
-            const copy = new Uint8Array(chunk)
-            emit({ kind: 'evt', event: 'httpChunk', fetchId: p.fetchId, chunk: copy }, [copy.buffer])
-          },
-          onDone: () => {
-            activeFetches.delete(p.fetchId)
-            emit({ kind: 'evt', event: 'httpDone', fetchId: p.fetchId })
-          },
-          onError: (error) => {
-            activeFetches.delete(p.fetchId)
-            emit({ kind: 'evt', event: 'httpError', fetchId: p.fetchId, error })
-          },
-        },
-      )
-      activeFetches.set(p.fetchId, handle)
-      return { started: true }
-    }
-
-    case 'httpAbort': {
-      const { fetchId } = req.payload as { fetchId: number }
-      const h = activeFetches.get(fetchId)
-      if (h !== undefined) {
-        activeFetches.delete(fetchId)
-        h.abort()
-      }
-      return { aborted: true }
-    }
-
-    case 'wsOpen': {
-      const { wsId, sessionId, url, protocols, headers } = req.payload as {
-        wsId: number
-        sessionId: number
-        url: string
-        protocols?: readonly string[]
-        headers?: readonly (readonly [string, string])[]
-      }
-      const entry = requireSession(sessionId)
-      const handle = entry.rt.openWebSocket(
-        entry.goSessionId,
-        { url, protocols, headers },
-        {
-          onOpen: () => { emit({ kind: 'evt', event: 'wsOpen', wsId }) },
-          onMessage: (data, isBinary) => {
-            if (isBinary && data instanceof Uint8Array) {
-              const copy = new Uint8Array(data)
-              emit({ kind: 'evt', event: 'wsMessage', wsId, data: copy, isBinary: true }, [copy.buffer])
-            } else {
-              emit({ kind: 'evt', event: 'wsMessage', wsId, data: String(data), isBinary: false })
-            }
-          },
-          onClose: (code, reason) => {
-            activeSockets.delete(wsId)
-            emit({ kind: 'evt', event: 'wsClose', wsId, code, reason })
-          },
-          onError: (error) => {
-            emit({ kind: 'evt', event: 'wsError', wsId, error })
-          },
-        },
-      )
-      activeSockets.set(wsId, handle)
-      return { opened: true }
-    }
-
-    case 'wsSend': {
-      const { wsId, data } = req.payload as { wsId: number; data: string | Uint8Array }
-      activeSockets.get(wsId)?.send(data)
-      return { sent: true }
-    }
-
-    case 'wsClose': {
-      const { wsId, code, reason } = req.payload as { wsId: number; code?: number; reason?: string }
-      const h = activeSockets.get(wsId)
-      if (h !== undefined) {
-        activeSockets.delete(wsId)
-        h.close(code, reason)
-      }
       return { closed: true }
     }
 

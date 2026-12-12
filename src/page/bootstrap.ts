@@ -1,13 +1,4 @@
-/**
- * Pre-Cordis PWA bootstrap for dsh-browser, spliced ahead of upstream `apps/web`'s entry tag.
- *
- * Supports two mutually exclusive runtime modes selected by `dsh-browser:active-host`:
- * - **Local Mode** (default): Spawns the persistent `dsh-host` Worker (OPFS + `unkernel` Linux VM),
- *   lazily spawns the Tailscale Worker when enabled, and connects upstream's `WorkerTunnel`.
- * - **Remote Mode** (`dsh-go` model): Spawns ONLY the Tailscale Worker, skips `dsh-host` Worker,
- *   VFS download, and `unkernel` VM completely, and mounts `apps/web` directly against the remote
- *   machine's loopback `dsh web` over Tailscale SSH (`src/page/remote-transport.ts`).
- */
+/** Harness always runs in this browser. Optional SSH sessions only carry remote work. */
 import '../shared/polyfills.ts'
 import {
   chooseWorkerHostSource,
@@ -17,24 +8,13 @@ import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig, suppressIosBlankPopup,
 } from './account-bridge.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
-import { trackBoot, trackRemoteBoot } from './boot-progress.ts'
-import { createHostChrome } from './host-chrome.ts'
+import { trackBoot } from './boot-progress.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
-import { connectRemoteHost } from './remote-transport.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
-import { connectSsh } from './ssh.ts'
+import { sshWorkspaces } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
-import { SshHostLink } from '../remote/ssh-link.ts'
-import {
-  readActiveHostRef,
-  writeActiveHostRef,
-  type ActiveHostRef,
-  type RemoteHostConfig,
-  type RemoteHostSecret,
-  type RemoteLinkStatus,
-} from '../remote/types.ts'
-import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
+import type { RemoteHostConfig, RemoteHostSecret } from '../remote/types.ts'
 import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWorkerClient } from '../worker/tailscale/client.ts'
 import type {
   TailscaleStartOptions,
@@ -58,7 +38,6 @@ const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
 const easytierWorkerUrl = new URL(`./easytier-worker.js${buildQuery}`, import.meta.url)
 const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
-const browserWorkspaceUrl = new URL(`./browser-workspace.js${buildQuery}`, import.meta.url).href
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
 suppressIosBlankPopup()
@@ -196,26 +175,12 @@ function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
   }
 }
 
-function switchHost(ref: ActiveHostRef): void {
-  writeActiveHostRef(ref)
-  const url = new URL(location.href)
-  if (url.searchParams.has('host')) {
-    url.searchParams.delete('host')
-    location.href = url.href
-  } else {
-    location.reload()
-  }
-}
-
 let remoteHostStorePromise: Promise<RemoteHostStore> | null = null
 function getRemoteHostStore(): Promise<RemoteHostStore> {
   return (remoteHostStorePromise ??= RemoteHostStore.open())
 }
 
-function createRemoteHostsApi(
-  getLink: () => SshHostLink | null,
-  linkStatusListeners?: Set<(status: RemoteLinkStatus) => void>,
-) {
+function createRemoteHostsApi() {
   return {
     list: async (): Promise<RemoteHostConfig[]> => (await getRemoteHostStore()).listHosts(),
     save: async (host: RemoteHostConfig): Promise<RemoteHostConfig> => await (await getRemoteHostStore()).saveHost(host),
@@ -228,148 +193,14 @@ function createRemoteHostsApi(
       return { saved: true }
     },
     getSecret: async (hostId: string): Promise<RemoteHostSecret | null> => (await getRemoteHostStore()).getHostSecret(hostId),
-    getLinkStatus: (): RemoteLinkStatus | null => getLink()?.status ?? null,
-    onLinkStatus: (listener: (status: RemoteLinkStatus) => void): (() => void) => {
-      if (!linkStatusListeners) return () => {}
-      linkStatusListeners.add(listener)
-      return () => { linkStatusListeners.delete(listener) }
-    },
-    restartManaged: async (): Promise<void> => {
-      const link = getLink()
-      if (link) await link.restartManaged()
-    },
   }
 }
 
-const activeHost = readActiveHostRef()
-
-// The next module script can run during IndexedDB reads. Both Host transports
-// settle this same deferred once they have registered the client modules.
+// Publish the UI readiness gate before reading IndexedDB.
 const boot = globalThis as { __DSH_BOOT_READY__?: PromiseWithResolvers<void> }
 boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
 
-if (activeHost.kind === 'remote') {
-  // ── Remote Host Mode (dsh-go model: no local dsh-host Worker, no local VM) ──
-  const remoteWorker = new Worker(remoteWorkerUrl, { type: 'module', name: 'dsh-remote-ssh' })
-  const remoteClient = new RemoteSshWorkerClient(remoteWorker)
-  const linkStatusListeners = new Set<(status: RemoteLinkStatus) => void>()
-  let activeLink: SshHostLink | null = null
-  const progress = trackRemoteBoot(() => {
-    registerServiceWorker(async () => { await tailscaleClient?.flush() })
-  })
-
-  const chrome = createHostChrome({
-    onSwitchToLocal: () => { switchHost({ kind: 'local' }) },
-    onRetry: () => { activeLink?.retry() },
-    onRestartManaged: () => { void activeLink?.restartManaged().catch(() => {}) },
-    onRespondHostKey: (requestId, accepted) => { void remoteClient.sshRespondHostKey(requestId, accepted) },
-  })
-
-  remoteClient.onEvent((evt) => {
-    if (evt.event === 'sshCheckUrl') {
-      chrome.showAuthUrl('Tailscale SSH check mode', `Approve SSH access to ${evt.host}:\n${evt.banner}`, evt.url)
-    } else if (evt.event === 'hostKeyVerify') {
-      chrome.showHostKeyPrompt(evt.info)
-    }
-  })
-
-  const tailscaleApi = createTailscaleApi()
-  const easytierApi = createEasyTierApi()
-
-  ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
-    hostMode: 'remote' as const,
-    activeHost,
-    switchHost,
-    tailscale: tailscaleApi,
-    easytier: easytierApi,
-    remoteHosts: createRemoteHostsApi(() => activeLink, linkStatusListeners),
-    runSandboxedJs,
-    onEvent: () => () => {},
-    resetStorage: async () => {
-      setMeshStartup('tailscale', null)
-      setMeshStartup('easytier', null)
-      writeActiveHostRef({ kind: 'local' })
-      await activeLink?.close().catch(() => {})
-      await (await getRemoteHostStore()).clearAll().catch(() => {})
-      await tailscaleClient?.resetState().catch(() => {})
-      await easytierClient?.resetState().catch(() => {})
-      location.reload()
-    },
-  }
-
-  window.addEventListener('online', () => { activeLink?.kick() })
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') activeLink?.kick()
-    else void tailscaleClient?.flush().catch(() => {})
-  })
-  window.addEventListener('pagehide', () => { void tailscaleClient?.flush().catch(() => {}) })
-
-  try {
-    const hostStore = await getRemoteHostStore()
-    const target = hostStore.getHost(activeHost.hostId)
-    if (!target) {
-      throw new Error(`Saved remote host "${activeHost.hostId}" was not found.`)
-    }
-
-    // Spawn Tailscale Worker ONLY when this host uses the Tailscale transport.
-    let tsClientForLink: TailscaleWorkerClient | null = null
-    if (target.transport === 'tailscale') {
-      const { worker: tsWorker, client: tsClient } = ensureTailscaleWorker()
-      tsClientForLink = tsClient
-      await remoteClient.attachTailscalePort(createAttachedTailscalePort(tsWorker))
-      tsClient.onEvent((evt) => {
-        if (evt.event === 'authUrl') {
-          chrome.showAuthUrl('Tailscale sign-in required', 'Authorize this browser node in Tailscale to connect to your remote host.', evt.url)
-        } else if (evt.event === 'state' && evt.state === 'Running') {
-          chrome.clearAuthUrl()
-        }
-      })
-    }
-
-    const link = new SshHostLink({
-      remote: remoteClient,
-      ts: tsClientForLink,
-      host: target,
-      transport: target.transport,
-      wispUrl: target.wispUrl,
-      loadSecret: async () => hostStore.getHostSecret(target.id),
-      onHostKeyPinned: async (keyType, fingerprint) => {
-        await hostStore.setHostPin(target.id, keyType, fingerprint)
-      },
-    })
-    activeLink = link
-    link.onEvent((evt) => {
-      if (evt.type === 'status') {
-        progress.update(evt.status.hostLabel, evt.status.detail)
-        chrome.setLinkStatus(evt.status)
-        for (const listener of linkStatusListeners) listener(evt.status)
-      }
-    })
-    await connectRemoteHost({
-      remoteClient,
-      link,
-      browserWorkspaceUrl,
-      onProgress: (detail) => { progress.update(target.label || target.host, detail) },
-    })
-    progress.client()
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    progress.fail(msg)
-    chrome.setLinkStatus(activeLink?.status ?? {
-      phase: 'failed',
-      hostId: activeHost.hostId,
-      hostLabel: activeHost.hostId,
-      detail: 'Could not connect to remote host',
-      error: msg,
-      sharedInstanceConflict: false,
-      hostKeyType: null,
-      hostKeyFingerprint: null,
-      endpoint: null,
-    })
-    throw error
-  }
-} else {
-  // ── Local Browser Host Mode (Worker + OPFS + unkernel Linux VM) ─────────────
+{
   let overlays: readonly (string | URL)[] = []
   if (new URLSearchParams(location.search).has('preview-fixture')) {
     overlays = (await chooseWorkerHostSource({ image })).overlays
@@ -433,32 +264,26 @@ if (activeHost.kind === 'remote') {
 
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
-    hostMode: 'local' as const,
-    activeHost,
-    switchHost,
     config,
     tailscale: tailscaleApi,
     easytier: easytierApi,
     remoteHosts: {
-      ...createRemoteHostsApi(() => null),
-      async check(id: string, signal: AbortSignal = new AbortController().signal) {
-        const ssh = await connectSsh(await getRemoteHostStore(), id, {
-          preferences: api.getPreferences,
-          tailscale: tailscaleApi.getStatus,
-          easytier: easytierApi.getStatus,
-          tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
-          easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
-        }, remoteWorkerUrl, signal)
-        ssh.close()
-        return ssh.cwd
-      },
+      ...createRemoteHostsApi(),
+      ...sshWorkspaces(getRemoteHostStore, {
+        preferences: api.getPreferences,
+        tailscale: tailscaleApi.getStatus,
+        easytier: easytierApi.getStatus,
+        tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
+        easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
+      }, remoteWorkerUrl),
     },
     runSandboxedJs,
     onEvent: ctrl.onEvent,
     resetStorage: async () => {
+      await (await getRemoteHostStore()).clearAll()
+      for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
       setMeshStartup('tailscale', null)
       setMeshStartup('easytier', null)
-      writeActiveHostRef({ kind: 'local' })
       if (tailscaleClient || await savedNode('tailscale')) await ensureTailscaleWorker().client.resetState()
       if (easytierClient || await savedNode('easytier')) await ensureEasyTierWorker().client.resetState()
       return await api.resetStorage()

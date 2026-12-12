@@ -94,12 +94,11 @@ describe('RemoteHostStore', () => {
   const wispHost: RemoteHostConfig = {
     id: 'wisp-1',
     label: 'Public Server',
-    transport: 'wisp',
+    transport: 'auto',
     host: 'ssh.example.com',
     port: 22,
     username: 'alice',
     authMethod: 'password',
-    mode: 'managed',
   }
 
   it('persists hosts and TOFU pins, invalidating pin on host/port/transport change', async () => {
@@ -126,7 +125,7 @@ describe('RemoteHostStore', () => {
     }
   })
 
-  it('rejects authMethod=tailscale when transport is wisp', async () => {
+  it('rejects authMethod=tailscale when transport is automatic', async () => {
     const store = await RemoteHostStore.open({ indexedDB: null, sessionStorage: null })
     await expect(store.saveHost({ ...wispHost, authMethod: 'tailscale' })).rejects.toThrow(/transport="tailscale"/)
   })

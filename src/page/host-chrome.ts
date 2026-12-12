@@ -1,24 +1,11 @@
-/**
- * Zero-dependency page-level chrome overlay (completely outside Cordis) for
- * Remote Server Backends.
- *
- * Guarantees the user can never be trapped by a crashed, disconnected, or
- * version-skewed remote `dsh web` host, and surfaces interactive Tailscale
- * login / SSH check-mode URLs and OpenSSH TOFU host-key prompts even before
- * the Cordis UI mounts.
- */
-import type { RemoteLinkStatus } from '../remote/types.ts'
 import type { RemoteHostKeyInfo } from '../worker/remote/protocol.ts'
 
 export interface HostChromeCallbacks {
-  onSwitchToLocal(): void
-  onRetry(): void
-  onRestartManaged(): void
+  onCancel(): void
   onRespondHostKey(requestId: string, accepted: boolean): void
 }
 
 export interface HostChromeController {
-  setLinkStatus(status: RemoteLinkStatus): void
   showAuthUrl(title: string, description: string, url: string): void
   clearAuthUrl(): void
   showHostKeyPrompt(info: RemoteHostKeyInfo): void
@@ -28,45 +15,11 @@ export interface HostChromeController {
 const zh = typeof navigator !== 'undefined' && /^zh\b/i.test(document.documentElement.lang || navigator.language)
 
 export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeController {
-  let bannerEl: HTMLDivElement | null = null
   let modalEl: HTMLDivElement | null = null
-
-  function removeBanner(): void {
-    bannerEl?.remove()
-    bannerEl = null
-  }
 
   function removeModal(): void {
     modalEl?.remove()
     modalEl = null
-  }
-
-  function ensureBanner(): HTMLDivElement {
-    if (bannerEl !== null) return bannerEl
-    const el = document.createElement('div')
-    el.id = 'dsh-remote-host-banner'
-    el.setAttribute('role', 'status')
-    Object.assign(el.style, {
-      position: 'fixed',
-      top: '0',
-      insetInline: '0',
-      zIndex: '10050',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: '12px',
-      padding: '8px 14px',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
-      fontSize: '13px',
-      lineHeight: '1.4',
-      color: '#fff',
-      background: '#1f2937',
-      boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
-      flexWrap: 'wrap',
-    })
-    document.body.append(el)
-    bannerEl = el
-    return el
   }
 
   function makeButton(label: string, primary: boolean, onClick: () => void): HTMLButtonElement {
@@ -132,44 +85,6 @@ export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeCont
   }
 
   return {
-    setLinkStatus(status) {
-      if (status.phase === 'connected') {
-        removeBanner()
-        removeModal()
-        return
-      }
-      if (status.phase !== 'reconnecting' && status.phase !== 'failed') return
-
-      const el = ensureBanner()
-      el.style.background = status.phase === 'failed' ? '#991b1b' : '#92400e'
-      el.textContent = ''
-
-      const text = document.createElement('span')
-      text.textContent = `${status.hostLabel}: ${status.detail}${status.error ? ` — ${status.error}` : ''}`
-      const actions = document.createElement('div')
-      Object.assign(actions.style, { display: 'flex', gap: '8px', alignItems: 'center' })
-
-      if (status.sharedInstanceConflict) {
-        actions.append(makeButton(
-          zh ? '重启托管 DSH' : 'Restart managed DSH',
-          true,
-          () => { callbacks.onRestartManaged() },
-        ))
-      } else {
-        actions.append(makeButton(
-          zh ? '重试' : 'Retry',
-          true,
-          () => { callbacks.onRetry() },
-        ))
-      }
-      actions.append(makeButton(
-        zh ? '切换回本地' : 'Switch to Local',
-        false,
-        () => { callbacks.onSwitchToLocal() },
-      ))
-      el.append(text, actions)
-    },
-
     showAuthUrl(title, description, url) {
       openModal(title, description, (card) => {
         const actions = document.createElement('div')
@@ -192,9 +107,9 @@ export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeCont
           textDecoration: 'none',
         })
         actions.append(link)
-        actions.append(makeButton(zh ? '切换回本地' : 'Switch to Local', false, () => {
+        actions.append(makeButton(zh ? '取消' : 'Cancel', false, () => {
           removeModal()
-          callbacks.onSwitchToLocal()
+          callbacks.onCancel()
         }))
         card.append(actions)
       })
@@ -225,7 +140,6 @@ export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeCont
     },
 
     dispose() {
-      removeBanner()
       removeModal()
     },
   }

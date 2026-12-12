@@ -356,9 +356,6 @@ const { indexKey } = await packLinuxVmAssets()
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
 const outAssetDir = join(DIST_DIR, 'dsh-browser')
-// Ship a static copy of `@dsh-browser/browser-workspace`'s client face so Remote Mode can register
-// Settings → Network / Remote Hosts via `loader.create` without needing the plugin on the remote host.
-copyFileSync(join(PLUGIN_DIR, 'lib/client.js'), join(outAssetDir, 'browser-workspace.js'))
 const buildDigest = createHash('sha256')
   .update(readFileSync(imageOut))
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
@@ -370,7 +367,6 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(outAssetDir, 'onnx-worker.js')))
   .update(readFileSync(join(outAssetDir, 'tailscale-worker.js')))
   .update(readFileSync(join(outAssetDir, 'remote-worker.js')))
-  .update(readFileSync(join(outAssetDir, 'browser-workspace.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')
   .slice(0, 12)

@@ -1,3 +1,4 @@
+import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
 import type { HostPreferencesStatus } from '../shared/protocol.ts'
 import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
@@ -26,12 +27,13 @@ export function shellPath(path: string): string {
 export async function connectSsh(store: RemoteHostStore, id: string, network: SshNetwork, workerUrl: URL, signal: AbortSignal) {
   const host = store.getHost(id)
   if (!host) throw new Error('Unknown SSH host')
+  if (!['auto', 'tailscale', 'easytier'].includes(host.transport)) throw new Error('Select an SSH network')
   const cd = 'cd ' + shellPath(host.workingDirectory ?? '')
   const [prefs, ts, et] = await Promise.all([network.preferences(), network.tailscale(), network.easytier()])
   const cidr = et.config.ipv4 || et.ipv4
   const tail = isTailnetHost(host.host, ts.netMap)
   const easy = !!cidr && ipv4InCidr(host.host, cidr)
-  const automatic = host.transport === 'wisp'
+  const automatic = host.transport === 'auto'
   if (automatic && easy && tail) throw new Error('Ambiguous SSH destination. Choose a private network.')
   const transport = automatic ? tail ? 'tailscale' : easy ? 'easytier' : prefs.networkBackend : host.transport
   const viaExit = automatic && !tail && !easy
@@ -51,7 +53,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   signal.addEventListener('abort', close, { once: true })
   worker.onerror = close
   const chrome = createHostChrome({
-    onSwitchToLocal: close, onRetry: close, onRestartManaged: close,
+    onCancel: close,
     onRespondHostKey: (key, accept) => { void client.sshRespondHostKey(key, accept).catch(() => {}) },
   })
   const off = client.onEvent(evt => {
@@ -82,5 +84,58 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   } finally {
     off()
     chrome.dispose()
+  }
+}
+
+
+type Binding = { id: string; identity: string; cwd: string }
+const bindingKey = (session: string) => 'dsh-browser:ssh:' + session
+
+function identity(host: RemoteHostConfig): string {
+  return JSON.stringify([host.host, host.port, host.username, host.transport, host.authMethod,
+    host.workingDirectory, host.hostKeyType, host.hostKeyFingerprint])
+}
+
+/** A task is pinned to its original account, fingerprint and resolved directory. */
+export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: SshNetwork, url: URL) {
+  const open = async (id: string, signal = new AbortController().signal) =>
+    connectSsh(await store(), id, network, url, signal)
+  const binding = (session: string): Binding | null =>
+    JSON.parse(localStorage.getItem(bindingKey(session)) ?? 'null') as Binding | null
+  const target = async (session: string) => {
+    const saved = binding(session)
+    if (!saved) throw new Error('Choose an SSH workspace first')
+    const host = (await store()).getHost(saved.id)
+    if (!host || identity(host) !== saved.identity) throw new Error('SSH target changed. Start a new task.')
+    return { ...saved, label: host.username + '@' + host.host + ':' + host.port }
+  }
+  return {
+    binding,
+    target,
+    async check(id: string, signal?: AbortSignal) {
+      const ssh = await open(id, signal)
+      ssh.close()
+      return ssh.cwd
+    },
+    async bind(session: string, id: string, signal?: AbortSignal) {
+      if (binding(session)) throw new Error('SSH workspace is already assigned')
+      const ssh = await open(id, signal)
+      try {
+        const host = (await store()).getHost(id)
+        if (!host?.hostKeyFingerprint || binding(session)) throw new Error('SSH target changed')
+        const value: Binding = { id, identity: identity(host), cwd: ssh.cwd }
+        localStorage.setItem(bindingKey(session), JSON.stringify(value))
+        return value
+      } finally { ssh.close() }
+    },
+    async run(session: string, command: string, signal?: AbortSignal) {
+      const expected = await target(session)
+      const ssh = await open(expected.id, signal)
+      try {
+        const current = await target(session)
+        if (current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
+        return await ssh.exec(command)
+      } finally { ssh.close() }
+    },
   }
 }

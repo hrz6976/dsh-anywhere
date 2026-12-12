@@ -4,7 +4,7 @@
  * Settings instead of floating over the app.
  *
  * - Settings → DSH Anywhere, one page owning everything this browser build adds:
- *   - Remote hosts: run the UI against a `dsh web` on another machine over SSH.
+ *   - Remote hosts: connect to standard SSH hosts.
  *   - Linux sandbox: turn the local VM on or off.
  *   - Internet egress: where public traffic leaves (Wisp, or a Tailscale / EasyTier exit node).
  *   - Private networks: the shared Tailscale and EasyTier nodes, each connected independently.
@@ -69,21 +69,16 @@ interface EasyTierStatus {
   config: EasyTierNodeConfig
   error: string | null
 }
-type RemoteTransportKind = 'wisp' | 'tailscale'
+type RemoteTransportKind = 'auto' | 'tailscale' | 'easytier'
 type RemoteAuthMethod = 'tailscale' | 'password' | 'privateKey'
-type RemoteDshMode = 'managed' | 'attachOnly'
 interface RemoteHostConfig {
   id: string
   label: string
   transport: RemoteTransportKind
-  wispUrl?: string
   host: string
   port: number
   username: string
   authMethod: RemoteAuthMethod
-  mode: RemoteDshMode
-  launchCommand?: string
-  remotePort?: number
   workingDirectory?: string
   hostKeyType?: string
   hostKeyFingerprint?: string
@@ -92,19 +87,7 @@ interface RemoteHostSecret {
   password?: string
   privateKeyPem?: string
   passphrase?: string
-  attachToken?: string
 }
-interface RemoteLinkStatus {
-  phase: string
-  hostId: string
-  hostLabel: string
-  detail: string
-  error: string | null
-  sharedInstanceConflict: boolean
-  hostKeyType: string | null
-  hostKeyFingerprint: string | null
-}
-type ActiveHostRef = { kind: 'local' } | { kind: 'remote'; hostId: string }
 interface AssetEvent { event: 'vm-asset'; asset: 'kernel' | 'alpine'; state: 'cached' | 'loading' | 'failed' | 'ready'; loaded: number; total: number }
 interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
 type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
@@ -119,9 +102,6 @@ interface HostPreferencesStatus {
 interface BrowserApi {
   getPreferences(): Promise<HostPreferencesStatus>
   setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null; sandbox?: boolean }): Promise<HostPreferencesStatus>
-  hostMode?: 'local' | 'remote'
-  activeHost?: ActiveHostRef
-  switchHost?: (ref: ActiveHostRef) => void
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
   tailscale?: {
@@ -146,9 +126,6 @@ interface BrowserApi {
     delete(hostId: string): Promise<{ deleted: true }>
     setSecret(hostId: string, secret: RemoteHostSecret | null, persist?: boolean): Promise<{ saved: true }>
     getSecret(hostId: string): Promise<RemoteHostSecret | null>
-    getLinkStatus(): RemoteLinkStatus | null
-    onLinkStatus?(listener: (status: RemoteLinkStatus) => void): () => void
-    restartManaged(): Promise<void>
   }
   resetStorage(): Promise<unknown>
   readFile(path: string): Promise<Uint8Array | null>
@@ -246,15 +223,11 @@ const T = zh
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
       sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
       remoteGroup: '远程主机',
-      activeHostTitle: '当前主机',
-      switchToLocal: '切换回本地',
-      restartManaged: '重启托管 DSH',
       savedHostsTitle: '已保存的远程主机',
-      savedHostsDesc: '远程机器上的 dsh web，经 SSH 接入。',
+      savedHostsDesc: '使用标准 SSH，命令以远程账号的权限执行。',
       addHost: '添加主机',
       editHost: '编辑',
       deleteHost: '删除',
-      connectHost: '连接',
       connectedBadge: '当前已连接',
       noHosts: '尚未保存任何远程主机。',
       tailnetPeersTitle: 'Tailnet 在线节点',
@@ -340,15 +313,11 @@ const T = zh
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
       sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
       remoteGroup: 'Remote hosts',
-      activeHostTitle: 'Active host',
-      switchToLocal: 'Switch to Local',
-      restartManaged: 'Restart managed DSH',
       savedHostsTitle: 'Saved remote hosts',
-      savedHostsDesc: 'A dsh web on another machine, over SSH.',
+      savedHostsDesc: 'Standard SSH. Commands run with the remote account’s permissions.',
       addHost: 'Add host',
       editHost: 'Edit',
       deleteHost: 'Delete',
-      connectHost: 'Connect',
       connectedBadge: 'Active',
       noHosts: 'No remote hosts saved yet.',
       tailnetPeersTitle: 'Tailnet peers',
@@ -837,7 +806,7 @@ function SandboxRow({ prefs, onSaved }: { prefs: HostPreferencesStatus | null; o
   )
 }
 
-// ── DSH Anywhere → Remote hosts (`dsh web` on another machine over SSH) ─────
+// ── DSH Anywhere → Remote hosts ─────
 const selectStyle: CSSProperties = {
   padding: '6px 10px',
   borderRadius: 6,
@@ -851,49 +820,38 @@ interface HostFormDraft {
   id: string
   label: string
   transport: RemoteTransportKind
-  wispUrl: string
   host: string
   port: string
   username: string
   authMethod: RemoteAuthMethod
-  mode: RemoteDshMode
-  launchCommand: string
-  remotePort: string
   workingDirectory: string
   password: string
   privateKeyPem: string
   passphrase: string
-  attachToken: string
   persistSecret: boolean
 }
 
 function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
-  const transport: RemoteTransportKind = prefill?.transport ?? 'wisp'
+  const transport: RemoteTransportKind = prefill?.transport ?? 'auto'
   const defaultAuth: RemoteAuthMethod = transport === 'tailscale' ? 'tailscale' : 'privateKey'
   return {
     id: prefill?.id ?? `host-${Date.now().toString(36)}`,
     label: prefill?.label ?? '',
     transport,
-    wispUrl: prefill?.wispUrl ?? '',
     host: prefill?.host ?? '',
     port: prefill?.port ?? '22',
     username: prefill?.username ?? 'root',
     authMethod: prefill?.authMethod ?? defaultAuth,
-    mode: prefill?.mode ?? 'managed',
-    launchCommand: prefill?.launchCommand ?? 'dsh web',
-    remotePort: prefill?.remotePort ?? '3080',
     workingDirectory: prefill?.workingDirectory ?? '',
     password: '',
     privateKeyPem: '',
     passphrase: '',
-    attachToken: '',
     persistSecret: false,
   }
 }
 
 function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
-  const [linkStatus, setLinkStatus] = useState<RemoteLinkStatus | null>(() => api()?.remoteHosts?.getLinkStatus() ?? null)
   const [draft, setDraft] = useState<HostFormDraft | null>(null)
   const [checking, setChecking] = useState<AbortController | null>(null)
   useEffect(() => () => checking?.abort(), [checking])
@@ -901,8 +859,6 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   const { message, busy, run } = useAction()
 
   const browser = api()
-  const isRemote = browser?.hostMode === 'remote'
-  const activeHostId = browser?.activeHost?.kind === 'remote' ? browser.activeHost.hostId : null
 
   const reloadHosts = (): void => {
     void browser?.remoteHosts?.list().then(setHosts, () => {})
@@ -910,7 +866,6 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
 
   useEffect(() => {
     reloadHosts()
-    return browser?.remoteHosts?.onLinkStatus?.(setLinkStatus)
   }, [])
 
   const openEdit = (h: RemoteHostConfig): void => {
@@ -919,14 +874,10 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
       id: h.id,
       label: h.label,
       transport: h.transport,
-      wispUrl: h.wispUrl ?? '',
       host: h.host,
       port: String(h.port),
       username: h.username,
       authMethod: h.authMethod,
-      mode: h.mode,
-      launchCommand: h.launchCommand ?? 'dsh web',
-      remotePort: h.remotePort ? String(h.remotePort) : '3080',
       workingDirectory: h.workingDirectory ?? '',
     }))
   }
@@ -936,32 +887,28 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
     const hostVal = draft.host.trim()
     const userVal = draft.username.trim()
     const portNum = Number.parseInt(draft.port, 10) || 22
-    const remotePortNum = Number.parseInt(draft.remotePort, 10) || 3080
     if (!hostVal || !userVal) return
 
     run(async () => {
       const existing = hosts.find(h => h.id === draft.id)
-      const authMethod: RemoteAuthMethod = draft.transport === 'wisp' && draft.authMethod === 'tailscale'
+      const authMethod: RemoteAuthMethod = draft.transport !== 'tailscale' && draft.authMethod === 'tailscale'
         ? 'privateKey'
         : draft.authMethod
       const cfg: RemoteHostConfig = {
         id: draft.id,
         label: draft.label.trim() || hostVal,
         transport: draft.transport,
-        ...(draft.transport === 'wisp' && draft.wispUrl.trim() ? { wispUrl: draft.wispUrl.trim() } : {}),
         host: hostVal,
         port: portNum,
         username: userVal,
         authMethod,
-        mode: draft.mode,
-        ...(draft.mode === 'managed' ? { launchCommand: draft.launchCommand.trim() || 'dsh web' } : { remotePort: remotePortNum }),
         ...(draft.workingDirectory.trim() ? { workingDirectory: draft.workingDirectory.trim() } : {}),
         ...(existing?.hostKeyType ? { hostKeyType: existing.hostKeyType } : {}),
         ...(existing?.hostKeyFingerprint ? { hostKeyFingerprint: existing.hostKeyFingerprint } : {}),
       }
       await browser.remoteHosts!.save(cfg)
 
-      const hasSecretInput = Boolean(draft.password || draft.privateKeyPem || draft.attachToken)
+      const hasSecretInput = Boolean(draft.password || draft.privateKeyPem)
       if (hasSecretInput) {
         await browser.remoteHosts!.setSecret(
           cfg.id,
@@ -969,7 +916,6 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
             ...(draft.password ? { password: draft.password } : {}),
             ...(draft.privateKeyPem ? { privateKeyPem: draft.privateKeyPem } : {}),
             ...(draft.passphrase ? { passphrase: draft.passphrase } : {}),
-            ...(draft.attachToken ? { attachToken: draft.attachToken } : {}),
           },
           draft.persistSecret,
         )
@@ -980,28 +926,8 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   }
 
   const peers = (tsStatus?.netMap?.peers ?? []).filter(p => p.online === true)
-  const activeDesc = [
-    linkStatus?.hostLabel || activeHostId || 'Remote',
-    linkStatus?.detail ?? '',
-    linkStatus?.hostKeyFingerprint ? `SSH ${linkStatus.hostKeyType ?? ''} ${linkStatus.hostKeyFingerprint}` : '',
-  ].filter(Boolean).join(' · ')
-
   return (
     <>
-      {/* Local Mode needs no "active host" row: this browser is the host, and each saved host has its own Connect. */}
-      {isRemote ? (
-        <Row heading={T.activeHostTitle} description={activeDesc}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button variant="outline" disabled={busy} onClick={() => {
-              run(async () => { await browser?.remoteHosts?.restartManaged() })
-            }}>{T.restartManaged}</Button>
-            <Button variant="primary" onClick={() => { browser?.switchHost?.({ kind: 'local' }) }}>
-              {T.switchToLocal}
-            </Button>
-          </div>
-        </Row>
-      ) : null}
-
       <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} message={message} last={peers.length === 0}>
         <Button variant="outline" onClick={() => { setEditingExisting(false); setDraft(emptyDraft()) }}>
           {T.addHost}
@@ -1010,15 +936,14 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
           {hosts.length === 0 ? (
             <div style={desc}>{T.noHosts}</div>
           ) : hosts.map(h => {
-            const isCurrent = activeHostId === h.id
             return (
               <div key={h.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap' }}>
                 <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                   <div style={title}>
-                    {h.label} {isCurrent ? `(${T.connectedBadge})` : ''}
+                    {h.label}
                   </div>
                   <div style={desc}>
-                    {h.transport === 'tailscale' ? 'Tailscale' : 'Wisp'} · {h.username}@{h.host}:{String(h.port)} · {h.authMethod} · {h.mode}
+                    {h.transport === 'auto' ? (zh ? '全局出口' : 'Global exit') : h.transport} · {h.username}@{h.host}:{String(h.port)} · {h.authMethod}
                     {h.hostKeyFingerprint ? ` · ${h.hostKeyFingerprint}` : ''}
                   </div>
                 </div>
@@ -1036,14 +961,8 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
                           } finally { setChecking(null) }
                         })
                       }}>{zh ? '测试 SSH' : 'Test SSH'}</Button>)}
-                  {!isCurrent ? (
-                    <Button variant="primary" onClick={() => { browser?.switchHost?.({ kind: 'remote', hostId: h.id }) }}>
-                      {T.connectHost}
-                    </Button>
-                  ) : null}
                   <Button variant="outline" onClick={() => { openEdit(h) }}>{T.editHost}</Button>
-                  <Button variant="outline" disabled={busy || isCurrent} onClick={() => {
-                    if (isCurrent) return
+                  <Button variant="outline" disabled={busy} onClick={() => {
                     run(async () => {
                       await browser?.remoteHosts?.delete(h.id)
                       reloadHosts()
@@ -1100,18 +1019,15 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
             <select value={draft.transport} style={selectStyle}
               onChange={(e) => {
                 const nextTransport = e.currentTarget.value as RemoteTransportKind
-                const nextAuth: RemoteAuthMethod = nextTransport === 'wisp' && draft.authMethod === 'tailscale'
+                const nextAuth: RemoteAuthMethod = nextTransport !== 'tailscale' && draft.authMethod === 'tailscale'
                   ? 'privateKey'
                   : draft.authMethod
                 setDraft({ ...draft, transport: nextTransport, authMethod: nextAuth })
               }}>
-              <option value="wisp">Wisp (any public SSH host, no Tailscale needed)</option>
+              <option value="auto">{zh ? '自动 · 使用全局出口' : 'Automatic · global exit'}</option>
+              <option value="easytier">EasyTier</option>
               <option value="tailscale">Tailscale (tailnet peer)</option>
             </select>
-            {draft.transport === 'wisp' ? (
-              <Input value={draft.wispUrl} placeholder="Optional custom Wisp URL (defaults to built-in relay)" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-                onChange={(e) => { setDraft({ ...draft, wispUrl: e.currentTarget.value }) }} />
-            ) : null}
             <div style={{ display: 'flex', gap: 8 }}>
               <Input value={draft.host} placeholder={draft.transport === 'tailscale' ? 'MagicDNS / 100.x.y.z' : 'Hostname or public IP'} autoCapitalize="off" autoCorrect="off" spellCheck={false}
                 onChange={(e) => { setDraft({ ...draft, host: e.currentTarget.value }) }} style={{ flex: 1 }} />
@@ -1129,11 +1045,6 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
                 <option value="privateKey">OpenSSH Private Key</option>
                 <option value="password">OpenSSH Password</option>
               </select>
-              <select value={draft.mode} style={{ ...selectStyle, flex: 1 }}
-                onChange={(e) => { setDraft({ ...draft, mode: e.currentTarget.value as RemoteDshMode }) }}>
-                <option value="managed">Managed dsh web</option>
-                <option value="attachOnly">Attach only</option>
-              </select>
             </div>
             {draft.authMethod === 'password' ? (
               <Input type="password" value={draft.password} placeholder="SSH password"
@@ -1148,22 +1059,9 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
                   onChange={(e) => { setDraft({ ...draft, passphrase: e.currentTarget.value }) }} />
               </>
             ) : null}
-            {draft.mode === 'managed' ? (
-              <>
-                <Input value={draft.launchCommand} placeholder="dsh web" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-                  onChange={(e) => { setDraft({ ...draft, launchCommand: e.currentTarget.value }) }} />
-                <Input value={draft.workingDirectory} placeholder="Optional working directory (e.g. ~/projects)"
-                  onChange={(e) => { setDraft({ ...draft, workingDirectory: e.currentTarget.value }) }} />
-              </>
-            ) : (
-              <>
-                <Input value={draft.remotePort} placeholder="Remote loopback port (e.g. 3080)" inputMode="numeric"
-                  onChange={(e) => { setDraft({ ...draft, remotePort: e.currentTarget.value }) }} />
-                <Input type="password" value={draft.attachToken} placeholder="Launch token from remote dsh web"
-                  onChange={(e) => { setDraft({ ...draft, attachToken: e.currentTarget.value }) }} />
-              </>
-            )}
-            {(draft.authMethod !== 'tailscale' || draft.mode === 'attachOnly') ? (
+            <Input value={draft.workingDirectory} placeholder={zh ? '远程目录，例如 ~/projects' : 'Remote directory, e.g. ~/projects'}
+              onChange={(e) => { setDraft({ ...draft, workingDirectory: e.currentTarget.value }) }} />
+            {draft.authMethod !== 'tailscale' ? (
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer' }}>
                 <input type="checkbox" checked={draft.persistSecret}
                   onChange={(e) => { setDraft({ ...draft, persistSecret: e.currentTarget.checked }) }} />
@@ -1325,33 +1223,28 @@ function LinuxDownloadProgress() {
 }
 
 function DshAnywhereSection() {
-  // Remote Mode has no local dsh-host: no sandbox, egress preference, or browser data to manage,
-  // and only the shared Tailscale node is useful (it carries Tailscale remote hosts).
-  const local = api()?.hostMode !== 'remote'
   const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
   const [ts, setTs] = useTailscaleStatus()
   const [et, setEt] = useEasyTierStatus()
   useEffect(() => {
-    if (local) void api()?.getPreferences().then(setPrefs, () => {})
-  }, [local])
+    void api()?.getPreferences().then(setPrefs, () => {})
+  }, [])
 
   return (
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.sectionTitle}</h2>
       <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
-      {local ? <Group id="sandbox" label={T.sandboxGroup}><SandboxRow prefs={prefs} onSaved={setPrefs} /></Group> : null}
-      {local ? (
-        <Group id="egress" label={T.egressGroup}>
+      <Group id="sandbox" label={T.sandboxGroup}><SandboxRow prefs={prefs} onSaved={setPrefs} /></Group>
+      <Group id="egress" label={T.egressGroup}>
           <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
           {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
           <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
-        </Group>
-      ) : null}
-      <Group id="private-networks" label={T.meshGroup}>
-        <TailscaleRow ts={ts} setTs={setTs} last={!local} />
-        {local ? <EasyTierRow et={et} setEt={setEt} last /> : null}
       </Group>
-      {local ? <Group id="data" label={T.dataGroup}><DataRows /></Group> : null}
+      <Group id="private-networks" label={T.meshGroup}>
+        <TailscaleRow ts={ts} setTs={setTs} last={false} />
+        <EasyTierRow et={et} setEt={setEt} last />
+      </Group>
+      <Group id="data" label={T.dataGroup}><DataRows /></Group>
     </div>
   )
 }
@@ -1414,8 +1307,6 @@ export function apply(ctx: Context): void {
     name: 'settings.section.icon', id: 'dsh-anywhere',
   }, ({ size }: { size: number }) => <IconGlobeOutlineMedium size={size} />))
 
-  const browser = api()
-  if (browser?.hostMode === 'remote') return
   slots.inject('conversation.session.header.actions', () => slots.register({
     name: 'conversation.session.header.actions', id: 'browser-task-draft',
     inject: () => ({
@@ -1465,6 +1356,7 @@ export function apply(ctx: Context): void {
     }), 'dsh-browser: directory upload/download')
   })
 
+  const browser = api()
   if (browser === undefined) return
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
