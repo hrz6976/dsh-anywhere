@@ -14,6 +14,7 @@
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
+import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { Button, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
@@ -100,6 +101,7 @@ interface HostPreferencesStatus {
   sandbox: boolean
 }
 interface BrowserApi {
+  updates: AppUpdates
   meshStartup: {
     enabled(mesh: 'tailscale' | 'easytier'): boolean
     set(mesh: 'tailscale' | 'easytier', enabled: boolean): void
@@ -1254,6 +1256,59 @@ function LinuxDownloadProgress() {
   )
 }
 
+const updateTitle = zh ? '有新版本可用' : 'Update ready'
+const updateText = zh ? {
+  unsupported: '此浏览器环境不支持自动更新。',
+  checking: '正在检查更新…',
+  installing: '正在后台下载更新…',
+  current: '已是最新版本',
+  failed: '更新失败，当前版本仍可使用。请检查网络连接后重试。',
+  ready: '下次打开时会自动使用新版本。现在重载会中断运行中的任务和终端。',
+  reloading: '正在保存本地数据并重载…',
+  saveFailed: '未能保存本地数据，已取消重载。请重试。',
+} : {
+  unsupported: 'Automatic updates are unavailable in this browser.',
+  checking: 'Checking for updates…',
+  installing: 'Downloading the update in the background…',
+  current: 'Up to date',
+  failed: 'Update failed. Your current version still works. Check your connection and retry.',
+  ready: 'The update will load next time you open the app. Reloading now interrupts running tasks and terminals.',
+  reloading: 'Saving local data and reloading…',
+  saveFailed: 'Couldn’t save local data. Reload canceled. Please retry.',
+}
+
+function AppUpdate({ banner = false }: { banner?: boolean }) {
+  const updates = api()!.updates
+  const { phase, build, available, dismissed } = useSyncExternalStore(updates.subscribe, updates.getSnapshot)
+  const saving = phase === 'reloading'
+  const action = available
+    ? <Button variant="primary" disabled={saving} onClick={updates.reload}>
+        {saving ? T.working : zh ? '立即重载' : 'Reload now'}
+      </Button>
+    : phase !== 'unsupported' && <Button variant="outline" disabled={phase === 'checking' || phase === 'installing'} onClick={updates.check}>
+        {zh ? '检查更新' : 'Check for updates'}
+      </Button>
+  const status = <div role="status" style={note(phase === 'failed' || phase === 'saveFailed')}>{updateText[phase]}</div>
+  if (!banner) return <Row last heading={(zh ? '当前版本 ' : 'Current build ') + build} description={<>
+    {available && <div style={title}>{zh ? '待启用版本 ' : 'Ready to use '}{available}</div>}
+    {status}
+  </>}>{action}</Row>
+  if (!available || dismissed) return null
+  return <section aria-label={updateTitle} style={{
+    position: 'fixed', zIndex: 900, top: 'calc(env(safe-area-inset-top, 0px) + 54px)', insetInline: 0, margin: '0 auto',
+    width: 'min(410px, calc(100% - 28px))', boxSizing: 'border-box', padding: 16, borderRadius: 16,
+    background: 'var(--dsw-alias-bg-layer-2, Canvas)', border: '1px solid var(--dsw-alias-border-l2)',
+    boxShadow: 'var(--dsw-elevation-prominent, 0 8px 32px #0002)', pointerEvents: 'auto',
+  }}>
+    <div style={{ ...title, fontWeight: 600, marginBottom: 4 }}>{updateTitle}</div>
+    {status}
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+      <Button variant="outline" disabled={saving} onClick={updates.dismiss}>{zh ? '稍后' : 'Later'}</Button>
+      {action}
+    </div>
+  </section>
+}
+
 function DshAnywhereSection() {
   const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
   const [ts, setTs] = useTailscaleStatus()
@@ -1279,6 +1334,7 @@ function DshAnywhereSection() {
         <MeshStartupRow mesh="easytier" last />
       </Group>
       <Group id="data" label={T.dataGroup}><DataRows /></Group>
+      <Group id="updates" label={zh ? '应用更新' : 'App updates'}><AppUpdate /></Group>
     </div>
   )
 }
@@ -1535,6 +1591,7 @@ export function apply(ctx: Context): void {
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-linux-download' }, LinuxDownloadProgress)
+    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-update' }, () => <AppUpdate banner />)
   })
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)

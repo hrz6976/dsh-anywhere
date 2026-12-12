@@ -12,6 +12,14 @@ type SwManifestEntry = string | { url: string; revision: string | null }
 
 const sw = globalThis as unknown as ServiceWorkerGlobalScope
 const MANIFEST: SwManifestEntry[] = (self as unknown as { __WB_MANIFEST: SwManifestEntry[] }).__WB_MANIFEST
+const bootstrap = MANIFEST.map(e => typeof e === 'string' ? e : e.url).find(url => url.startsWith('./dsh-browser/bootstrap.js?v='))
+if (!bootstrap) throw new Error('Missing versioned bootstrap in the precache manifest')
+const build = new URL(bootstrap, sw.registration.scope).searchParams.get('v')
+
+sw.addEventListener('message', event => {
+  if (event.data === 'dsh:get-build') event.source?.postMessage({ type: 'dsh:build', build })
+})
+
 const REVISION_KEY = MANIFEST.map(e => typeof e === 'string' ? e : `${e.url}:${e.revision ?? ''}`).join('|')
 const DISTROS_ORIGIN = typeof __DSH_DISTROS_ORIGIN__ === 'string' ? __DSH_DISTROS_ORIGIN__ : ''
 const R2_PRECACHE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json)$/
@@ -62,6 +70,10 @@ sw.addEventListener('install', (event) => {
       try {
         const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })
         if (!res.ok) throw new Error(`Precache failed for ${url.pathname}: HTTP ${res.status}`)
+        // A rolling deployment can briefly return an index from a different release.
+        if (key === 'index.html' && !(await res.clone().text()).includes(bootstrap!)) {
+          throw new Error('The app shell does not match this service worker')
+        }
         // Workers Static Assets redirects index.html to the scope root. A navigation
         // with manual redirect mode cannot use a response carrying that redirect.
         await cache.put(url, res.redirected ? new Response(res.body, res) : res)

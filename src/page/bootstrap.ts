@@ -8,6 +8,7 @@ import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig, suppressIosBlankPopup,
 } from './account-bridge.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
+import { createAppUpdates } from './app-updates.ts'
 import { trackBoot } from './boot-progress.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
@@ -43,24 +44,6 @@ const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.u
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
 suppressIosBlankPopup()
 resetScrollAfterKeyboard()
-
-function registerServiceWorker(beforeReload?: () => Promise<void>): void {
-  if (!('serviceWorker' in navigator)) return
-  const hadController = navigator.serviceWorker.controller !== null
-  let reloading = false
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloading) return
-    reloading = true
-    void (beforeReload ? beforeReload().catch(() => {}) : Promise.resolve()).finally(() => { location.reload() })
-  })
-  void navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then((reg) => {
-    const checkUpdate = (): void => { void reg.update().catch(() => {}) }
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate() })
-    setInterval(checkUpdate, 30 * 60_000)
-  }).catch((err: unknown) => {
-    console.warn('[dsh-browser] Service Worker registration skipped:', err)
-  })
-}
 
 let tailscaleWorker: Worker | null = null
 let tailscaleClient: TailscaleWorkerClient | null = null
@@ -242,9 +225,12 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
   const ctrl = createControlClient(worker, config, initialTailscalePort, initialEasyTierPort)
   const api = createBrowserApi(ctrl)
-  const progress = trackBoot(ctrl, worker, () => {
-    registerServiceWorker(async () => { await api.flush() })
-  })
+  const save = () => Promise.all([api.flush(), tailscaleClient?.flush(), easytierClient?.flush()])
+  const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, save)
+  // Existing clients can check immediately. Avoid a second cold VFS download during first boot.
+  const controlled = !!navigator.serviceWorker?.controller
+  if (controlled) updates.start()
+  const progress = trackBoot(ctrl, worker, () => { if (!controlled) updates.start() })
 
   ctrl.onEvent(event => {
     if (event.event !== 'storage-error') return
@@ -283,6 +269,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   })
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
+    updates,
     config,
     meshStartup,
     tailscale: tailscaleApi,
@@ -311,11 +298,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     deliverCallback: (href: string) => deliverCallback(ctrl, href),
   }
 
-  const flush = (): void => {
-    void api.flush().catch(() => {})
-    if (tailscaleClient !== null) void tailscaleClient.flush().catch(() => {})
-    if (easytierClient !== null) void easytierClient.flush().catch(() => {})
-  }
+  const flush = () => { void save().catch(() => {}) }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
   window.addEventListener('pagehide', (event: PageTransitionEvent) => {
     if (event.persisted) void api.vmStop().catch(() => {})

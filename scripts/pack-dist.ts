@@ -378,7 +378,31 @@ for (const path of ['xterm/lib/xterm.mjs', 'xterm/css/xterm.css', 'addon-fit/lib
   copyFileSync(file, join(outAssetDir, path.split('/').at(-1)!))
   terminalAssets.update(readFileSync(file))
 }
+let html = readFileSync(join(DIST_DIR, 'index.html'), 'utf8')
+html = html.replace(/<title>[^<]*<\/title>/, '<title>DSH Anywhere</title>')
+html = html.replace(
+  '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+  '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="apple-mobile-web-app-status-bar-style" content="default" />\n    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />\n    <meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" />',
+)
+const bootScreen = readFileSync(join(PROJECT_ROOT, 'src/page/boot-screen.html'), 'utf8')
+const whaleAtlas = pageAssets.find(asset => asset.url.startsWith('plugins/@deepseek-ai/dsh-client-ui-brand-official/assets/breach-atlas-'))
+if (whaleAtlas === undefined) throw new Error('home whale atlas was not published as a page asset')
+// The boot screen is static HTML shown before any client code runs, so upstream's wordmark is rendered once here.
+const primitivesDir = join(DSH_REPO, 'packages/client/ui-primitives')
+const requireFromPrimitives = createRequire(join(primitivesDir, 'package.json'))
+const React = requireFromPrimitives('react') as { createElement: (type: unknown, props: object) => unknown }
+const { renderToStaticMarkup } = requireFromPrimitives('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string }
+Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the classic `React.createElement` runtime.
+const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
+const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'utf8')
+html = html.replace('<body>', '<body>' + appShell + bootScreen
+  .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
+  .replace('IMAGE_URL', `./${imageName}`)
+  .replace('STARTUP_BYTES', String(packResult.image.byteLength))
+  .replace('WHALE_ATLAS', whaleAtlas.url))
 const buildDigest = createHash('sha256')
+  .update(html)
+  .update(readFileSync(join(DIST_DIR, 'sw.js')))
   .update(terminalAssets.digest())
   .update(readFileSync(imageOut))
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
@@ -396,31 +420,9 @@ const buildDigest = createHash('sha256')
   .slice(0, 12)
 const versioned = (path: string): string => `${path}?v=${buildDigest}`
 
-let html = readFileSync(join(DIST_DIR, 'index.html'), 'utf8')
-html = html.replace(/<title>[^<]*<\/title>/, '<title>DSH Anywhere</title>')
-html = html.replace(
-  '<meta name="viewport" content="width=device-width, initial-scale=1" />',
-  '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="apple-mobile-web-app-status-bar-style" content="default" />\n    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />\n    <meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" />',
-)
 const anchor = html.indexOf('<script type="module"')
 if (anchor === -1) throw new Error('index.html missing module script entry tag')
 html = `${html.slice(0, anchor)}<script type="module" crossorigin src="${versioned('./dsh-browser/bootstrap.js')}"></script>${html.slice(anchor)}`
-const bootScreen = readFileSync(join(PROJECT_ROOT, 'src/page/boot-screen.html'), 'utf8')
-const whaleAtlas = pageAssets.find(asset => asset.url.startsWith('plugins/@deepseek-ai/dsh-client-ui-brand-official/assets/breach-atlas-'))
-if (whaleAtlas === undefined) throw new Error('home whale atlas was not published as a page asset')
-// The boot screen is static HTML shown before any client code runs, so upstream's wordmark is rendered once here.
-const primitivesDir = join(DSH_REPO, 'packages/client/ui-primitives')
-const requireFromPrimitives = createRequire(join(primitivesDir, 'package.json'))
-const React = requireFromPrimitives('react') as { createElement: (type: unknown, props: object) => unknown }
-const { renderToStaticMarkup } = requireFromPrimitives('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string }
-Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the classic `React.createElement` runtime.
-const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
-const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'utf8')
-html = html.replace('<body>', '<body>' + appShell + bootScreen
-  .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
-  .replace('IMAGE_URL', `./${imageName}`)
-  .replace('STARTUP_BYTES', String(packResult.image.byteLength))
-  .replace('WHALE_ATLAS', whaleAtlas.url))
 writeFileSync(join(DIST_DIR, 'index.html'), html)
 
 const manifestPath = join(DIST_DIR, 'manifest.webmanifest')

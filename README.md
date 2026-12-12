@@ -62,6 +62,10 @@ Saved Tailscale and EasyTier networks reconnect at launch by default. Disable ei
 - **Chrome / Edge**: Click the **Install** icon in the address bar.
 - **iOS / iPadOS Safari**: Tap **Share → Add to Home Screen**.
 
+The browser tab and installed app check for updates on launch, when you return to the app or reconnect, and every 15 minutes while visible. Updates download in the background. Once the new build is ready, choose **Reload now** to save local state and load it, or **Later** to keep working until the next reload or launch. Finish running tasks and terminal sessions before reloading.
+
+Open **Settings → DSH Anywhere → App updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
+
 ### 4. Import, Export & Manage Workspaces
 - **Import / Export ZIP**: Open **Settings → DSH Anywhere → Data** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.

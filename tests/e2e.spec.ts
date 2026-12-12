@@ -5,7 +5,7 @@
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
-import { createServer } from 'node:http'
+import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -120,8 +120,8 @@ async function mockModel(page: Page, script: MockBlock[][], tools?: string[][]):
   return toolResults
 }
 
-async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard'): Promise<void> {
-  await page.goto('/')
+async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url = '/'): Promise<void> {
+  await page.goto(url)
   const preview = page.getByRole('button', { name: '继续', exact: true })
   const addKey = page.getByRole('button', { name: '添加 API Key' })
   await preview.or(addKey).first().waitFor({ timeout: 60_000 })
@@ -208,6 +208,99 @@ test('boot', async ({ page }) => {
   const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
   expect(status.backend).toBe('opfs')
   expect(wheelRequests).toEqual([])
+})
+
+test('PWA installs updates in the background and reloads only on request', async ({ page, context, baseURL }) => {
+  test.setTimeout(100_000)
+  // Publish successive builds on a private origin without rewriting dist under parallel tests.
+  let build = '111111111111'
+  let broken = false
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, baseURL)
+    if (url.pathname === '/sw.js' || url.pathname === '/' || url.pathname === '/index.html') {
+      const script = url.pathname === '/sw.js'
+      const source = readFileSync(join(ROOT, '../dist', script ? 'sw.js' : 'index.html'), 'utf8')
+      const version = broken && !script ? '000000000000' : build
+      res.writeHead(200, { 'content-type': script ? 'text/javascript' : 'text/html', 'cache-control': 'no-cache' })
+      res.end(source.replace(/\?v=[0-9a-f]{12}/g, '?v=' + version))
+      return
+    }
+    get(url, upstream => {
+      res.writeHead(upstream.statusCode!, upstream.headers)
+      upstream.pipe(res)
+    }).on('error', () => res.destroy())
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('Missing update fixture port')
+    const version = () => page.locator('script[src*="dsh-browser/bootstrap.js"]').getAttribute('src')
+    const notice = page.getByRole('region', { name: '有新版本可用' })
+    const input = page.locator('[data-composer-input]')
+    await page.setViewportSize({ width: 390, height: 740 })
+    await onboard(page, 'chat', `http://127.0.0.1:${addr.port}/`)
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    await expect(notice).toHaveCount(0)
+    await input.fill('unfinished text')
+    await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
+      '/workspaces/default/keep.txt', new TextEncoder().encode('saved')))
+    build = '222222222222'
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(notice).toBeVisible()
+    expect(await version()).toContain('111111111111')
+    await expect(input).toContainText('unfinished text')
+    await expect.poll(() => notice.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+    await notice.getByRole('button', { name: '稍后' }).click()
+    await expect(notice).toBeHidden()
+    await expect(input).toContainText('unfinished text')
+    const settings = async () => {
+      await page.getByRole('button', { name: '打开侧边栏' }).last().click()
+      await page.getByText('更多').last().click()
+      await page.getByText('设置', { exact: true }).click()
+      await page.getByRole('button', { name: 'DSH Anywhere' }).click()
+      return page.getByRole('region', { name: '应用更新' })
+    }
+    const updates = await settings()
+    await expect(updates).toContainText('222222222222')
+    await context.setOffline(true)
+    await updates.getByRole('button', { name: '立即重载' }).click()
+    await expect.poll(version).toContain('222222222222')
+    await input.waitFor()
+    await expect(notice).toHaveCount(0)
+    expect(await readText(page, '/workspaces/default/keep.txt')).toBe('saved')
+    await context.setOffline(false)
+    await settings()
+    const check = updates.getByRole('button', { name: '检查更新' })
+    await check.click()
+    await expect(updates).toContainText('已是最新版本')
+    // A stale index at the CDN must not replace the installed shell.
+    broken = true
+    build = '333333333333'
+    await check.click()
+    await expect(updates).toContainText('更新失败')
+    await expect(notice).toHaveCount(0)
+    broken = false
+    build = '444444444444'
+    await check.click()
+    await expect(updates).toContainText('444444444444')
+    await page.reload()
+    await input.waitFor()
+    expect(await version()).toContain('444444444444')
+    await expect(notice).toHaveCount(0)
+
+    // A cached launch must catch a controller change even if the new worker wins the boot race.
+    build = '555555555555'
+    await page.reload()
+    await input.waitFor()
+    await expect(notice).toBeVisible()
+    await notice.getByRole('button', { name: '立即重载' }).click()
+    await expect.poll(version).toContain('555555555555')
+    await input.waitFor()
+    await expect(notice).toHaveCount(0)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
 })
 
 test('published chat artwork is available offline after installation', async ({ page, context }) => {
