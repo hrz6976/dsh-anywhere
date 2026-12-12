@@ -1343,6 +1343,50 @@ function DshAnywhereSection() {
   )
 }
 
+interface TaskDraftProps {
+  sessionId: string
+  useSessions<T>(select: (s: { byId: Record<string, { displayTitle: string; projectionValues?: { agentPreset?: string } }> }) => T): T
+  create: (workspaceId: string, prompt: string) => void
+}
+
+function TaskDraft({ sessionId, useSessions, create }: TaskDraftProps) {
+  const source = useSessions(s => s.byId[sessionId])
+  const items = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot).items
+  const [workspace, setWorkspace] = useState<string | null>(null)
+  const [prompt, setPrompt] = useState('')
+  if (source?.projectionValues?.agentPreset !== 'chat') return null
+  const title = zh ? '新建 Agent 任务' : 'New Agent task'
+  const close = () => { setWorkspace(null); setPrompt('') }
+  return <>
+    <Button variant="outline" onClick={() => {
+      setPrompt(window.getSelection()?.toString().trim() ?? '')
+      setWorkspace(items[0]?.workspaceId ?? '')
+    }}>{title}</Button>
+    <Modal open={workspace !== null} title={title} onClose={close} closeLabel={T.close}
+      description={zh ? '只将下方文字加入任务草稿。原聊天和附件保留在这里，确认发送后才会执行。' : 'Only the text below is added to the draft. The chat and attachments stay here. Send the draft to start work.'}
+      footer={<>
+        <Button variant="outline" onClick={close}>{T.cancel}</Button>
+        <Button variant="primary" disabled={!prompt.trim() || !items.some(w => w.workspaceId === workspace)}
+          onClick={() => {
+            if (!workspace) return
+            create(workspace, prompt.trim())
+            close()
+          }}>{zh ? '创建草稿' : 'Create draft'}</Button>
+      </>}>
+      <div style={{ display: 'grid', gap: 12 }}>
+        <div style={note(false)}>{zh ? '来源 · ' : 'From · '}{source.displayTitle}</div>
+        <select aria-label={zh ? '目标工作区' : 'Target workspace'} value={workspace ?? ''} style={selectStyle}
+          onChange={event => setWorkspace(event.currentTarget.value)}>
+          {items.map(w => <option key={w.workspaceId} value={w.workspaceId}>{w.title} · {w.path}</option>)}
+        </select>
+        <textarea rows={6} value={prompt} aria-label={zh ? '任务说明' : 'Task instructions'}
+          placeholder={zh ? '输入任务说明或粘贴需要的聊天内容' : 'Enter instructions or paste the relevant parts of the chat'}
+          style={{ ...selectStyle, resize: 'vertical', font: 'inherit' }} onChange={event => setPrompt(event.currentTarget.value)} />
+      </div>
+    </Modal>
+  </>
+}
+
 export function apply(ctx: Context): void {
   const slots = (ctx as unknown as { slots: {
     inject(name: string, register: () => (() => void) | Generator<() => void>): void
@@ -1359,6 +1403,14 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser?.hostMode === 'remote') return
+  slots.inject('conversation.session.header.actions', () => slots.register({
+    name: 'conversation.session.header.actions', id: 'browser-task-draft',
+    inject: () => ({
+      create: (workspaceId: string, prompt: string) => {
+        ctx.get('uiWorkspace').startSession(workspaceId, { agentPreset: 'standard', prompt, whenDraftExists: 'append' })
+      },
+    }),
+  }, TaskDraft))
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-linux-download' }, LinuxDownloadProgress)

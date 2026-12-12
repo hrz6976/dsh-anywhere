@@ -952,6 +952,67 @@ index e3dfede704..8c1a648bc9 100644
    } catch {
      return false
    }
+diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
+index 9ba7c151c0..22486e3444 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
+@@ -32,6 +32,8 @@ export function ConversationContent(props: ConversationContentProps) {
+   const pendingInteraction = useSessionStatus(snapshot =>
+     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction)
+   const inputState = useInput(s => s)
++  const chat = useSessions(s => sessionId !== undefined &&
++    (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'chat')
+   const cwd = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.cwd)
+   const workspaces = useWorkspaces(s => s)
+   // A plugin this package cannot import (ui-model-selection) says this session cannot
+@@ -134,6 +136,7 @@ export function ConversationContent(props: ConversationContentProps) {
+   const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
+   const heroWorkspaceRow = (
+     <div className={css.heroWorkspaceRow}>
++      {chat && chipTitle !== undefined ? null : <>
+       <WorkspaceChip
+         buttonRef={pickerAnchor}
+         label={chipTitle}
+@@ -154,8 +157,9 @@ export function ConversationContent(props: ConversationContentProps) {
+         },
+         onClose: () => { setPickerOpen(false) },
+       })}
++      </>}
+       {renderSlot('conversation.hero.agentPreset', {})}
+-      {sessionId === undefined ? null : <div className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
++      {chat || sessionId === undefined ? null : <div className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
+     </div>
+   )
+
+diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
+index 9ccf870eed..5f02f53aab 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
+@@ -51,10 +51,12 @@ export const InputBar = memo(function InputBar({
+   toggleCommandMenu, stop, retry, t,
+   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
+   useAccess, useMobile, useDocumentPortal,
+-  useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
++  useProjection, useSessions, sessionId, variant, occurrence, disabled: inert = false, blocked,
+   workspacePickerOpen = false, onRequestWorkspace,
+   placeholder, accessory,
+ }: InputBarProps) {
++  const chat = useSessions(s => sessionId !== undefined &&
++    (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'chat')
+   const input = useInput(s => s)
+   const notice = useNotices(s => s)
+   const busyEnter = useBusyEnter(s => s)
+@@ -532,8 +534,8 @@ export const InputBar = memo(function InputBar({
+               onChange={onPickFiles}
+             />
+             <div className={css.modes}>
+-              {sessionId === undefined ? null : renderSlot('conversation.input.permission', { locked })}
+-              {sessionId === undefined ? null : renderSlot('conversation.input.plan', { locked })}
++              {chat || sessionId === undefined ? null : renderSlot('conversation.input.permission', { locked })}
++              {chat || sessionId === undefined ? null : renderSlot('conversation.input.plan', { locked })}
+             </div>
+             {input === undefined || sessionId === undefined
+               ? null
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
 index 2ab0fe1f05..89470d7271 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts

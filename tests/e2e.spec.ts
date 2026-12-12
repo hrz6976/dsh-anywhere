@@ -465,6 +465,27 @@ test.describe('chrome-only', () => {
     expect(optional).toEqual([])
   })
 
+  test('a started Chat creates an unsent Standard draft without moving its history', async ({ page }) => {
+    await mockModel(page, [[{ type: 'text', text: 'context-for-task' }]])
+    await onboard(page, 'chat')
+    const permissions = page.getByRole('button', { name: /工作区内修改|仅可查看|完全权限/ })
+    await expect(permissions).toHaveCount(0)
+    await send(page, 'chat-to-task')
+    await expect(page.getByText('context-for-task', { exact: true }).first()).toBeVisible()
+    const action = page.getByRole('button', { name: '新建 Agent 任务' })
+    await action.click()
+    const dialog = page.getByRole('dialog', { name: '新建 Agent 任务' })
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(action).toBeVisible()
+    await action.click()
+    await dialog.getByRole('textbox').fill('implement this in the selected project')
+    await dialog.getByRole('button', { name: '创建草稿' }).click()
+    await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+    await expect(permissions.first()).toBeVisible()
+    await expect(page.locator('[data-composer-input]')).toContainText('implement this in the selected project')
+    await expect(page.getByText('context-for-task', { exact: true })).toHaveCount(0)
+  })
+
   test('turn', async ({ page }) => {
     const results = await mockModel(page, [[{ type: 'text', text: 'Hello from mock' }]])
     await onboard(page)
