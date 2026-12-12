@@ -46,9 +46,23 @@ export async function shouldStartMesh(mesh: Mesh): Promise<boolean> {
   }
 }
 
+// A persistent opt-out survives even an explicit one-off connection.
+export const meshStartup = {
+  enabled(mesh: Mesh): boolean {
+    try {
+      const value = localStorage.getItem(key(mesh))
+      return value === null || value === '1'
+    } catch { return false }
+  },
+  set(mesh: Mesh, enabled: boolean) {
+    if (enabled) localStorage.removeItem(key(mesh))
+    else localStorage.setItem(key(mesh), 'disabled')
+  },
+}
+
 export function setMeshStartup(mesh: Mesh, enabled: boolean | null): void {
   try {
     if (enabled === null) localStorage.removeItem(key(mesh))
-    else localStorage.setItem(key(mesh), enabled ? '1' : '0')
+    else if (localStorage.getItem(key(mesh)) !== 'disabled') localStorage.setItem(key(mesh), enabled ? '1' : '0')
   } catch { /* Storage may be unavailable in a restricted browser. */ }
 }

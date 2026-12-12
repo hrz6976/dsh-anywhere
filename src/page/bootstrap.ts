@@ -30,7 +30,7 @@ import type {
   EasyTierWorkerEvent,
 } from '../worker/easytier/protocol.ts'
 
-import { savedNode, setMeshStartup, shouldStartMesh } from './mesh-startup.ts'
+import { meshStartup, savedNode, setMeshStartup, shouldStartMesh } from './mesh-startup.ts'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
@@ -276,6 +276,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
     config,
+    meshStartup,
     tailscale: tailscaleApi,
     easytier: easytierApi,
     remoteHosts: {

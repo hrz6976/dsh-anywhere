@@ -12,7 +12,7 @@
 
 ---
 
-**DSH Anywhere** brings the full [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) agent workspace into any modern web browser — desktop, tablet, or phone. No CLI install, no Docker, no backend server storing your files: your workspaces, sessions, and API keys stay locally in your browser, backed by a real in-browser Linux sandbox.
+**DSH Anywhere** runs [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) in the browser. Chat needs a model connection. Standard Agent can start a local Linux sandbox on demand. SSH Agent works with an ordinary SSH server, even when local Linux is disabled.
 
 ## Try It Now
 
@@ -26,15 +26,15 @@
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
 - **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
-- **Local-First & Private** — All workspaces, conversations, settings, and credentials live in your browser's local storage (OPFS). Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
+- **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
-- **End-to-End Encrypted Network Relay** — Cross-origin requests (such as DeepSeek account sign-in or Git) tunnel end-to-end TLS over a Wisp proxy — the relay never sees your credentials or traffic in plaintext. You can also switch to your own local or custom Wisp server in **Settings → Network**.
+- **Network settings** — Choose one internet exit in **Settings → DSH Anywhere**. Public model APIs can use direct browser requests. Account services and sandbox traffic use the configured exit. If that exit fails, requests that need it fail without switching providers.
 
 ---
 
 ## Browser Requirements
 
-The built-in Linux sandbox and terminal require **WebAssembly JSPI**.
+The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 
 | Browser | Minimum Version |
 | :--- | :--- |
@@ -50,16 +50,24 @@ The built-in Linux sandbox and terminal require **WebAssembly JSPI**.
 - **API Key**: Open **Settings** and paste your DeepSeek API key (`api.deepseek.com` works directly with no proxy needed).
 - **DeepSeek Account Sign-In**: Click Sign In → approve in the DeepSeek login tab → when it redirects to a `http://127.0.0.1:…/oauth/callback` page, copy that URL from the address bar and paste it into the **"Finish DeepSeek sign-in"** dialog.
 
-### 2. Install as an App (PWA)
+### 2. Choose where to work
+
+- **Chat** is the default. Select an Agent preset before your first message, or use **New Agent task** in a conversation to review and copy text into an unsent draft. Attachments stay with the chat.
+- **Standard Agent** works in a browser workspace. Linux downloads when first needed. Its switch lives in **Settings → DSH Anywhere**.
+- **SSH Agent** uses the host and directory you select in the composer. Add a host in **Settings → DSH Anywhere**, check its fingerprint against a trusted record, then bind it to the task. Start a new task to change targets. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
+
+Saved Tailscale and EasyTier networks reconnect at launch by default. Disable either network's auto-connect switch to keep it off on future launches, even after a manual connection. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
+
+### 3. Install as an App (PWA)
 - **Chrome / Edge**: Click the **Install** icon in the address bar.
 - **iOS / iPadOS Safari**: Tap **Share → Add to Home Screen**.
 
-### 3. Import, Export & Manage Workspaces
-- **Import / Export ZIP**: Open **Settings → General → Data** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
+### 4. Import, Export & Manage Workspaces
+- **Import / Export ZIP**: Open **Settings → DSH Anywhere → Data** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.
 
-### 4. Custom Wisp Proxy (Optional)
-If you want all sandbox network traffic to exit through your own machine, open **Settings → Network → Wisp proxy server**, choose **Local**, and run:
+### 5. Custom Wisp Proxy (Optional)
+If you want all sandbox network traffic to exit through your own machine, open **Settings → DSH Anywhere → Internet egress → Wisp proxy server**, choose **Local**, and run:
 
 ```bash
 npx -p @mercuryworkshop/wisp-js wisp-js-server

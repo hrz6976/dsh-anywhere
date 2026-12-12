@@ -57,6 +57,19 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await reload()
     await expect.poll(running).toBe(true)
     expect(workers).not.toContain('/dsh-browser/tailscale-worker.js')
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: {
+        meshStartup: { set(mesh: string, on: boolean): void }
+        easytier: { start(): Promise<unknown>; stop(): Promise<unknown> }
+      } }).__DSH_BROWSER__
+      api.meshStartup.set('easytier', false)
+      await api.easytier.stop()
+      await api.easytier.start()
+    })
+    expect(await running()).toBe(true)
+    await reload()
+    expect(await running()).toBe(false)
+    expect(workers.filter(w => /tailscale|easytier/.test(w))).toEqual([])
   })
 
   test('ignores old remote pins and stores SSH hosts without booting optional runtimes', async ({ page }) => {
@@ -188,6 +201,13 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect(egress.getByRole('tab', { name: 'Wisp 代理' })).toHaveAttribute('aria-selected', 'true')
     await expect(egress.getByText('当前经 Wisp 代理（默认节点）。')).toBeVisible()
     await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+    await expect(egress.getByText(/不提供出口时也经由它/)).toHaveCount(0)
+    for (const name of ['Tailscale', 'EasyTier']) {
+      const auto = meshes.getByRole('switch', { name: name + ' 自动连接' })
+      await expect(auto).toBeChecked()
+      await auto.click()
+      await expect(auto).not.toBeChecked()
+    }
     // Both mesh connections are always reachable, independent of the egress choice.
     await expect(meshes.getByRole('button', { name: '连接 Tailscale' })).toBeVisible()
     await expect(meshes.getByRole('button', { name: '连接 EasyTier' })).toBeVisible()

@@ -100,6 +100,10 @@ interface HostPreferencesStatus {
   sandbox: boolean
 }
 interface BrowserApi {
+  meshStartup: {
+    enabled(mesh: 'tailscale' | 'easytier'): boolean
+    set(mesh: 'tailscale' | 'easytier', enabled: boolean): void
+  }
   getPreferences(): Promise<HostPreferencesStatus>
   setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null; sandbox?: boolean }): Promise<HostPreferencesStatus>
   storageStatus(): Promise<StorageStatus>
@@ -181,7 +185,7 @@ const T = zh
       wispServerDefault: '默认节点',
       wispServerLocal: '本机',
       wispTitle: 'Wisp 代理服务器',
-      wispDesc: '默认出口；所选的 Tailscale 或 EasyTier 不提供出口时也经由它。',
+      wispDesc: '选择 Wisp 作为公网出口时使用。其他出口断开时不会自动切换到 Wisp。',
       wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
       wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
       wispSave: '保存',
@@ -271,7 +275,7 @@ const T = zh
       wispServerDefault: 'built-in server',
       wispServerLocal: 'this machine',
       wispTitle: 'Wisp proxy server',
-      wispDesc: 'The default exit, also used whenever the selected Tailscale or EasyTier network provides none.',
+      wispDesc: 'Used when Wisp is selected. Other exits never fall back to Wisp.',
       wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
       wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
       wispSave: 'Save',
@@ -1196,6 +1200,18 @@ const groupStyle: CSSProperties = { display: 'flex', flexDirection: 'column', ga
 const groupTitle: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '22px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' }
 const card: CSSProperties = { minWidth: 0, padding: '0 16px', border: '0.5px solid var(--dsw-alias-settings-card-stroke)', borderRadius: 'var(--dsw-radius-xl)', background: 'var(--dsw-alias-settings-card-fill)' }
 
+function MeshStartupRow({ mesh, last }: { mesh: 'tailscale' | 'easytier'; last?: boolean }) {
+  const startup = api()?.meshStartup
+  const name = mesh === 'tailscale' ? 'Tailscale' : 'EasyTier'
+  const label = name + (zh ? ' 自动连接' : ' auto-connect')
+  const { message, run } = useAction()
+  return <Row heading={label} last={last} message={message}
+    description={zh ? '启动时恢复已保存的网络。关闭后仍可手动连接。' : 'Restore the saved network on launch. Manual connections still work when off.'}>
+    <Switch label={label} checked={startup?.enabled(mesh) ?? false} disabled={!startup}
+      onChange={next => run(async () => { startup!.set(mesh, next) })} />
+  </Row>
+}
+
 function Group({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   const headingId = `dsh-anywhere-${id}`
   return (
@@ -1246,7 +1262,9 @@ function DshAnywhereSection() {
       </Group>
       <Group id="private-networks" label={T.meshGroup}>
         <TailscaleRow ts={ts} setTs={setTs} last={false} />
-        <EasyTierRow et={et} setEt={setEt} last />
+        <MeshStartupRow mesh="tailscale" />
+        <EasyTierRow et={et} setEt={setEt} last={false} />
+        <MeshStartupRow mesh="easytier" last />
       </Group>
       <Group id="data" label={T.dataGroup}><DataRows /></Group>
     </div>
