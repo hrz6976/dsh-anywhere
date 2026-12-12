@@ -1278,6 +1278,7 @@ function SshTerminal({ session, close }: { session: string; close(): void }) {
 function SshWorkspace({ session }: { session: string }) {
   const ssh = api()!.remoteHosts!
   const [target, setTarget] = useState(() => ssh.binding(session))
+  const [folder, setFolder] = useState<{ path: string[]; items: string[] } | null>(null)
   const [terminal, setTerminal] = useState(false)
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
   const [open, setOpen] = useState(false)
@@ -1287,12 +1288,23 @@ function SshWorkspace({ session }: { session: string }) {
   useEffect(() => () => controller?.abort(), [controller])
   const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
   const label = target ? 'SSH · ' + target.cwd : zh ? '选择 SSH 工作区' : 'Select SSH workspace'
-  const execute = (command: string) => {
+  const quote = (path: string[]) => "'./" + path.join('/').replaceAll("'", "'\\''") + "'"
+  const browse = (path: string[]) => execute("cd " + quote(path) + " || exit 1\n"
+    + 'for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; '
+    + 'if [ -d "$f" ]; then printf "%s/\\0" "$f"; elif [ -f "$f" ]; then printf "%s\\0" "$f"; fi; done', path)
+  const execute = (command: string, path?: string[]) => {
     const ac = new AbortController()
     setController(ac)
     run(async () => {
       const result = await ssh.run(session, command, ac.signal)
-      setOutput(result.stdout + result.stderr || (zh ? '无输出' : 'No output'))
+      if (result.exitCode) throw new Error(result.stderr || 'Exit ' + result.exitCode)
+      if (path) {
+        const items = result.stdout.split('\0').filter(item => /^[^/]+\/?$/.test(item) && item !== '../' && item !== './')
+        setFolder({ path, items })
+        setOutput('')
+      } else {
+        setOutput(result.stdout + result.stderr || (zh ? '无输出' : 'No output'))
+      }
     })
   }
   return <>
@@ -1306,10 +1318,21 @@ function SshWorkspace({ session }: { session: string }) {
       {message && <p role="alert">{message.text}</p>}
       {terminal ? <SshTerminal session={session} close={() => setTerminal(false)} /> : target ? <>
         <p>{hosts.find(h => h.id === target.id)?.label} · {target.cwd}</p>
-        <Button variant="outline" disabled={busy} onClick={() => execute('ls -A')}>{zh ? '文件' : 'Files'}</Button>
+        <Button variant="outline" disabled={busy} onClick={() => browse([])}>{zh ? '文件' : 'Files'}</Button>
         <Button variant="outline" disabled={busy} onClick={() => execute('git --no-pager diff --no-ext-diff HEAD -- .')}>Git Diff</Button>
         <Button variant="outline" disabled={busy} onClick={() => setTerminal(true)}>{zh ? 'SSH 终端' : 'SSH terminal'}</Button>
-        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '48vh', overflow: 'auto' }}>{output}</pre>
+        {folder && <div style={{ maxHeight: '22vh', overflow: 'auto', marginTop: 8 }}>
+          <div style={desc}>./{folder.path.join('/')}</div>
+          {folder.path.length > 0 && <Button variant="outline" disabled={busy}
+            onClick={() => browse(folder.path.slice(0, -1))}>{zh ? '上级目录' : 'Parent directory'}</Button>}
+          {folder.items.map(name => <div key={name}>
+            <Button variant="outline" disabled={busy} onClick={() => name.endsWith('/')
+              ? browse([...folder.path, name.slice(0, -1)])
+              : execute('head -c 65536 ' + quote([...folder.path, name]))}>{name}</Button>
+          </div>)}
+          <div style={desc}>{zh ? '文本预览最多 64 KiB，不列出符号链接。' : 'Text previews show up to 64 KiB. Symlinks are hidden.'}</div>
+        </div>}
+        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '32vh', overflow: 'auto' }}>{output}</pre>
       </> : hosts.length === 0 ? <p>{zh ? '请先在设置 → DSH Anywhere 中添加 SSH 主机。' : 'Add a host in Settings → DSH Anywhere.'}</p> : hosts.map(host =>
         <div key={host.id} style={{ marginBottom: 12 }}>
           <Button variant="outline" disabled={busy} onClick={() => {

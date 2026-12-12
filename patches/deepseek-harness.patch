@@ -1003,6 +1003,27 @@ index 9ba7c151c0..c9660e7879 100644
      </div>
    )
 
+diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
+index d2941356a5..c4184a1daa 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
+@@ -112,6 +112,7 @@ export function ConversationSessionHeader({
+   renderSlot, renderFactorySlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
+ }: ConversationSessionHeaderProps) {
+   const { getTriggerProps } = useContextMenu()
++  const ssh = useSessions(s => (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'ssh')
+   const tabs = useConversationViews(value => value)
+   const selectedId = useStore(s => s.view)
+   const active = resolveActiveView(tabs, selectedId)
+@@ -225,7 +226,7 @@ export function ConversationSessionHeader({
+           </>
+         )}
+         <div className={css.headerCorner} data-conversation-header-corner="">
+-          {renderSlot('conversation.session.header.corner', {})}
++          {ssh ? null : renderSlot('conversation.session.header.corner', {})}
+         </div>
+       </div>
+       {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 index 9ccf870eed..a0bef1114b 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
@@ -1033,6 +1054,24 @@ index 9ccf870eed..a0bef1114b 100644
              </div>
              {input === undefined || sessionId === undefined
                ? null
+diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
+index 6e680cab23..524909cc2f 100644
+--- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
++++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
+@@ -393,7 +393,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+  * itself; this seat reports only what it renders with: the room its kit
+  * measured and the automatic fullscreen rule of its frame width.
+  */
+-export function RightbarSeat({
++export function RightbarSeat(props: RightbarSeatProps): ReactNode {
++  const ssh = props.useSessions(s => (s.byId[props.sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'ssh')
++  return ssh ? null : <LocalRightbar {...props} />
++}
++
++function LocalRightbar({
+   sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom, reportAutoFullscreen,
+   openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
+   active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
 index 2ab0fe1f05..d879b6b09c 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts

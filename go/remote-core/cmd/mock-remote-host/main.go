@@ -123,7 +123,14 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 					var exec struct{ Command string }
 					_ = ssh.Unmarshal(req.Payload, &exec)
 					const cwd = "cd '/srv/demo project' || exit 1\n"
+					const list = " || exit 1\n" + `for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; if [ -d "$f" ]; then printf "%s/\0" "$f"; elif [ -f "$f" ]; then printf "%s\0" "$f"; fi; done`
 					switch exec.Command {
+					case cwd + "cd './'" + list:
+						_, _ = io.WriteString(ch, "demo.txt\x00src/\x00")
+					case cwd + "cd './src'" + list:
+						_, _ = io.WriteString(ch, "a'b.txt\x00")
+					case cwd + `head -c 65536 './src/a'\''b.txt'`:
+						_, _ = io.WriteString(ch, "remote source")
 					case cwd + `exec "${SHELL:-/bin/sh}" -i`:
 						go ssh.DiscardRequests(chReqs)
 						_, _ = io.WriteString(ch, "PTY-ready\r\n")
@@ -140,7 +147,7 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						if err := os.WriteFile(demo, []byte(text), 0600); err != nil {
 							return
 						}
-					case cwd + "cat demo.txt":
+					case cwd + "cat demo.txt", cwd + "head -c 65536 './demo.txt'":
 						content, err := os.ReadFile(demo)
 						if err != nil {
 							return
