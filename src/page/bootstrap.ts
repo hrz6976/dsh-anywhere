@@ -48,8 +48,7 @@ import type {
   EasyTierWorkerEvent,
 } from '../worker/easytier/protocol.ts'
 
-const TAILSCALE_AUTOSTART_KEY = 'dsh-browser:tailscale-enabled'
-const EASYTIER_AUTOSTART_KEY = 'dsh-browser:easytier-enabled'
+import { savedNode, setMeshStartup, shouldStartMesh } from './mesh-startup.ts'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
@@ -102,13 +101,6 @@ function ensureTailscaleWorker(): { worker: Worker; client: TailscaleWorkerClien
 
 const IDLE_TAILSCALE_STATUS: TailscaleStatus = { phase: 'idle', ipnState: 'NoState', netMap: null, authUrl: null, config: {}, error: null }
 
-function setTailscaleAutostart(enabled: boolean): void {
-  try {
-    if (enabled) localStorage.setItem(TAILSCALE_AUTOSTART_KEY, '1')
-    else localStorage.removeItem(TAILSCALE_AUTOSTART_KEY)
-  } catch { /* ignore */ }
-}
-
 /** Page API for the shared Tailscale node. `attach` runs before the node is first used (Local Mode hands it to `dsh-host`). */
 function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
   const ready = async (): Promise<TailscaleWorkerClient> => {
@@ -117,14 +109,17 @@ function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
     return client
   }
   return {
-    getStatus: async (): Promise<TailscaleStatus> => await tailscaleClient?.getStatus() ?? IDLE_TAILSCALE_STATUS,
+    getStatus: async (): Promise<TailscaleStatus> => await tailscaleClient?.getStatus() ?? { ...IDLE_TAILSCALE_STATUS, config: await savedNode('tailscale') ?? {} },
     start: async (cfg?: TailscaleStartOptions): Promise<TailscaleStatus> => {
-      setTailscaleAutostart(true)
+      setMeshStartup('tailscale', true)
       return await (await ready()).start(cfg)
     },
-    login: async () => await (await ready()).login(),
+    login: async () => {
+      setMeshStartup('tailscale', true)
+      return await (await ready()).login()
+    },
     logout: async (): Promise<{ ok: true }> => {
-      setTailscaleAutostart(false)
+      setMeshStartup('tailscale', false)
       return await tailscaleClient?.logout() ?? { ok: true }
     },
     setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean }) =>
@@ -173,13 +168,6 @@ function idleEasyTierStatus(): EasyTierStatus {
       }
 }
 
-function setEasyTierAutostart(enabled: boolean): void {
-  try {
-    if (enabled) localStorage.setItem(EASYTIER_AUTOSTART_KEY, '1')
-    else localStorage.removeItem(EASYTIER_AUTOSTART_KEY)
-  } catch { /* ignore */ }
-}
-
 /** Page API for the shared EasyTier node. Lazily spawns the Worker on first start/config write. */
 function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
   const ready = async (): Promise<EasyTierWorkerClient> => {
@@ -188,14 +176,14 @@ function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
     return client
   }
   return {
-    getStatus: async (): Promise<EasyTierStatus> => await easytierClient?.getStatus() ?? idleEasyTierStatus(),
+    getStatus: async (): Promise<EasyTierStatus> => await easytierClient?.getStatus() ?? { ...idleEasyTierStatus(), config: await savedNode('easytier') ?? {} },
     start: async (cfg?: EasyTierStartOptions): Promise<EasyTierStatus> => {
       const next = await (await ready()).start(cfg)
-      if (next.running) setEasyTierAutostart(true)
+      if (next.running) setMeshStartup('easytier', true)
       return next
     },
     stop: async (): Promise<EasyTierStatus> => {
-      setEasyTierAutostart(false)
+      setMeshStartup('easytier', false)
       return await easytierClient?.stop() ?? idleEasyTierStatus()
     },
     setConfig: async (patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus> =>
@@ -292,8 +280,8 @@ if (activeHost.kind === 'remote') {
     runSandboxedJs,
     onEvent: () => () => {},
     resetStorage: async () => {
-      try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
-      try { localStorage.removeItem(EASYTIER_AUTOSTART_KEY) } catch { /* ignore */ }
+      setMeshStartup('tailscale', null)
+      setMeshStartup('easytier', null)
       writeActiveHostRef({ kind: 'local' })
       await activeLink?.close().catch(() => {})
       await (await getRemoteHostStore()).clearAll().catch(() => {})
@@ -382,9 +370,10 @@ if (activeHost.kind === 'remote') {
   }
 
   const config = resolveHostConfig()
-  const autoStartTailscale = (() => {
-    try { return localStorage.getItem(TAILSCALE_AUTOSTART_KEY) === '1' } catch { return false }
-  })()
+  const [autoStartTailscale, autoStartEasyTier] = await Promise.all([
+    shouldStartMesh('tailscale'),
+    browserSupportsJspi() && shouldStartMesh('easytier'),
+  ])
   let tailscaleAttachedToHost = autoStartTailscale
   const initialTailscalePort = autoStartTailscale
     ? (() => {
@@ -394,9 +383,6 @@ if (activeHost.kind === 'remote') {
       })()
     : undefined
 
-  const autoStartEasyTier = (() => {
-    try { return localStorage.getItem(EASYTIER_AUTOSTART_KEY) === '1' && browserSupportsJspi() } catch { return false }
-  })()
   let easytierAttachedToHost = autoStartEasyTier
   const initialEasyTierPort = autoStartEasyTier
     ? (() => {
@@ -450,15 +436,11 @@ if (activeHost.kind === 'remote') {
     runSandboxedJs,
     onEvent: ctrl.onEvent,
     resetStorage: async () => {
-      try { localStorage.removeItem(TAILSCALE_AUTOSTART_KEY) } catch { /* ignore */ }
-      try { localStorage.removeItem(EASYTIER_AUTOSTART_KEY) } catch { /* ignore */ }
+      setMeshStartup('tailscale', null)
+      setMeshStartup('easytier', null)
       writeActiveHostRef({ kind: 'local' })
-      if (tailscaleClient !== null) {
-        await tailscaleClient.resetState().catch(() => {})
-      }
-      if (easytierClient !== null) {
-        await easytierClient.resetState().catch(() => {})
-      }
+      if (tailscaleClient || await savedNode('tailscale')) await ensureTailscaleWorker().client.resetState()
+      if (easytierClient || await savedNode('easytier')) await ensureEasyTierWorker().client.resetState()
       return await api.resetStorage()
     },
     storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),

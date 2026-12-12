@@ -83,6 +83,61 @@ async function startLoopbackWispServer(): Promise<{ url: string; close: () => Pr
 }
 
 test.describe('Remote Mode & transport-neutral host store (chrome-only)', () => {
+  test('saved meshes start by default, manual stop survives reload and reconnect restores startup', async ({ page }) => {
+    await page.goto('/')
+    const ready = () => page.waitForFunction(() => '__DSH_BROWSER__' in window)
+    await ready()
+    const workers: string[] = []
+    page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
+    // Count node creation without contacting Tailscale's control plane.
+    await page.route('**/tailscale-worker.js*', route => route.fulfill({ contentType: 'text/javascript', body: 'self.onmessage = () => {}' }))
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { setConfig(cfg: object): Promise<unknown> } } }).__DSH_BROWSER__
+      await api.easytier.setConfig({ networkName: 'saved', peers: ['ws://127.0.0.1:1/'], ipv4: '10.144.144.10/24' })
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('dsh-browser-tailscale-v1', 1)
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('config', { keyPath: 'key' })
+          request.result.createObjectStore('ipn_state', { keyPath: 'key' })
+        }
+        request.onsuccess = () => {
+          const tx = request.result.transaction('ipn_state', 'readwrite')
+          tx.objectStore('ipn_state').put({ key: 'test', value: 'saved' })
+          tx.oncomplete = () => { request.result.close(); resolve() }
+          tx.onabort = () => reject(tx.error)
+        }
+        request.onerror = () => reject(request.error)
+      })
+    })
+    const reload = async () => { workers.length = 0; await page.reload(); await ready() }
+    const running = () => page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { getStatus(): Promise<{ running: boolean }> } } }).__DSH_BROWSER__
+      return (await api.easytier.getStatus()).running
+    })
+    await reload()
+    await expect.poll(running).toBe(true)
+    expect(workers).toContain('/dsh-browser/tailscale-worker.js')
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { stop(): Promise<unknown> } } }).__DSH_BROWSER__
+      await api.easytier.stop()
+      localStorage.setItem('dsh-browser:tailscale-enabled', '0')
+    })
+    await reload()
+    expect(await running()).toBe(false)
+    expect(await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { getStatus(): Promise<{ config: { networkName?: string } }> } } }).__DSH_BROWSER__
+      return (await api.easytier.getStatus()).config.networkName
+    })).toBe('saved')
+    expect(workers.filter(w => /tailscale|easytier/.test(w))).toEqual([])
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { start(): Promise<unknown> } } }).__DSH_BROWSER__
+      await api.easytier.start()
+    })
+    await reload()
+    await expect.poll(running).toBe(true)
+    expect(workers).not.toContain('/dsh-browser/tailscale-worker.js')
+  })
+
   test('stores hosts without spawning Tailscale, skips local VM in Remote Mode, and recovers via ?host=local', async ({ page }) => {
     const requestedUrls: string[] = []
     page.on('request', (req) => { requestedUrls.push(req.url()) })
