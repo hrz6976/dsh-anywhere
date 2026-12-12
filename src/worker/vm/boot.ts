@@ -5,6 +5,7 @@
  */
 import { createKernelOn } from '#unkernel/core/create-kernel.ts'
 import { webPlatform } from '#unkernel/web/platform.ts'
+import { DIRECT_HTTP_ROUTES } from '../net/http-routes.ts'
 import {
   checkSupport,
   DiskInUseError,
@@ -283,10 +284,7 @@ function buildNetSpec(): NetSpec {
       kind: 'dsh-routed',
       backend,
       wispServers: wispUrl === '' ? [] : [wispUrl],
-      routes: {
-        'registry.npmjs.org': 'https://registry.npmjs.org',
-        'pypi.org': 'https://pypi.org',
-      },
+      routes: DIRECT_HTTP_ROUTES,
     } as unknown as NetSpec['backend'],
   }
 }

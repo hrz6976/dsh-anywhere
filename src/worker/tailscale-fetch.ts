@@ -17,13 +17,9 @@ import type { TailscaleNetMap, TailscaleStatus } from './tailscale/protocol.ts'
 import type { NetworkBackendKind } from '../shared/protocol.ts'
 import { isLoopbackHost, isTailnetHost } from './net/address.ts'
 
-export type OriginRouteMode = 'direct' | 'tailscale'
+import { PROXY_ORIGINS } from './net/http-routes.ts'
 
-const PRESET_PROXY_ORIGINS: ReadonlySet<string> = new Set([
-  'https://platform.deepseek.com',
-  'https://harness.deepseek.com',
-  'https://api-internal.deepseek.com',
-])
+export type OriginRouteMode = 'direct' | 'tailscale'
 
 export interface TailscaleSmartFetchDeps {
   nativeFetch: typeof fetch
@@ -91,7 +87,7 @@ export function createTailscaleSmartFetch(deps: TailscaleSmartFetchDeps): {
     }
     const cached = originModes.get(url.origin)
 
-    if (cached === 'tailscale' || PRESET_PROXY_ORIGINS.has(url.origin)) {
+    if (cached === 'tailscale' || PROXY_ORIGINS.has(url.origin)) {
       return await client.fetch(input, init)
     }
 

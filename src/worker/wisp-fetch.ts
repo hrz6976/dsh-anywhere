@@ -17,14 +17,9 @@ import initEpoxy, {
 } from '@mercuryworkshop/epoxy-tls/minimal-epoxy'
 import { getEffectiveWispUrl } from './preferences.ts'
 
-export type OriginRouteMode = 'direct' | 'wisp'
+import { PROXY_ORIGINS } from './net/http-routes.ts'
 
-/** Origins known to omit `Access-Control-Allow-Origin` (routed straight to Wisp without a failing preflight). */
-const PRESET_WISP_ORIGINS: readonly string[] = [
-  'https://platform.deepseek.com',
-  'https://harness.deepseek.com',
-  'https://api-internal.deepseek.com',
-]
+export type OriginRouteMode = 'direct' | 'wisp'
 
 const WISP_HANDSHAKE_TIMEOUT_MS = 15_000
 
@@ -170,7 +165,7 @@ function ensureEpoxyWasm(loadWasm: () => InitInput | Promise<InitInput>): Promis
 export function createSmartFetch(options: SmartFetchOptions): SmartFetchController {
   const { nativeFetch, selfOrigin, loadWasm } = options
   let currentWispUrl = options.wispUrl
-  const presets = options.presetWispOrigins ?? PRESET_WISP_ORIGINS
+  const presets = options.presetWispOrigins ?? PROXY_ORIGINS
   const originModes = new Map<string, OriginRouteMode>()
   const seedPresets = () => {
     for (const origin of presets) originModes.set(origin, 'wisp')
