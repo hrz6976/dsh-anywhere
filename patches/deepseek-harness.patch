@@ -970,8 +970,42 @@ index 6fbbf62728..17d94765ed 100644
  # The preset selection registry. The shipped preset declarations follow as
  # separate patch files under `presets/`, listed after this file in
  # `package.json` `dsh.bundle.patch`.
+diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
+index fb8b1a587b..b42b6e542b 100644
+--- a/packages/client/ui-conversation/src/client/apply.ts
++++ b/packages/client/ui-conversation/src/client/apply.ts
+@@ -117,6 +117,7 @@ interface WorkspaceNavigation {
+   openWorkspace(
+     workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
+     beforeOpen: (sessionId: SessionId) => void,
++    options?: { agentPreset: string },
+   ): Promise<void>
+ }
+
+@@ -334,7 +335,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
+   })
+
+   const shellInjected: ConversationShellInjected = {
+-    openWorkspace: (workspaceId, adopt) => workspaceNavigation.openWorkspace(workspaceId, adopt),
++    openWorkspace: (workspaceId, adopt, preset) => workspaceNavigation.openWorkspace(workspaceId, adopt, preset === undefined ? undefined : { agentPreset: preset }),
+   }
+
+   const registerConversationRoot = () => slots.register({
+diff --git a/packages/client/ui-conversation/src/client/contract/slots.ts b/packages/client/ui-conversation/src/client/contract/slots.ts
+index ea9c71386e..097df64136 100644
+--- a/packages/client/ui-conversation/src/client/contract/slots.ts
++++ b/packages/client/ui-conversation/src/client/contract/slots.ts
+@@ -493,7 +493,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
+  * Session shown before, and calls `adopt` with it in the same step. A pick the owner no longer wants resolves
+  * without calling `adopt`; a pick that failed rejects, and the owner reports the failure.
+  */
+-export type WorkspaceSelectedHandler = (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter) => Promise<void>
++export type WorkspaceSelectedHandler = (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter, preset?: string) => Promise<void>
+
+ /** Business callbacks injected into the main Conversation shell. */
+ export interface ConversationShellInjected {
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
-index 9ba7c151c0..c9660e7879 100644
+index 9ba7c151c0..5008cb819b 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 @@ -32,6 +32,9 @@ export function ConversationContent(props: ConversationContentProps) {
@@ -992,7 +1026,16 @@ index 9ba7c151c0..c9660e7879 100644
        <WorkspaceChip
          buttonRef={pickerAnchor}
          label={chipTitle}
-@@ -154,8 +158,9 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -147,15 +151,17 @@ export function ConversationContent(props: ConversationContentProps) {
+         selectedId: pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
+         onPick: (workspaceId) => {
+           setPickerOpen(false)
++          if (workspaceId === sessionWorkspace?.workspaceId) return
+           setPendingWorkspaceId(workspaceId)
+-          void props.onWorkspaceSelected(workspaceId, moveDraft).catch(() => {
++          void props.onWorkspaceSelected(workspaceId, moveDraft, preset).catch(() => {
+             setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
+           })
          },
          onClose: () => { setPickerOpen(false) },
        })}

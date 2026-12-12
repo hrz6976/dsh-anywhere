@@ -95,7 +95,7 @@ function sse(blocks: MockBlock[], n: number): string {
   return body + ev('message_stop', {})
 }
 
-async function mockModel(page: Page, script: MockBlock[][]): Promise<ToolResult[]> {
+async function mockModel(page: Page, script: MockBlock[][], tools?: string[][]): Promise<ToolResult[]> {
   const toolResults: ToolResult[] = []
   let n = 0
   await page.route('https://api.deepseek.com/**', async (route) => {
@@ -103,10 +103,11 @@ async function mockModel(page: Page, script: MockBlock[][]): Promise<ToolResult[
     if (url.endsWith('/models')) return route.fulfill({ json: { object: 'list', data: [{ id: 'deepseek-v4-flash', object: 'model', owned_by: 'deepseek' }] } })
     if (!url.includes('/messages')) return route.fulfill({ json: {} })
     const req = JSON.parse(route.request().postData() ?? '{}') as {
-      tools?: unknown[]
+      tools?: { name: string }[]
       messages?: Array<{ content?: Array<{ type: string; tool_use_id?: string; is_error?: boolean; content?: Array<{ text: string }> }> }>
     }
     if (!req.tools?.length) return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse([{ type: 'text', text: 'Title' }], 0) })
+    tools?.push(req.tools.map(tool => tool.name))
     for (const part of req.messages?.at(-1)?.content ?? []) {
       if (part.type === 'tool_result') {
         toolResults.push({ id: part.tool_use_id ?? '', error: part.is_error === true, text: part.content?.map(c => c.text).join('') ?? '' })
@@ -633,6 +634,59 @@ test.describe('chrome-only', () => {
     }
   })
 
+  test('Chat can draft an SSH task, verify a new host and cancel a running tool', async ({ page }) => {
+    const server = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    try {
+      const tools: string[][] = []
+      await mockModel(page, [
+        [{ type: 'text', text: 'chat draft source' }],
+        [{ type: 'tool_use', name: 'ssh_exec', id: 'remote-wait', input: { command: 'wait-for-close' } }],
+        [{ type: 'text', text: 'unexpected completion' }],
+      ], tools)
+      await onboard(page, 'chat')
+      await send(page, 'initial chat')
+      await expect(page.getByText('chat draft source').first()).toBeVisible()
+      expect(tools[0]).not.toContain('ssh_exec')
+      expect(tools[0]).not.toContain('bash')
+      await page.getByRole('button', { name: '新建 Agent 任务' }).click()
+      const dialog = page.getByRole('dialog', { name: '新建 Agent 任务' })
+      await dialog.getByLabel('执行环境').selectOption('ssh')
+      await dialog.getByRole('textbox').fill('wait at the remote host')
+      await dialog.getByRole('button', { name: '创建草稿' }).click()
+      await expect(page.locator('[data-composer-input]')).toContainText('wait at the remote host')
+      await page.evaluate(async ({ port, url }) => {
+        const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+        await api.setPreferences({ wispUrl: url, sandbox: false })
+        await api.remoteHosts.save({ id: 'new', label: 'New host', username: 'alice', host: '127.0.0.1',
+          port, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
+        await api.remoteHosts.setSecret('new', { password: 'e2e-ssh-password' })
+      }, { port: server.info.sshPort, url: relay.url })
+      await page.getByRole('button', { name: '选择 SSH 工作区' }).click()
+      await page.getByRole('button', { name: 'New host', exact: true }).click()
+      const trust = page.locator('#dsh-remote-host-modal')
+      await expect(trust).toContainText(server.info.fingerprint)
+      await trust.getByRole('button', { name: /Trust and continue|信任并继续/ }).click({ timeout: 5000 })
+      await expect(page.getByRole('button', { name: /SSH · .*demo project/ })).toBeVisible()
+      expect(tools).toHaveLength(1)
+      const workerReady = page.waitForEvent('worker', w => w.url().includes('remote-worker'))
+      await page.locator('[data-composer-input]').press('Enter')
+      await page.getByRole('button', { name: '允许一次' }).click()
+      const worker = await workerReady
+      const disconnected = worker.waitForEvent('close', { timeout: 8000 })
+      expect(tools[1]).toContain('ssh_exec')
+      expect(tools[1]).not.toContain('bash')
+      expect(tools[1]).not.toContain('edit')
+      await page.getByRole('button', { name: /停止|Stop/i }).first().click()
+      await disconnected
+      await expect(page.getByText('已停止').first()).toBeVisible()
+      expect(tools).toHaveLength(2)
+    } finally {
+      server.close()
+      await relay.close()
+    }
+  })
+
   test('wispAutoFallback', async ({ page }) => {
     interface WsClient {
       send(data: Buffer): void
@@ -1039,6 +1093,9 @@ test.describe('chrome-only', () => {
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'g', name: 'bash', input: { description: 't', command: commit } }], [{ type: 'text', text: 'done' }]])
     await onboard(page)
     await choosePermission(page, '仅可查看')
+    await selectDefaultWorkspace(page)
+    await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: /仅可查看/ }).first()).toBeVisible()
     await send(page, 'commit read-only')
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
     expect(results[0]!.text).toMatch(/EACCES|denied|Read-only file system/i)

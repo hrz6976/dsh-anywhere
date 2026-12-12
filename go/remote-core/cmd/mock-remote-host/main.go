@@ -135,6 +135,8 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						go ssh.DiscardRequests(chReqs)
 						_, _ = io.WriteString(ch, "PTY-ready\r\n")
 						_, _ = io.Copy(ch, ch)
+					case cwd + "wait-for-close":
+						_, _ = io.Copy(io.Discard, ch)
 					case cwd + "pwd -P":
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
 					case cwd + "ls -A":
