@@ -142,16 +142,19 @@ describe('RemoteHostStore', () => {
 
     // Reopening in the same tab (same sessionStorage) still reads the ephemeral secret.
     const storeSameTab = await RemoteHostStore.open({ indexedDB: idb.factory, sessionStorage: ss })
+    expect(storeSameTab.credentialScope('wisp-1')).toBe('tab')
     expect(storeSameTab.getHostSecret('wisp-1')?.password).toBe('tab-only-password')
 
     // Reopening in a new tab (fresh sessionStorage) sees no ephemeral secret.
     const storeNewTab = await RemoteHostStore.open({ indexedDB: idb.factory, sessionStorage: createFakeSessionStorage() })
+    expect(storeNewTab.credentialScope('wisp-1')).toBe(null)
     expect(storeNewTab.getHostSecret('wisp-1')).toBeNull()
 
     // Persisting writes to IndexedDB so a new tab sees it.
     await storeSameTab.setHostSecret('wisp-1', { password: 'persisted-password' }, true)
     expect(idb.dump('secrets').size).toBe(1)
     const storePersisted = await RemoteHostStore.open({ indexedDB: idb.factory, sessionStorage: createFakeSessionStorage() })
+    expect(storePersisted.credentialScope('wisp-1')).toBe('browser')
     expect(storePersisted.getHostSecret('wisp-1')?.password).toBe('persisted-password')
   })
 })

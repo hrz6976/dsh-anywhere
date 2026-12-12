@@ -47,6 +47,11 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   }
   if (transport === 'wisp' && !prefs.effectiveWispUrl) throw new Error('Wisp route unavailable')
   signal.throwIfAborted()
+  const secret = store.getHostSecret(id)
+  if ((host.authMethod === 'password' && !secret?.password) || (host.authMethod === 'privateKey' && !secret?.privateKeyPem)) {
+    throw new Error(/^zh\b/i.test(document.documentElement.lang || navigator.language)
+      ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.')
+  }
   // Each connection owns its worker and socket. A settings change only affects new dials.
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-ssh-' + id })
   const client = new RemoteSshWorkerClient(worker)
@@ -64,7 +69,6 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   try {
     if (transport === 'tailscale') await client.attachTailscalePort(network.tailscalePort())
     if (transport === 'easytier') await client.attachEasyTierPort(network.easytierPort())
-    const secret = store.getHostSecret(id)
     const conn = await client.sshConnect({
       transport, host: host.host, port: host.port, username: host.username, authMethod: host.authMethod,
       password: secret?.password, privateKeyPem: secret?.privateKeyPem, passphrase: secret?.passphrase,

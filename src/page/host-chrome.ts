@@ -12,9 +12,8 @@ export interface HostChromeController {
   dispose(): void
 }
 
-const zh = typeof navigator !== 'undefined' && /^zh\b/i.test(document.documentElement.lang || navigator.language)
-
 export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeController {
+  const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
   let modalEl: HTMLDivElement | null = null
 
   function removeModal(): void {
@@ -46,6 +45,7 @@ export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeCont
     backdrop.id = 'dsh-remote-host-modal'
     backdrop.setAttribute('role', 'dialog')
     backdrop.setAttribute('aria-modal', 'true')
+    backdrop.setAttribute('aria-label', titleText)
     Object.assign(backdrop.style, {
       position: 'fixed',
       inset: '0',
@@ -61,6 +61,11 @@ export function createHostChrome(callbacks: HostChromeCallbacks): HostChromeCont
     Object.assign(card.style, {
       width: '100%',
       maxWidth: '460px',
+      minWidth: '0',
+      boxSizing: 'border-box',
+      maxHeight: '100%',
+      overflow: 'auto',
+      overflowWrap: 'anywhere',
       background: '#18181b',
       color: '#f4f4f5',
       borderRadius: '12px',

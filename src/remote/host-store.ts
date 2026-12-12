@@ -189,6 +189,11 @@ export class RemoteHostStore {
     }
   }
 
+  credentialScope(hostId: string): 'browser' | 'tab' | null {
+    if (!this.getHostSecret(hostId)) return null
+    return this.persistedSecrets.has(hostId) ? 'browser' : 'tab'
+  }
+
   getHostSecret(hostId: string): RemoteHostSecret | null {
     const mem = this.memSecrets.get(hostId)
     if (mem !== undefined) return { ...mem }

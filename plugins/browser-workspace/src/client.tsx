@@ -128,12 +128,11 @@ interface BrowserApi {
     binding(session: string): { id: string; cwd: string } | null
     bind(session: string, id: string, signal?: AbortSignal): Promise<{ id: string; cwd: string }>
     run(session: string, command: string, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }>
-    check?(id: string, signal: AbortSignal): Promise<string>
+    check(id: string, signal: AbortSignal): Promise<string>
     list(): Promise<RemoteHostConfig[]>
-    save(host: RemoteHostConfig): Promise<RemoteHostConfig>
+    save(host: RemoteHostConfig, secret?: RemoteHostSecret, persist?: boolean): Promise<RemoteHostConfig>
     delete(hostId: string): Promise<{ deleted: true }>
-    setSecret(hostId: string, secret: RemoteHostSecret | null, persist?: boolean): Promise<{ saved: true }>
-    getSecret(hostId: string): Promise<RemoteHostSecret | null>
+    credentialScope(hostId: string): Promise<'browser' | 'tab' | null>
   }
   resetStorage(): Promise<unknown>
   readFile(path: string): Promise<Uint8Array | null>
@@ -236,7 +235,6 @@ const T = zh
       addHost: '添加主机',
       editHost: '编辑',
       deleteHost: '删除',
-      connectedBadge: '当前已连接',
       noHosts: '尚未保存任何远程主机。',
       tailnetPeersTitle: 'Tailnet 在线节点',
       tailnetPeersDesc: '从当前 Tailscale 网络快速添加 SSH 节点。',
@@ -244,7 +242,7 @@ const T = zh
       hostModalAdd: '添加远程主机',
       hostModalEdit: '编辑远程主机',
       saveHost: '保存主机',
-      persistSecret: '记住凭据到浏览器 IndexedDB（默认仅保存在 Worker 内存中）',
+      persistSecret: '在此浏览器中记住凭据',
     }
   : {
       reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
@@ -326,7 +324,6 @@ const T = zh
       addHost: 'Add host',
       editHost: 'Edit',
       deleteHost: 'Delete',
-      connectedBadge: 'Active',
       noHosts: 'No remote hosts saved yet.',
       tailnetPeersTitle: 'Tailnet peers',
       tailnetPeersDesc: 'Quick-add a peer from your connected Tailscale network.',
@@ -334,7 +331,7 @@ const T = zh
       hostModalAdd: 'Add remote host',
       hostModalEdit: 'Edit remote host',
       saveHost: 'Save host',
-      persistSecret: 'Remember credentials in browser storage (default: Worker RAM only)',
+      persistSecret: 'Remember credentials in this browser',
     }
 
 // ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
@@ -848,7 +845,7 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
     transport,
     host: prefill?.host ?? '',
     port: prefill?.port ?? '22',
-    username: prefill?.username ?? 'root',
+    username: prefill?.username ?? '',
     authMethod: prefill?.authMethod ?? defaultAuth,
     workingDirectory: prefill?.workingDirectory ?? '',
     password: '',
@@ -858,128 +855,194 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
   }
 }
 
+const field: CSSProperties = { ...note(false), display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4 }
+const hostLine = (h: RemoteHostConfig) => h.username + '@' + h.host + ':' + h.port
+const networkNames = { auto: zh ? '自动 · 私网优先' : 'Auto · private networks first', tailscale: 'Tailscale', easytier: 'EasyTier' }
+const authNames = { tailscale: 'Tailscale SSH', privateKey: zh ? '私钥' : 'Private key', password: zh ? '密码' : 'Password' }
+
+function HostEditor({ initial, existing, close, saved }: {
+  initial: HostFormDraft; existing?: RemoteHostConfig; close(): void; saved(): void
+}) {
+  const ssh = api()!.remoteHosts!
+  const [draft, setDraft] = useState(initial)
+  const [scope, setScope] = useState<'browser' | 'tab' | null>(null)
+  const { message, busy, run } = useAction()
+  useEffect(() => {
+    if (!existing) return
+    run(async () => {
+      const value = await ssh.credentialScope(existing.id)
+      setScope(value)
+      setDraft(d => ({ ...d, persistSecret: value === 'browser' }))
+    })
+  }, [])
+  const host = draft.host.trim()
+  const username = draft.username.trim()
+  const port = Number(draft.port)
+  const dir = draft.workingDirectory.trim()
+  const { transport, authMethod } = draft
+  const retain = scope && existing && existing.host === host && existing.port === port && existing.transport === transport
+    && existing.username === username && existing.authMethod === authMethod
+  const credentialHint = retain ? (zh ? '留空以保留原凭据' : 'Leave blank to keep current credentials') : ''
+  const secret = authMethod === 'password' && draft.password ? { password: draft.password }
+    : authMethod === 'privateKey' && draft.privateKeyPem.trim() ? { privateKeyPem: draft.privateKeyPem, passphrase: draft.passphrase || undefined }
+    : undefined
+  const problem = /[\s/@?#]/.test(host) || (host.includes(':') && !host.includes('::') && host.split(':').length !== 8)
+    ? (zh ? '只需填写主机名或 IP，端口请单独填写。' : 'Enter a hostname or IP address. Use the separate port field.')
+    : !/^\d+$/.test(draft.port) || port < 1 || port > 65535
+    ? (zh ? '端口应为 1 到 65535 的整数。' : 'Enter a port from 1 to 65535.')
+    : dir && dir !== '~' && !dir.startsWith('/') && !dir.startsWith('~/')
+    ? (zh ? '目录应以 / 或 ~/ 开头。' : 'Start the directory with / or ~/.')
+    : ''
+  const valid = host && username && !problem && (authMethod === 'tailscale' || secret || retain)
+  const save = () => run(async () => {
+    await ssh.save({
+      ...existing, id: draft.id, label: draft.label.trim() || host, host, username, port, transport, authMethod,
+      workingDirectory: dir || undefined,
+    }, secret, authMethod === 'tailscale' ? undefined : draft.persistSecret)
+    saved()
+  })
+  const plain = { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }
+  return <Modal open title={existing ? T.hostModalEdit : T.hostModalAdd} closeLabel={T.close} onClose={close}
+    className="ssh-editor" contentClassName="ssh-editor-fields"
+    footer={<>
+      <Button variant="outline" onClick={close}>{T.cancel}</Button>
+      <Button variant="primary" disabled={busy || !valid} onClick={save}>{busy ? T.working : T.saveHost}</Button>
+    </>}>
+    <style>{'.ssh-editor[role=dialog]{width:min(460px,100%);max-height:100%}.ssh-editor .ssh-editor-fields{overflow:auto;min-height:0}'}</style>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 12 }}>
+      <label style={field}>{zh ? '名称（可选）' : 'Name (optional)'}
+        <Input data-modal-autofocus value={draft.label} placeholder={zh ? '例如，开发服务器' : 'Development server'}
+          onChange={e => setDraft({ ...draft, label: e.currentTarget.value })} />
+      </label>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 80px', gap: 10 }}>
+        <label style={field}>{zh ? '主机地址' : 'Host'}
+          <Input {...plain} value={draft.host} placeholder="dev.example.com" onChange={e => setDraft({ ...draft, host: e.currentTarget.value })} />
+        </label>
+        <label style={field}>{zh ? '端口' : 'Port'}
+          <Input value={draft.port} inputMode="numeric" onChange={e => setDraft({ ...draft, port: e.currentTarget.value })} />
+        </label>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10 }}>
+        <label style={field}>{zh ? '用户名' : 'Username'}
+          <Input {...plain} value={draft.username} placeholder="alice" onChange={e => setDraft({ ...draft, username: e.currentTarget.value })} />
+        </label>
+        <label style={field}>{zh ? '远程目录' : 'Remote directory'}
+          <Input {...plain} value={draft.workingDirectory} placeholder="~" onChange={e => setDraft({ ...draft, workingDirectory: e.currentTarget.value })} />
+        </label>
+      </div>
+      {problem && <div role="alert" style={note(true)}>{problem}</div>}
+      <label style={field}>{zh ? '连接网络' : 'Network'}
+        <select value={transport} style={selectStyle} onChange={e => {
+          const network = e.currentTarget.value as RemoteTransportKind
+          setDraft({ ...draft, transport: network, authMethod: network !== 'tailscale' && authMethod === 'tailscale' ? 'privateKey' : authMethod })
+        }}>
+          {Object.entries(networkNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        </select>
+      </label>
+      <label style={field}>{zh ? '认证方式' : 'Authentication'}
+        <select value={authMethod} style={selectStyle} onChange={e => setDraft({ ...draft, authMethod: e.currentTarget.value as RemoteAuthMethod })}>
+          {transport === 'tailscale' && <option value="tailscale">Tailscale SSH</option>}
+          <option value="privateKey">{authNames.privateKey}</option>
+          <option value="password">{authNames.password}</option>
+        </select>
+      </label>
+      {authMethod === 'password' && <label style={field}>{authNames.password}
+        <Input type="password" value={draft.password} placeholder={credentialHint} onChange={e => setDraft({ ...draft, password: e.currentTarget.value })} />
+      </label>}
+      {authMethod === 'privateKey' && <>
+        <label style={field}>{authNames.privateKey}
+          <textarea {...plain} value={draft.privateKeyPem} placeholder={credentialHint || '-----BEGIN OPENSSH PRIVATE KEY-----'} rows={3}
+            onChange={e => setDraft({ ...draft, privateKeyPem: e.currentTarget.value })} style={{ ...selectStyle, fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }} />
+        </label>
+        <label style={field}>{zh ? '私钥口令（可选）' : 'Key passphrase (optional)'}
+          <Input type="password" disabled={!draft.privateKeyPem.trim()} value={draft.passphrase} onChange={e => setDraft({ ...draft, passphrase: e.currentTarget.value })} />
+        </label>
+      </>}
+      {authMethod !== 'tailscale' && <div>
+        <label style={{ ...note(false), display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+          <input type="checkbox" checked={draft.persistSecret} onChange={e => setDraft({ ...draft, persistSecret: e.currentTarget.checked })} />
+          {T.persistSecret}
+        </label>
+        <div style={desc}>{zh ? '不勾选时，凭据仅保留在当前标签页，刷新后仍可用。' : 'When unchecked, credentials survive reloads in this tab only.'}</div>
+      </div>}
+      {message && <div role="alert" style={note(true)}>{message.text}</div>}
+    </div>
+  </Modal>
+}
+
+function HostRow({ host, edit, reload }: { host: RemoteHostConfig; edit(): void; reload(): void }) {
+  const ssh = api()!.remoteHosts!
+  const [checking, setChecking] = useState<AbortController | null>(null)
+  useEffect(() => () => checking?.abort(), [checking])
+  const [confirm, setConfirm] = useState(false)
+  const { message, busy, run } = useAction()
+  const check = () => {
+    const controller = new AbortController()
+    setChecking(controller)
+    run(async () => {
+      try {
+        const path = await ssh.check(host.id, controller.signal)
+        return (zh ? '连接成功 · ' : 'Connected · ') + path
+      } catch (err) {
+        if (!controller.signal.aborted) throw err
+      } finally {
+        setChecking(null)
+        reload()
+      }
+    })
+  }
+  return <div role="group" aria-label={host.label} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px', borderRadius: 10,
+    border: '1px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap', overflowWrap: 'anywhere', minWidth: 0 }}>
+    <div style={{ minWidth: 0, flex: '1 1 210px' }}>
+      <div style={title}>{host.label}</div>
+      <div style={note(false)}>{hostLine(host)} · {host.workingDirectory || '~'}</div>
+      <div style={desc}>{networkNames[host.transport]} · {authNames[host.authMethod]}</div>
+      {host.hostKeyFingerprint && <details style={desc}>
+        <summary style={{ cursor: 'pointer' }}>{zh ? 'SSH 指纹' : 'SSH fingerprint'}</summary>
+        <code>{host.hostKeyFingerprint}</code>
+      </details>}
+    </div>
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      {checking ? <Button variant="outline" onClick={() => checking.abort()}>{T.cancel}</Button>
+        : <Button variant="outline" disabled={busy} onClick={check}>{zh ? '测试 SSH' : 'Test SSH'}</Button>}
+      <Button variant="outline" disabled={busy} onClick={edit}>{T.editHost}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => setConfirm(true)}>{T.deleteHost}</Button>
+    </div>
+    {(checking || message) && <div role="status" style={{ ...note(!!message?.error), flexBasis: '100%' }}>
+      {checking ? (zh ? '正在连接…' : 'Connecting…') : message?.text}
+    </div>}
+    <Modal open={confirm} title={zh ? '删除远程主机？' : 'Delete remote host?'} tone="warning" closeLabel={T.close}
+      onClose={() => setConfirm(false)} footer={<>
+        <Button variant="outline" onClick={() => setConfirm(false)}>{T.cancel}</Button>
+        <Button variant="primary" disabled={busy} onClick={() => run(async () => {
+          await ssh.delete(host.id)
+          reload()
+        })}>{T.deleteHost}</Button>
+      </>}>
+      <p style={{ overflowWrap: 'anywhere' }}>{hostLine(host)}</p>
+      {zh ? '此浏览器将删除主机和凭据，已绑定的任务将无法再连接。远程文件不受影响。'
+        : 'This removes the host and credentials from this browser. Linked tasks will lose access. Remote files are unaffected.'}
+    </Modal>
+  </div>
+}
+
 function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
   const [draft, setDraft] = useState<HostFormDraft | null>(null)
-  const [checking, setChecking] = useState<AbortController | null>(null)
-  useEffect(() => () => checking?.abort(), [checking])
-  const [editingExisting, setEditingExisting] = useState(false)
-  const { message, busy, run } = useAction()
-
-  const browser = api()
-
-  const reloadHosts = (): void => {
-    void browser?.remoteHosts?.list().then(setHosts, () => {})
-  }
-
-  useEffect(() => {
-    reloadHosts()
-  }, [])
-
-  const openEdit = (h: RemoteHostConfig): void => {
-    setEditingExisting(true)
-    setDraft(emptyDraft({
-      id: h.id,
-      label: h.label,
-      transport: h.transport,
-      host: h.host,
-      port: String(h.port),
-      username: h.username,
-      authMethod: h.authMethod,
-      workingDirectory: h.workingDirectory ?? '',
-    }))
-  }
-
-  const saveDraft = (): void => {
-    if (!draft || !browser?.remoteHosts) return
-    const hostVal = draft.host.trim()
-    const userVal = draft.username.trim()
-    const portNum = Number.parseInt(draft.port, 10) || 22
-    if (!hostVal || !userVal) return
-
-    run(async () => {
-      const existing = hosts.find(h => h.id === draft.id)
-      const authMethod: RemoteAuthMethod = draft.transport !== 'tailscale' && draft.authMethod === 'tailscale'
-        ? 'privateKey'
-        : draft.authMethod
-      const cfg: RemoteHostConfig = {
-        id: draft.id,
-        label: draft.label.trim() || hostVal,
-        transport: draft.transport,
-        host: hostVal,
-        port: portNum,
-        username: userVal,
-        authMethod,
-        ...(draft.workingDirectory.trim() ? { workingDirectory: draft.workingDirectory.trim() } : {}),
-        ...(existing?.hostKeyType ? { hostKeyType: existing.hostKeyType } : {}),
-        ...(existing?.hostKeyFingerprint ? { hostKeyFingerprint: existing.hostKeyFingerprint } : {}),
-      }
-      await browser.remoteHosts!.save(cfg)
-
-      const hasSecretInput = Boolean(draft.password || draft.privateKeyPem)
-      if (hasSecretInput) {
-        await browser.remoteHosts!.setSecret(
-          cfg.id,
-          {
-            ...(draft.password ? { password: draft.password } : {}),
-            ...(draft.privateKeyPem ? { privateKeyPem: draft.privateKeyPem } : {}),
-            ...(draft.passphrase ? { passphrase: draft.passphrase } : {}),
-          },
-          draft.persistSecret,
-        )
-      }
-      setDraft(null)
-      reloadHosts()
-    })
-  }
+  const reloadHosts = () => { void api()!.remoteHosts!.list().then(setHosts) }
+  useEffect(reloadHosts, [])
 
   const peers = (tsStatus?.netMap?.peers ?? []).filter(p => p.online === true)
   return (
     <>
-      <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} message={message} last={peers.length === 0}>
-        <Button variant="outline" onClick={() => { setEditingExisting(false); setDraft(emptyDraft()) }}>
+      <Row heading={T.savedHostsTitle} description={T.savedHostsDesc} last={peers.length === 0}>
+        <Button variant="outline" onClick={() => setDraft(emptyDraft())}>
           {T.addHost}
         </Button>
-        <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {hosts.length === 0 ? (
-            <div style={desc}>{T.noHosts}</div>
-          ) : hosts.map(h => {
-            return (
-              <div key={h.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap' }}>
-                <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                  <div style={title}>
-                    {h.label}
-                  </div>
-                  <div style={desc}>
-                    {h.transport === 'auto' ? (zh ? '全局出口' : 'Global exit') : h.transport} · {h.username}@{h.host}:{String(h.port)} · {h.authMethod}
-                    {h.hostKeyFingerprint ? ` · ${h.hostKeyFingerprint}` : ''}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {browser?.remoteHosts?.check && (checking
-                    ? <Button variant="outline" onClick={() => checking.abort()}>{T.cancel}</Button>
-                    : <Button variant="outline" disabled={busy} onClick={() => {
-                        const controller = new AbortController()
-                        setChecking(controller)
-                        run(async () => {
-                          try {
-                            const path = await browser.remoteHosts!.check!(h.id, controller.signal)
-                            reloadHosts()
-                            return h.label + ' · ' + path
-                          } finally { setChecking(null) }
-                        })
-                      }}>{zh ? '测试 SSH' : 'Test SSH'}</Button>)}
-                  <Button variant="outline" onClick={() => { openEdit(h) }}>{T.editHost}</Button>
-                  <Button variant="outline" disabled={busy} onClick={() => {
-                    run(async () => {
-                      await browser?.remoteHosts?.delete(h.id)
-                      reloadHosts()
-                    })
-                  }}>{T.deleteHost}</Button>
-                </div>
-              </div>
-            )
-          })}
+        <div style={{ flex: '1 1 100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {!hosts.length && <div style={desc}>{T.noHosts}</div>}
+          {hosts.map(h => <HostRow key={h.id} host={h} reload={reloadHosts}
+            edit={() => setDraft(emptyDraft({ ...h, port: String(h.port) }))} />)}
         </div>
       </Row>
 
@@ -993,7 +1056,6 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
                   <div style={desc}>{p.name} · {p.addresses[0] ?? ''}</div>
                 </div>
                 <Button variant="outline" onClick={() => {
-                  setEditingExisting(false)
                   setDraft(emptyDraft({
                     label: p.hostName || p.name,
                     transport: 'tailscale',
@@ -1007,78 +1069,8 @@ function RemoteHostsGroup({ ts: tsStatus }: { ts: TailscaleStatus | null }) {
         </Row>
       ) : null}
 
-      <Modal
-        open={draft !== null}
-        onClose={() => { setDraft(null) }}
-        title={editingExisting ? T.hostModalEdit : T.hostModalAdd}
-        closeLabel={T.close}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => { setDraft(null) }}>{T.cancel}</Button>
-            <Button variant="primary" disabled={busy || !draft?.host.trim() || !draft?.username.trim()} onClick={saveDraft}>
-              {busy ? T.working : T.saveHost}
-            </Button>
-          </>
-        }
-      >
-        {draft ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <Input value={draft.label} placeholder="Label (e.g. Dev Server)" onChange={(e) => { setDraft({ ...draft, label: e.currentTarget.value }) }} />
-            <select value={draft.transport} style={selectStyle}
-              onChange={(e) => {
-                const nextTransport = e.currentTarget.value as RemoteTransportKind
-                const nextAuth: RemoteAuthMethod = nextTransport !== 'tailscale' && draft.authMethod === 'tailscale'
-                  ? 'privateKey'
-                  : draft.authMethod
-                setDraft({ ...draft, transport: nextTransport, authMethod: nextAuth })
-              }}>
-              <option value="auto">{zh ? '自动 · 使用全局出口' : 'Automatic · global exit'}</option>
-              <option value="easytier">EasyTier</option>
-              <option value="tailscale">Tailscale (tailnet peer)</option>
-            </select>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Input value={draft.host} placeholder={draft.transport === 'tailscale' ? 'MagicDNS / 100.x.y.z' : 'Hostname or public IP'} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-                onChange={(e) => { setDraft({ ...draft, host: e.currentTarget.value }) }} style={{ flex: 1 }} />
-              <Input value={draft.port} placeholder="22" inputMode="numeric"
-                onChange={(e) => { setDraft({ ...draft, port: e.currentTarget.value }) }} style={{ width: 80 }} />
-            </div>
-            <Input value={draft.username} placeholder="SSH username" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-              onChange={(e) => { setDraft({ ...draft, username: e.currentTarget.value }) }} />
-            <div style={{ display: 'flex', gap: 8 }}>
-              <select value={draft.authMethod} style={{ ...selectStyle, flex: 1 }}
-                onChange={(e) => { setDraft({ ...draft, authMethod: e.currentTarget.value as RemoteAuthMethod }) }}>
-                {draft.transport === 'tailscale' ? (
-                  <option value="tailscale">Tailscale SSH (no password/key)</option>
-                ) : null}
-                <option value="privateKey">OpenSSH Private Key</option>
-                <option value="password">OpenSSH Password</option>
-              </select>
-            </div>
-            {draft.authMethod === 'password' ? (
-              <Input type="password" value={draft.password} placeholder="SSH password"
-                onChange={(e) => { setDraft({ ...draft, password: e.currentTarget.value }) }} />
-            ) : null}
-            {draft.authMethod === 'privateKey' ? (
-              <>
-                <textarea value={draft.privateKeyPem} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" rows={4}
-                  onChange={(e) => { setDraft({ ...draft, privateKeyPem: e.currentTarget.value }) }}
-                  style={{ ...selectStyle, fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }} />
-                <Input type="password" value={draft.passphrase} placeholder="Optional key passphrase"
-                  onChange={(e) => { setDraft({ ...draft, passphrase: e.currentTarget.value }) }} />
-              </>
-            ) : null}
-            <Input value={draft.workingDirectory} placeholder={zh ? '远程目录，例如 ~/projects' : 'Remote directory, e.g. ~/projects'}
-              onChange={(e) => { setDraft({ ...draft, workingDirectory: e.currentTarget.value }) }} />
-            {draft.authMethod !== 'tailscale' ? (
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer' }}>
-                <input type="checkbox" checked={draft.persistSecret}
-                  onChange={(e) => { setDraft({ ...draft, persistSecret: e.currentTarget.checked }) }} />
-                {T.persistSecret}
-              </label>
-            ) : null}
-          </div>
-        ) : null}
-      </Modal>
+      {draft && <HostEditor initial={draft} existing={hosts.find(h => h.id === draft.id)}
+        close={() => setDraft(null)} saved={() => { setDraft(null); reloadHosts() }} />}
     </>
   )
 }

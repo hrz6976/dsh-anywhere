@@ -110,6 +110,7 @@ const platformPatch = [
     return [{ id, config: { ...config, ...fields } }]
   }),
   { id: 'subprocess', disabled: true },
+  { id: 'remote-connection', disabled: true }, // Server pairing is unavailable in the browser.
   { id: 'sandbox', disabled: true },
   { id: 'feishu', config: { binDir: '/root/.dsh/bin' } },
   { id: 'wecom', config: { binDir: '/root/.dsh/bin' } },

@@ -184,7 +184,13 @@ function getRemoteHostStore(): Promise<RemoteHostStore> {
 function createRemoteHostsApi() {
   return {
     list: async (): Promise<RemoteHostConfig[]> => (await getRemoteHostStore()).listHosts(),
-    save: async (host: RemoteHostConfig): Promise<RemoteHostConfig> => await (await getRemoteHostStore()).saveHost(host),
+    save: async (host: RemoteHostConfig, secret?: RemoteHostSecret, persist?: boolean): Promise<RemoteHostConfig> => {
+      const store = await getRemoteHostStore()
+      const saved = await store.saveHost(host)
+      // saveHost invalidates credentials whenever the destination or account changes.
+      if (persist !== undefined) await store.setHostSecret(host.id, secret ?? store.getHostSecret(host.id), persist)
+      return saved
+    },
     delete: async (hostId: string): Promise<{ deleted: true }> => {
       await (await getRemoteHostStore()).deleteHost(hostId)
       return { deleted: true }
@@ -193,7 +199,7 @@ function createRemoteHostsApi() {
       await (await getRemoteHostStore()).setHostSecret(hostId, secret, persist)
       return { saved: true }
     },
-    getSecret: async (hostId: string): Promise<RemoteHostSecret | null> => (await getRemoteHostStore()).getHostSecret(hostId),
+    credentialScope: async (hostId: string) => (await getRemoteHostStore()).credentialScope(hostId),
   }
 }
 
