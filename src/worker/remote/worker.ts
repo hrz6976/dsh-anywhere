@@ -45,6 +45,9 @@ interface GoWasmSshRuntime {
     },
   ): Promise<RemoteSshConnectResult>
   sshExec(connId: number, command: string, timeoutMs?: number): Promise<RemoteSshExecResult>
+  terminal(connId: number, command: string, cols: number, rows: number,
+    onData: (data: Uint8Array) => void, onExit: (error: string) => void,
+  ): Promise<{ write(data: Uint8Array): Promise<void>; resize(cols: number, rows: number): void }>
   sshPing(connId: number, timeoutMs?: number): Promise<boolean>
   sshClose(connId: number): void
   close(): void
@@ -342,6 +345,25 @@ async function handleRequest(req: RemoteRpcRequest): Promise<unknown> {
       const { connId, command, timeoutMs } = req.payload as { connId: number; command: string; timeoutMs?: number }
       const entry = requireConn(connId)
       return await entry.rt.sshExec(entry.goConnId, command, timeoutMs)
+    }
+
+    case 'terminal': {
+      const { connId, command, cols, rows, port } = req.payload as {
+        connId: number; command: string; cols: number; rows: number; port: MessagePort
+      }
+      const entry = requireConn(connId)
+      const exit = (error: string) => {
+        port.postMessage({ exit: error })
+        port.close()
+      }
+      const pty = await entry.rt.terminal(entry.goConnId, command, cols, rows,
+        data => port.postMessage({ data }, [data.buffer]), exit)
+      let pending = Promise.resolve()
+      port.onmessage = ({ data }) => {
+        if (data instanceof Uint8Array) pending = pending.then(() => pty.write(data)).catch(err => exit(String(err)))
+        else pty.resize(data.cols, data.rows)
+      }
+      return
     }
 
     case 'sshPing': {

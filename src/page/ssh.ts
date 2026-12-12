@@ -1,3 +1,4 @@
+import { displayTerminal } from './ssh-terminal.ts'
 import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
 import type { HostPreferencesStatus } from '../shared/protocol.ts'
@@ -76,7 +77,9 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     const result = await exec('pwd -P')
     const cwd = result.stdout.replace(/\r?\n$/, '')
     if (result.exitCode || !cwd.startsWith('/') || /[\r\n]/.test(cwd)) throw new Error(result.stderr || 'SSH directory unavailable')
-    return { cwd, exec, close }
+    const terminal = (cols: number, rows: number, port: MessagePort) =>
+      client.terminal(conn.connId, cd + ' || exit 1\nexec "${SHELL:-/bin/sh}" -i', cols, rows, port)
+    return { cwd, exec, terminal, close }
   } catch (err) {
     close()
     signal.throwIfAborted()
@@ -109,8 +112,25 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
     if (!host || identity(host) !== saved.identity) throw new Error('SSH target changed. Start a new task.')
     return { ...saved, label: host.username + '@' + host.host + ':' + host.port }
   }
+  async function verified(session: string, signal?: AbortSignal, approved?: Binding) {
+    const expected = await target(session)
+    if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
+    const ssh = await open(expected.id, signal)
+    try {
+      const current = await target(session)
+      if (current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
+      return ssh
+    } catch (err) {
+      ssh.close()
+      throw err
+    }
+  }
   return {
     binding,
+    async terminal(session: string, container: HTMLElement, signal: AbortSignal) {
+      const ssh = await verified(session, signal)
+      try { await displayTerminal(container, ssh.terminal, signal) } finally { ssh.close() }
+    },
     target,
     async check(id: string, signal?: AbortSignal) {
       const ssh = await open(id, signal)
@@ -129,12 +149,8 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       } finally { ssh.close() }
     },
     async run(session: string, command: string, signal?: AbortSignal, approved?: Binding) {
-      const expected = await target(session)
-      if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
-      const ssh = await open(expected.id, signal)
+      const ssh = await verified(session, signal, approved)
       try {
-        const current = await target(session)
-        if (current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
         return await ssh.exec(command)
       } finally { ssh.close() }
     },

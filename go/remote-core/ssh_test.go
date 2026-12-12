@@ -1,6 +1,7 @@
 package remotecore
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,15 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -26,7 +21,7 @@ type testSSHServer struct {
 	keyType     string
 }
 
-func startTestSSHServer(t *testing.T, serverCfg *ssh.ServerConfig, directTarget string) *testSSHServer {
+func startTestSSHServer(t *testing.T, serverCfg *ssh.ServerConfig) *testSSHServer {
 	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -50,7 +45,7 @@ func startTestSSHServer(t *testing.T, serverCfg *ssh.ServerConfig, directTarget 
 			if err != nil {
 				return
 			}
-			go handleTestSSHConn(raw, serverCfg, directTarget)
+			go handleTestSSHConn(raw, serverCfg)
 		}
 	}()
 
@@ -61,7 +56,7 @@ func startTestSSHServer(t *testing.T, serverCfg *ssh.ServerConfig, directTarget 
 	}
 }
 
-func handleTestSSHConn(raw net.Conn, cfg *ssh.ServerConfig, directTarget string) {
+func handleTestSSHConn(raw net.Conn, cfg *ssh.ServerConfig) {
 	defer raw.Close()
 	sc, chans, reqs, err := ssh.NewServerConn(raw, cfg)
 	if err != nil {
@@ -89,6 +84,10 @@ func handleTestSSHConn(raw net.Conn, cfg *ssh.ServerConfig, directTarget string)
 			go func() {
 				defer ch.Close()
 				for req := range chReqs {
+					if req.Type == "pty-req" {
+						_ = req.Reply(true, nil)
+						continue
+					}
 					if req.Type != "exec" {
 						if req.WantReply {
 							_ = req.Reply(false, nil)
@@ -99,6 +98,11 @@ func handleTestSSHConn(raw net.Conn, cfg *ssh.ServerConfig, directTarget string)
 					_ = ssh.Unmarshal(req.Payload, &payload)
 					_ = req.Reply(true, nil)
 					switch payload.Cmd {
+					case "interactive":
+						buf := make([]byte, 4)
+						_, _ = io.ReadFull(ch, buf)
+						_, _ = ch.Write(buf)
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 					case "echo ok":
 						_, _ = io.WriteString(ch, "ok\n")
 						_, _ = io.WriteString(ch.Stderr(), "warn\n")
@@ -111,25 +115,6 @@ func handleTestSSHConn(raw net.Conn, cfg *ssh.ServerConfig, directTarget string)
 					}
 					return
 				}
-			}()
-		case "direct-tcpip":
-			if directTarget == "" {
-				_ = newCh.Reject(ssh.Prohibited, "no direct target")
-				continue
-			}
-			ch, _, err := newCh.Accept()
-			if err != nil {
-				continue
-			}
-			go func() {
-				defer ch.Close()
-				dst, err := net.Dial("tcp", directTarget)
-				if err != nil {
-					return
-				}
-				defer dst.Close()
-				go func() { _, _ = io.Copy(dst, ch) }()
-				_, _ = io.Copy(ch, dst)
 			}()
 		default:
 			_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
@@ -181,7 +166,7 @@ func TestDialSSH_PasswordKeyTOFUExecPingAndBanner(t *testing.T) {
 		},
 	}
 
-	srv := startTestSSHServer(t, serverCfg, "")
+	srv := startTestSSHServer(t, serverCfg)
 	var dialer net.Dialer
 	localDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp", srv.ln.Addr().String())
@@ -259,6 +244,20 @@ func TestDialSSH_PasswordKeyTOFUExecPingAndBanner(t *testing.T) {
 		t.Fatalf("unexpected non-zero Exec result: %+v", res)
 	}
 
+	var terminal bytes.Buffer
+	pty, stdin, err := conn.Terminal("interactive", 80, 24, &terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pty.WindowChange(40, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(stdin, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pty.Wait(); err != nil || terminal.String() != "ping" {
+		t.Fatalf("PTY output %q: %v", terminal.String(), err)
+	}
 	if err := conn.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping: %v", err)
 	}
@@ -266,7 +265,7 @@ func TestDialSSH_PasswordKeyTOFUExecPingAndBanner(t *testing.T) {
 
 func TestDialSSH_TailscaleAuthRejectsNonTailnetIP(t *testing.T) {
 	serverCfg := &ssh.ServerConfig{NoClientAuth: true}
-	srv := startTestSSHServer(t, serverCfg, "")
+	srv := startTestSSHServer(t, serverCfg)
 	var dialer net.Dialer
 	localDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp", srv.ln.Addr().String())
@@ -280,68 +279,5 @@ func TestDialSSH_TailscaleAuthRejectsNonTailnetIP(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "not a tailnet IP") {
 		t.Fatalf("expected non-tailnet IP refusal, got %v", err)
-	}
-}
-
-func TestDialSSH_WebSocketOverDirectTCPIP(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
-	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ws, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer ws.Close()
-		mt, data, err := ws.ReadMessage()
-		if err != nil {
-			return
-		}
-		_ = ws.WriteMessage(mt, append([]byte("ssh-ws:"), data...))
-	}))
-	defer httpSrv.Close()
-
-	u, _ := url.Parse(httpSrv.URL)
-	httpPort, _ := strconv.Atoi(u.Port())
-
-	sshSrv := startTestSSHServer(t, &ssh.ServerConfig{NoClientAuth: true}, httpSrv.Listener.Addr().String())
-	var dialer net.Dialer
-	localDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "tcp", sshSrv.ln.Addr().String())
-	}
-
-	conn, err := DialSSH(context.Background(), localDial, SSHConnectConfig{
-		Host:                "127.0.0.1",
-		Port:                2222,
-		Username:            "alice",
-		AuthMethod:          "password",
-		Password:            "",
-		ExpectedFingerprint: sshSrv.fingerprint,
-	})
-	if err != nil {
-		t.Fatalf("DialSSH: %v", err)
-	}
-	defer conn.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	sess, err := NewPinnedLoopbackHTTPSession(ctx, conn.DialContext, httpPort, "")
-	if err != nil {
-		t.Fatalf("NewPinnedLoopbackHTTPSession: %v", err)
-	}
-	defer sess.Close()
-
-	_, ws, err := sess.OpenWebSocket(ctx, "/api/remote.mux", nil, nil, nil)
-	if err != nil {
-		t.Fatalf("OpenWebSocket over SSH direct-tcpip: %v", err)
-	}
-	if err := ws.Send(websocket.TextMessage, []byte("hello")); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	_, msg, err := ws.ReadMessage()
-	if err != nil {
-		t.Fatalf("ReadMessage: %v", err)
-	}
-	if string(msg) != "ssh-ws:hello" {
-		t.Fatalf("unexpected message: %q", string(msg))
 	}
 }

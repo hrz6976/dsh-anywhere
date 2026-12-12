@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -62,15 +62,11 @@ type ExecResult struct {
 	ExitCode int    `json:"exitCode"`
 }
 
-// SSHConn wraps an authenticated ssh.Client and any bound loopback HTTPSessions.
+// SSHConn wraps an authenticated ssh.Client for commands and terminals.
 type SSHConn struct {
 	Client             *ssh.Client
 	HostKeyType        string
 	HostKeyFingerprint string
-
-	mu       sync.Mutex
-	closed   bool
-	sessions []*HTTPSession
 }
 
 var checkURLPattern = regexp.MustCompile(`https://[^\s"'<>]+`)
@@ -319,70 +315,28 @@ func (c *SSHConn) Ping(ctx context.Context) error {
 	}
 }
 
-// sshChanConn wraps an SSH direct-tcpip net.Conn so Set*Deadline calls succeed.
-// golang.org/x/crypto/ssh's tcpChanConn returns "ssh: tcpChan: deadline not supported",
-// which causes gorilla/websocket's Dialer.DialContext (which always sets and clears a
-// handshake deadline) to abort before sending the HTTP upgrade request.
-type sshChanConn struct {
-	net.Conn
+// DialFunc opens the SSH transport on the selected network.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// Terminal starts a real SSH PTY in the directory selected by the caller.
+func (c *SSHConn) Terminal(command string, cols, rows int, output io.Writer) (*ssh.Session, io.WriteCloser, error) {
+	s, err := c.Client.NewSession()
+	if err != nil {
+		return nil, nil, err
+	}
+	s.Stdout = output // A PTY merges stderr into the terminal stream.
+	input, err := s.StdinPipe()
+	if err == nil {
+		err = s.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{})
+	}
+	if err == nil {
+		err = s.Start(command)
+	}
+	if err != nil {
+		_ = s.Close()
+		return nil, nil, err
+	}
+	return s, input, nil
 }
 
-func (sshChanConn) SetDeadline(time.Time) error      { return nil }
-func (sshChanConn) SetReadDeadline(time.Time) error  { return nil }
-func (sshChanConn) SetWriteDeadline(time.Time) error { return nil }
-
-// DialContext opens a direct-tcpip channel through the SSH connection.
-func (c *SSHConn) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	type dialRes struct {
-		conn net.Conn
-		err  error
-	}
-	ch := make(chan dialRes, 1)
-	go func() {
-		conn, err := c.Client.Dial(network, addr)
-		if conn != nil {
-			conn = sshChanConn{conn}
-		}
-		ch <- dialRes{conn, err}
-	}()
-	select {
-	case res := <-ch:
-		return res.conn, res.err
-	case <-ctx.Done():
-		go func() {
-			if res := <-ch; res.conn != nil {
-				_ = res.conn.Close()
-			}
-		}()
-		return nil, ctx.Err()
-	}
-}
-
-// TrackSession registers a loopback HTTPSession so Close() tears it down with the SSH link.
-func (c *SSHConn) TrackSession(s *HTTPSession) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		s.Close()
-		return
-	}
-	c.sessions = append(c.sessions, s)
-}
-
-// Close closes all bound HTTP/WebSocket sessions and the underlying SSH client.
-func (c *SSHConn) Close() error {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil
-	}
-	c.closed = true
-	sessions := c.sessions
-	c.sessions = nil
-	c.mu.Unlock()
-
-	for _, s := range sessions {
-		s.Close()
-	}
-	return c.Client.Close()
-}
+func (c *SSHConn) Close() error { return c.Client.Close() }

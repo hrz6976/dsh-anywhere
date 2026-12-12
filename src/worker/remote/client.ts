@@ -93,6 +93,10 @@ export class RemoteSshWorkerClient {
     return this.call('sshExec', { connId, command, timeoutMs })
   }
 
+  terminal(connId: number, command: string, cols: number, rows: number, port: MessagePort): Promise<void> {
+    return this.call('terminal', { connId, command, cols, rows, port }, [port])
+  }
+
   sshPing(connId: number, timeoutMs?: number): Promise<boolean> {
     return this.call('sshPing', { connId, timeoutMs })
   }

@@ -109,6 +109,10 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 			go func() {
 				defer ch.Close()
 				for req := range chReqs {
+					if req.Type == "pty-req" {
+						_ = req.Reply(true, nil)
+						continue
+					}
 					if req.Type != "exec" {
 						if req.WantReply {
 							_ = req.Reply(false, nil)
@@ -120,6 +124,10 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 					_ = ssh.Unmarshal(req.Payload, &exec)
 					const cwd = "cd '/srv/demo project' || exit 1\n"
 					switch exec.Command {
+					case cwd + `exec "${SHELL:-/bin/sh}" -i`:
+						go ssh.DiscardRequests(chReqs)
+						_, _ = io.WriteString(ch, "PTY-ready\r\n")
+						_, _ = io.Copy(ch, ch)
 					case cwd + "pwd -P":
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
 					case cwd + "ls -A":

@@ -370,7 +370,15 @@ const { indexKey } = await packLinuxVmAssets()
 // 4. Emit PWA index.html, manifest.webmanifest, _headers, open-in-app/apps & Workbox sw.js
 console.log('[3/3] Emitting index.html, manifest.webmanifest, _headers, and Workbox sw.js...')
 const outAssetDir = join(DIST_DIR, 'dsh-browser')
+// Only fetched when the SSH terminal is opened.
+const terminalAssets = createHash('sha256')
+for (const path of ['xterm/lib/xterm.mjs', 'xterm/css/xterm.css', 'addon-fit/lib/addon-fit.mjs']) {
+  const file = join(DSH_REPO, 'packages/client/ui-sidebar-terminal/node_modules/@xterm', path)
+  copyFileSync(file, join(outAssetDir, path.split('/').at(-1)!))
+  terminalAssets.update(readFileSync(file))
+}
 const buildDigest = createHash('sha256')
+  .update(terminalAssets.digest())
   .update(readFileSync(imageOut))
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
   .update(readFileSync(join(DIST_DIR, 'vm/epoxy.wasm')))
@@ -380,6 +388,7 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))
   .update(readFileSync(join(outAssetDir, 'onnx-worker.js')))
   .update(readFileSync(join(outAssetDir, 'tailscale-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'easytier-worker.js')))
   .update(readFileSync(join(outAssetDir, 'remote-worker.js')))
   .update(readFileSync(join(outAssetDir, 'bootstrap.js')))
   .digest('hex')

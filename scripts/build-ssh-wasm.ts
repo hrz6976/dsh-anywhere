@@ -1,5 +1,5 @@
 /**
- * Build the standalone Go SSH + loopback HTTP/WebSocket WASM runtime
+ * Build the standalone Go SSH + PTY WASM runtime
  * (`prebuilds/ssh.wasm.gz` + `prebuilds/wasm_exec.js`) from `go/ssh`.
  */
 import { join } from 'node:path'

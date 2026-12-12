@@ -16,7 +16,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { Button, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
 interface VmStatus {
@@ -120,6 +120,7 @@ interface BrowserApi {
     onEvent(listener: (evt: { event: string; status?: EasyTierStatus }) => void): () => void
   }
   remoteHosts?: {
+    terminal(session: string, container: HTMLElement, signal: AbortSignal): Promise<void>
     binding(session: string): { id: string; cwd: string } | null
     bind(session: string, id: string, signal?: AbortSignal): Promise<{ id: string; cwd: string }>
     run(session: string, command: string, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }>
@@ -1258,16 +1259,33 @@ interface TaskDraftProps {
   create: (workspaceId: string, prompt: string, preset: 'standard' | 'ssh') => void
 }
 
+function SshTerminal({ session, close }: { session: string; close(): void }) {
+  const container = useRef<HTMLDivElement>(null)
+  const [status, setStatus] = useState('')
+  useEffect(() => {
+    const ac = new AbortController()
+    void api()!.remoteHosts!.terminal(session, container.current!, ac.signal)
+      .then(() => setStatus(zh ? '已断开' : 'Disconnected'), err => { if (!ac.signal.aborted) setStatus(String(err)) })
+    return () => ac.abort()
+  }, [session])
+  return <>
+    <div ref={container} style={{ background: '#000', height: '45vh', width: '100%', padding: 6 }} />
+    {status && <p role="status">{status}</p>}
+    <Button variant="outline" onClick={close}>{zh ? '断开终端' : 'Disconnect terminal'}</Button>
+  </>
+}
+
 function SshWorkspace({ session }: { session: string }) {
   const ssh = api()!.remoteHosts!
   const [target, setTarget] = useState(() => ssh.binding(session))
+  const [terminal, setTerminal] = useState(false)
   const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
   const [open, setOpen] = useState(false)
   const [output, setOutput] = useState('')
   const [controller, setController] = useState<AbortController | null>(null)
   const { busy, message, run } = useAction()
   useEffect(() => () => controller?.abort(), [controller])
-  const close = () => { controller?.abort(); setOpen(false) }
+  const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
   const label = target ? 'SSH · ' + target.cwd : zh ? '选择 SSH 工作区' : 'Select SSH workspace'
   const execute = (command: string) => {
     const ac = new AbortController()
@@ -1286,10 +1304,11 @@ function SshWorkspace({ session }: { session: string }) {
       description={zh ? '命令使用远程账号权限。绑定后如需更换目标，请新建任务。' : 'Commands use your SSH account. Start a new task to change targets.'}
       footer={<Button variant="outline" onClick={close}>{busy ? T.cancel : T.close}</Button>}>
       {message && <p role="alert">{message.text}</p>}
-      {target ? <>
+      {terminal ? <SshTerminal session={session} close={() => setTerminal(false)} /> : target ? <>
         <p>{hosts.find(h => h.id === target.id)?.label} · {target.cwd}</p>
         <Button variant="outline" disabled={busy} onClick={() => execute('ls -A')}>{zh ? '文件' : 'Files'}</Button>
         <Button variant="outline" disabled={busy} onClick={() => execute('git --no-pager diff --no-ext-diff HEAD -- .')}>Git Diff</Button>
+        <Button variant="outline" disabled={busy} onClick={() => setTerminal(true)}>{zh ? 'SSH 终端' : 'SSH terminal'}</Button>
         <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '48vh', overflow: 'auto' }}>{output}</pre>
       </> : hosts.length === 0 ? <p>{zh ? '请先在设置 → DSH Anywhere 中添加 SSH 主机。' : 'Add a host in Settings → DSH Anywhere.'}</p> : hosts.map(host =>
         <div key={host.id} style={{ marginBottom: 12 }}>

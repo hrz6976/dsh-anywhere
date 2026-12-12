@@ -5,6 +5,7 @@
     "moduleResolution": "Bundler",
     "lib": ["ES2024", "ESNext.Disposable", "DOM", "WebWorker"],
     "paths": {
+      "@xterm/*": ["./vendor/deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/*"],
       "#dsh-runtime/*": ["./vendor/deepseek-harness/packages/experimental/webworker-runtime/src/*"]
     },
     "strict": true,
