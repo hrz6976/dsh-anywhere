@@ -65,7 +65,7 @@ sw.addEventListener('install', (event) => {
       if (localUrl.href === manifestUrl.href) return
       const key = entryUrl.replace(/^\.?\//, '')
       const url = distrosBase !== '' && R2_PRECACHE_PATH.test(`/${key}`)
-        ? new URL(key, `${distrosBase}/`)
+        ? new URL(key, new URL(`${distrosBase}/`, sw.registration.scope))
         : localUrl
       try {
         const res = await fetch(url, { cache: typeof entry !== 'string' && entry.revision === null ? 'force-cache' : 'no-cache' })

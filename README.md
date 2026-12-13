@@ -4,7 +4,7 @@
 
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
-[![Live](https://img.shields.io/badge/Live-dsh--anywhere.dpsk.dev-0969da?style=flat-square)](https://dsh-anywhere.dpsk.dev/)
+[![Live](https://img.shields.io/badge/Live-web.dpsk.dev-0969da?style=flat-square)](https://web.dpsk.dev/)
 [![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.3.0--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
@@ -16,7 +16,7 @@
 
 ## Try It Now
 
-- **Live App (Global / China Accelerated)**: **https://dsh-anywhere.dpsk.dev/**
+- **Live App (Global / China Accelerated)**: **https://web.dpsk.dev/**
 
 ---
 
@@ -137,10 +137,11 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 ```
 
 ### Deployment Topology
-- **`https://dsh-anywhere.dpsk.dev`** (AWS CloudFront, `PriceClass_All` APAC POPs):
+- **`https://web.dpsk.dev`** (AWS CloudFront, `PriceClass_All` APAC POPs):
   - `/*` → Cloudflare Worker (`dsh-browser.12f23eddde.workers.dev`) with Brotli/Gzip compression on static assets & `unkernel.wasm`.
-  - `/_pkg/*` → Cloudflare R2 (`cdn.dsh-anywhere.dpsk.dev`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
+  - `/_pkg/*` → Cloudflare R2 (`cdn.web.dpsk.dev`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
   - `/_relay/*` → Standalone Node Wisp v1 proxy on AWS Lightsail Singapore (`sg-1`), eliminating container cold starts.
+- **Domain & CDN Configuration**: defaults live in `package.json` (`config.allowedOrigins`, `config.cdnOrigin`, `config.r2Bucket`) and can be overridden via environment variables (`ALLOWED_ORIGINS`, `DSH_CDN_ORIGIN`, `DSH_R2_BUCKET`, `DSH_DISTROS_BASE`, and GitHub Actions `vars.DSH_APP_ORIGIN`).
 
 </details>
 

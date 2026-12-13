@@ -129,8 +129,8 @@ export const RELAY: string = typeof __DSH_RELAY__ === 'string' ? __DSH_RELAY__ :
 
 /**
  * Base URL for large on-demand R2 artifacts (Python packages and WASM bundles).
- * Set `DSH_DISTROS_BASE=https://dsh-anywhere.dpsk.dev/_pkg` in production (CloudFront → R2
- * custom domain `cdn.dsh-anywhere.dpsk.dev` with Range slicing and 0 Worker invocations);
+ * Set `DSH_DISTROS_BASE=/_pkg` in production (same-origin CloudFront `/_pkg/*` → R2
+ * custom domain with Range slicing and 0 Worker invocations) or a full CDN URL;
  * empty defaults to same-origin `../` relative to `dsh-host`.
  */
 export function resolveDistrosUrl(relPath: string, workerLocationHref: string, distrosBase = ''): string {

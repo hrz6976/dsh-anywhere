@@ -13,7 +13,10 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { createServer as createTcpServer, type Server as TcpServer } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import pkg from '../../package.json' with { type: 'json' }
 import { handleWispUpgrade } from '../../src/edge/wisp-server.mjs'
+
+const APP_ORIGIN = pkg.config.allowedOrigins[0]!
 
 const PACKET_CONNECT = 0x01
 const PACKET_CONTINUE = 0x03
@@ -228,7 +231,15 @@ describe('Shared edge upgrade handler (`src/edge/wisp-server.mjs`)', () => {
     expect(await rawUpgradeStatus('https://evil.example')).toBe(403)
     expect(await rawUpgradeStatus()).toBe(403)
     expect(await rawUpgradeStatus(`http://127.0.0.1:${String(port)}`)).toBe(101)
-    expect(await rawUpgradeStatus('https://dsh-anywhere.dpsk.dev')).toBe(101)
+    expect(await rawUpgradeStatus(APP_ORIGIN)).toBe(101)
+
+    process.env.ALLOWED_ORIGINS = 'https://override.example'
+    try {
+      expect(await rawUpgradeStatus('https://override.example')).toBe(101)
+      expect(await rawUpgradeStatus(APP_ORIGIN)).toBe(403)
+    } finally {
+      delete process.env.ALLOWED_ORIGINS
+    }
 
     process.env.WISP_DISABLED = '1'
     try {

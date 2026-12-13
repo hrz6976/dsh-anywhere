@@ -11,8 +11,16 @@
 import { logging, server as wisp } from '@mercuryworkshop/wisp-js/server'
 import pkg from '../../package.json' with { type: 'json' }
 
-const ALLOWED_ORIGINS = pkg.config.allowedOrigins ?? []
+const DEFAULT_ALLOWED_ORIGINS = pkg.config.allowedOrigins ?? []
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
+
+function getAllowedOrigins() {
+  const raw = process.env.ALLOWED_ORIGINS
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    return raw.split(',').map(s => s.trim()).filter(Boolean)
+  }
+  return DEFAULT_ALLOWED_ORIGINS
+}
 
 let configured = false
 
@@ -36,7 +44,7 @@ export function isAllowedWispOrigin(req, url) {
   const origin = req.headers.origin
   if (!origin) return false
   if (origin === url.origin) return true
-  if (ALLOWED_ORIGINS.includes(origin) || LOCAL_ORIGIN.test(origin)) return true
+  if (getAllowedOrigins().includes(origin) || LOCAL_ORIGIN.test(origin)) return true
   return false
 }
 

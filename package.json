@@ -5,6 +5,8 @@
   "type": "module",
   "description": "Run DeepSeek Harness anywhere — 100% browser-native PWA with built-in Linux sandbox, Python, Office, FFmpeg, and persistent local workspaces",
   "config": {
+    "cdnOrigin": "https://cdn.web.dpsk.dev",
+    "r2Bucket": "dsh-browser-distros",
     "unpackableBundles": [
       "@deepseek-ai/dsh-tencent-meeting",
       "@deepseek-ai/dsh-dingtalk",
@@ -13,7 +15,7 @@
       "@deepseek-ai/dsh-office-frame-forwarding-bundle"
     ],
     "allowedOrigins": [
-      "https://dsh-anywhere.dpsk.dev"
+      "https://web.dpsk.dev"
     ]
   },
   "scripts": {

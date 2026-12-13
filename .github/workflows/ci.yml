@@ -76,7 +76,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
         env:
-          DSH_DISTROS_BASE: https://dsh-anywhere.dpsk.dev/_pkg
+          DSH_DISTROS_BASE: ${{ vars.DSH_DISTROS_BASE || '/_pkg' }}
 
       # Large immutable prebuilds and npm WASM payloads are already present in git/node_modules
       # on every runner and are re-linked by `scripts/link-dist-assets.mjs` after download.
@@ -203,7 +203,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: production
-      url: https://dsh-anywhere.dpsk.dev/
+      url: ${{ vars.DSH_APP_ORIGIN || 'https://web.dpsk.dev' }}
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -225,3 +225,5 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DSH_CDN_ORIGIN: ${{ vars.DSH_CDN_ORIGIN }}
+          DSH_R2_BUCKET: ${{ vars.DSH_R2_BUCKET }}

@@ -77,7 +77,7 @@ describe('createHttpRouter', () => {
     const smart = createHttpRouter({
       nativeFetch: nativeFetch as unknown as typeof fetch,
       wispFetch: wispFetch as unknown as typeof fetch,
-      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
+      pageOrigin: 'https://app.example',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
       getBackend: () => 'wisp',
@@ -102,7 +102,7 @@ describe('createHttpRouter', () => {
     const smart = createHttpRouter({
       nativeFetch: nativeFetch as unknown as typeof fetch,
       wispFetch: wispFetch as unknown as typeof fetch,
-      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
+      pageOrigin: 'https://app.example',
       getClient: () => ({ fetch: tsFetch }) as unknown as TailscaleWorkerClient,
       getStatus: () => status,
       getBackend: () => backend,
@@ -130,7 +130,7 @@ describe('createHttpRouter', () => {
     const smart = createHttpRouter({
       nativeFetch: vi.fn() as unknown as typeof fetch,
       wispFetch: vi.fn() as unknown as typeof fetch,
-      pageOrigin: 'https://dsh-anywhere.dpsk.dev',
+      pageOrigin: 'https://app.example',
       getClient: () => null,
       getStatus: () => null,
       getBackend: () => 'wisp',

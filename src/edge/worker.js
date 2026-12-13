@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker entrypoint for dsh-browser (https://dsh-anywhere.dpsk.dev/).
+ * Cloudflare Worker entrypoint for dsh-browser.
  *
  * Serves the static PWA from `[assets]` (`dist/`) and exposes a single outbound network tunnel:
  *
@@ -13,16 +13,26 @@
 
 import pkg from '../../package.json' with { type: 'json' }
 
-const ALLOWED_ORIGINS = pkg.config.allowedOrigins
+const DEFAULT_ALLOWED_ORIGINS = pkg.config.allowedOrigins ?? []
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
 
-const USAGE = `dsh-browser relay
+function resolveAllowedOrigins(env) {
+  const raw = env?.ALLOWED_ORIGINS
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    return raw.split(',').map(s => s.trim()).filter(Boolean)
+  }
+  return DEFAULT_ALLOWED_ORIGINS
+}
 
-Same-origin Wisp v1 gateway for DeepSeek Harness Browser PWA${ALLOWED_ORIGINS[0] ? ` (${ALLOWED_ORIGINS[0]}/)` : ''}.
+function buildUsage(allowedOrigins) {
+  return `dsh-browser relay
+
+Same-origin Wisp v1 gateway for DeepSeek Harness Browser PWA${allowedOrigins[0] ? ` (${allowedOrigins[0]}/)` : ''}.
 
   /_relay/wisp/                -> Wisp v1 TCP-only WebSocket proxy (end-to-end TLS)
 `
+}
 
 export const CALLBACK_PAGE = `<!doctype html><meta charset="utf-8"><title>DeepSeek sign-in</title>
 <body style="font:14px system-ui;padding:24px"><p id="m">Finishing sign-in…</p><script>
@@ -36,18 +46,18 @@ ch.postMessage({ href: location.href });
 setTimeout(() => { if (m.textContent.startsWith('Finishing')) m.textContent = 'No DeepSeek Harness tab answered. Keep the app tab open and retry sign-in.'; }, 5000);
 </script>`
 
-function isAllowedCrossOrigin(origin) {
-  return ALLOWED_ORIGINS.includes(origin) || LOCAL_ORIGIN.test(origin)
+function isAllowedCrossOrigin(origin, allowedOrigins = DEFAULT_ALLOWED_ORIGINS) {
+  return allowedOrigins.includes(origin) || LOCAL_ORIGIN.test(origin)
 }
 
 /**
  * Admit same-origin browser calls (including requests where browsers omit `Origin` and send
  * `Sec-Fetch-Site: same-origin` or `Referer`) plus explicitly allowed cross-origin callers.
  */
-function resolveAccess(request, url) {
+function resolveAccess(request, url, allowedOrigins = DEFAULT_ALLOWED_ORIGINS) {
   const origin = request.headers.get('origin')
   if (origin !== null && origin !== '') {
-    return { allowed: origin === url.origin || isAllowedCrossOrigin(origin) }
+    return { allowed: origin === url.origin || isAllowedCrossOrigin(origin, allowedOrigins) }
   }
   const secFetchSite = request.headers.get('sec-fetch-site')
   const referer = request.headers.get('referer') ?? ''
@@ -62,13 +72,13 @@ function text(body, status, extra = {}) {
 }
 
 /** Handle non-upgraded `/_relay/*` HTTP requests (shared by Cloudflare Workers and local `scripts/serve.mjs`). */
-export async function handleRelay(request, url = new URL(request.url), prefix = '/_relay') {
+export async function handleRelay(request, url = new URL(request.url), prefix = '/_relay', allowedOrigins = DEFAULT_ALLOWED_ORIGINS) {
   const subpath = url.pathname.slice(prefix.length) || '/'
   if (subpath === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
-    return text(USAGE, 200)
+    return text(buildUsage(allowedOrigins), 200)
   }
   if (subpath === '/wisp' || subpath === '/wisp/') {
-    const { allowed } = resolveAccess(request, url)
+    const { allowed } = resolveAccess(request, url, allowedOrigins)
     if (!allowed) return text('origin not allowed', 403)
     return text('Upgrade Required: Wisp WebSocket endpoint', 426)
   }
@@ -114,10 +124,11 @@ export class WispContainer {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+    const allowedOrigins = resolveAllowedOrigins(env)
 
     if (url.pathname === '/_relay/wisp' || url.pathname === '/_relay/wisp/') {
       if (env?.WISP_DISABLED === '1') return text('Wisp proxy disabled', 503)
-      const { allowed } = resolveAccess(request, url)
+      const { allowed } = resolveAccess(request, url, allowedOrigins)
       if (!allowed) return text('origin not allowed', 403)
       if ((request.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') {
         return text('Upgrade Required: Wisp WebSocket endpoint', 426)
@@ -128,7 +139,7 @@ export default {
     }
 
     if (url.pathname === '/_relay' || url.pathname.startsWith('/_relay/')) {
-      return await handleRelay(request, url, '/_relay')
+      return await handleRelay(request, url, '/_relay', allowedOrigins)
     }
 
     if (url.pathname === '/oauth/callback' && LOCAL_ORIGIN.test(url.origin)) {

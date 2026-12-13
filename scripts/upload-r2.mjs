@@ -3,6 +3,10 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+const cdnOrigin = (process.env.DSH_CDN_ORIGIN || pkg.config.cdnOrigin).replace(/\/+$/, '')
+const r2Bucket = process.env.DSH_R2_BUCKET || pkg.config.r2Bucket || 'dsh-browser-distros'
+
 const types = {
   wasm: 'application/wasm', js: 'text/javascript', cjs: 'text/javascript',
   json: 'application/json', gz: 'application/gzip',
@@ -16,7 +20,7 @@ for (let i = 0; i < keys.length; i += concurrency) {
     const file = 'dist/' + key
     const size = statSync(file).size
     // A unique probe URL keeps cached 404 responses away from the release URL.
-    const probe = new URL(key, 'https://cdn.dsh-anywhere.dpsk.dev')
+    const probe = new URL(key.replace(/^\/+/, ''), `${cdnOrigin}/`)
     probe.searchParams.set('check', String(Date.now()))
     const response = await fetch(probe, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } })
     if (response.ok && response.headers.get('content-length') === String(size)) return null
@@ -26,7 +30,7 @@ for (let i = 0; i < keys.length; i += concurrency) {
   for (const item of results) if (item !== null) missing.push(item)
 }
 for (const { key, file } of missing) {
-  execFileSync('wrangler', ['r2', 'object', 'put', 'dsh-browser-distros/' + key,
+  execFileSync('wrangler', ['r2', 'object', 'put', `${r2Bucket}/${key}`,
     '--file', file, '--content-type', types[key.split('.').at(-1)] ?? 'application/octet-stream',
     '--cache-control', 'public, max-age=31536000, immutable', '--remote'], { stdio: 'inherit' })
 }
