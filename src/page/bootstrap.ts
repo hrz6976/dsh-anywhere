@@ -31,7 +31,7 @@ import type {
   EasyTierWorkerEvent,
 } from '../worker/easytier/protocol.ts'
 
-import { meshStartup, savedNode, setMeshStartup, shouldStartMesh } from './mesh-startup.ts'
+import { meshStopped, savedNode, setMeshStopped } from './mesh-startup.ts'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
@@ -75,15 +75,15 @@ function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
   return {
     getStatus: async (): Promise<TailscaleStatus> => await tailscaleClient?.getStatus() ?? { ...IDLE_TAILSCALE_STATUS, config: await savedNode('tailscale') ?? {} },
     start: async (cfg?: TailscaleStartOptions): Promise<TailscaleStatus> => {
-      setMeshStartup('tailscale', true)
+      setMeshStopped('tailscale', false)
       return await (await ready()).start(cfg)
     },
     login: async () => {
-      setMeshStartup('tailscale', true)
+      setMeshStopped('tailscale', false)
       return await (await ready()).login()
     },
     logout: async (): Promise<{ ok: true }> => {
-      setMeshStartup('tailscale', false)
+      setMeshStopped('tailscale', true)
       return await tailscaleClient?.logout() ?? { ok: true }
     },
     setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean }) =>
@@ -143,11 +143,11 @@ function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
     getStatus: async (): Promise<EasyTierStatus> => await easytierClient?.getStatus() ?? { ...idleEasyTierStatus(), config: await savedNode('easytier') ?? {} },
     start: async (cfg?: EasyTierStartOptions): Promise<EasyTierStatus> => {
       const next = await (await ready()).start(cfg)
-      if (next.running) setMeshStartup('easytier', true)
+      if (next.running) setMeshStopped('easytier', false)
       return next
     },
     stop: async (): Promise<EasyTierStatus> => {
-      setMeshStartup('easytier', false)
+      setMeshStopped('easytier', true)
       return await easytierClient?.stop() ?? idleEasyTierStatus()
     },
     setConfig: async (patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus> =>
@@ -198,11 +198,9 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     overlays = (await chooseWorkerHostSource({ image })).overlays
   }
 
-  const [autoStartTailscale, autoStartEasyTier, savedEasyTier] = await Promise.all([
-    shouldStartMesh('tailscale'),
-    browserSupportsJspi() && shouldStartMesh('easytier'),
-    savedNode('easytier'),
-  ])
+  const [savedTailscale, savedEasyTier] = await Promise.all([savedNode('tailscale'), savedNode('easytier')])
+  const autoStartTailscale = savedTailscale !== null && !meshStopped('tailscale')
+  const autoStartEasyTier = savedEasyTier !== null && !meshStopped('easytier') && browserSupportsJspi()
   const config = { ...resolveHostConfig(), easyTierCidr: savedEasyTier?.ipv4 }
   let tailscaleAttachedToHost = autoStartTailscale
   const initialTailscalePort = autoStartTailscale
@@ -271,7 +269,6 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     ...api,
     updates,
     config,
-    meshStartup,
     tailscale: tailscaleApi,
     easytier: easytierApi,
     remoteHosts: {
@@ -283,8 +280,8 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     resetStorage: async () => {
       await (await getRemoteHostStore()).clearAll()
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
-      setMeshStartup('tailscale', null)
-      setMeshStartup('easytier', null)
+      setMeshStopped('tailscale', false)
+      setMeshStopped('easytier', false)
       if (tailscaleClient || await savedNode('tailscale')) await ensureTailscaleWorker().client.resetState()
       if (easytierClient || await savedNode('easytier')) await ensureEasyTierWorker().client.resetState()
       return await api.resetStorage()

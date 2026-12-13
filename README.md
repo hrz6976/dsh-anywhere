@@ -56,7 +56,7 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 - **Standard Agent** works in a browser workspace. Linux downloads when first needed. Check its status in **Settings → DSH Anywhere**.
 - **SSH Agent** uses the host and directory you select in the composer. Add a host in **Settings → DSH Anywhere**, check its fingerprint against a trusted record, then bind it to the task. Start a new task to change targets. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
-Saved Tailscale and EasyTier networks reconnect at launch by default. Disable either network's auto-connect switch to keep it off on future launches, even after a manual connection. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
+Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
 
 ### 3. Install as an App (PWA)
 - **Chrome / Edge**: Click the **Install** icon in the address bar.

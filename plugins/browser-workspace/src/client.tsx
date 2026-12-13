@@ -16,7 +16,7 @@
  */
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -100,10 +100,6 @@ interface HostPreferencesStatus {
 }
 interface BrowserApi {
   updates: AppUpdates
-  meshStartup: {
-    enabled(mesh: 'tailscale' | 'easytier'): boolean
-    set(mesh: 'tailscale' | 'easytier', enabled: boolean): void
-  }
   getPreferences(): Promise<HostPreferencesStatus>
   setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null }): Promise<HostPreferencesStatus>
   storageStatus(): Promise<StorageStatus>
@@ -1193,18 +1189,6 @@ const groupStyle: CSSProperties = { display: 'flex', flexDirection: 'column', ga
 const groupTitle: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '22px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' }
 const card: CSSProperties = { minWidth: 0, padding: '0 16px', border: '0.5px solid var(--dsw-alias-settings-card-stroke)', borderRadius: 'var(--dsw-radius-xl)', background: 'var(--dsw-alias-settings-card-fill)' }
 
-function MeshStartupRow({ mesh, last }: { mesh: 'tailscale' | 'easytier'; last?: boolean }) {
-  const startup = api()?.meshStartup
-  const name = mesh === 'tailscale' ? 'Tailscale' : 'EasyTier'
-  const label = name + (zh ? ' 自动连接' : ' auto-connect')
-  const { message, run } = useAction()
-  return <Row heading={label} last={last} message={message}
-    description={zh ? '启动时恢复已保存的网络。关闭后仍可手动连接。' : 'Restore the saved network on launch. Manual connections still work when off.'}>
-    <Switch label={label} checked={startup?.enabled(mesh) ?? false} disabled={!startup}
-      onChange={next => run(async () => { startup!.set(mesh, next) })} />
-  </Row>
-}
-
 function Group({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   const headingId = `dsh-anywhere-${id}`
   return (
@@ -1307,10 +1291,8 @@ function DshAnywhereSection() {
           <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
       </Group>
       <Group id="private-networks" label={T.meshGroup}>
-        <TailscaleRow ts={ts} setTs={setTs} last={false} />
-        <MeshStartupRow mesh="tailscale" />
-        <EasyTierRow et={et} setEt={setEt} last={false} />
-        <MeshStartupRow mesh="easytier" last />
+        <TailscaleRow ts={ts} setTs={setTs} />
+        <EasyTierRow et={et} setEt={setEt} last />
       </Group>
       <Group id="data" label={T.dataGroup}><DataRows /></Group>
       <Group id="updates" label={zh ? '应用更新' : 'App updates'}><AppUpdate /></Group>

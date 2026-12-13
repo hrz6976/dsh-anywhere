@@ -12,8 +12,14 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const workers: string[] = []
     page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
     // Count node creation without contacting Tailscale's control plane.
-    await page.route('**/tailscale-worker.js*', route => route.fulfill({ contentType: 'text/javascript', body: 'self.onmessage = () => {}' }))
+    await page.route('**/tailscale-worker.js*', route => route.fulfill({ contentType: 'text/javascript', body: `
+      self.onmessage = ({ data: { port } }) => {
+        port.onmessage = ({ data }) => port.postMessage({ kind: 'res', id: data.id, ok: true, result: { ok: true } })
+      }
+    ` }))
     await page.evaluate(async () => {
+      // Removed switches must not silently suppress a saved node.
+      for (const name of ['tailscale', 'easytier']) localStorage.setItem('dsh-browser:' + name + '-enabled', 'disabled')
       const api = (window as unknown as { __DSH_BROWSER__: { easytier: { setConfig(cfg: object): Promise<unknown> } } }).__DSH_BROWSER__
       await api.easytier.setConfig({ networkName: 'saved', peers: ['ws://127.0.0.1:1/'], ipv4: '10.144.144.10/24' })
       await new Promise<void>((resolve, reject) => {
@@ -40,9 +46,12 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect.poll(running).toBe(true)
     expect(workers).toContain('/dsh-browser/tailscale-worker.js')
     await page.evaluate(async () => {
-      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { stop(): Promise<unknown> } } }).__DSH_BROWSER__
+      const api = (window as unknown as { __DSH_BROWSER__: {
+        easytier: { stop(): Promise<unknown> }
+        tailscale: { logout(): Promise<unknown> }
+      } }).__DSH_BROWSER__
       await api.easytier.stop()
-      localStorage.setItem('dsh-browser:tailscale-enabled', '0')
+      await api.tailscale.logout()
     })
     await reload()
     expect(await running()).toBe(false)
@@ -52,25 +61,16 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     })).toBe('saved')
     expect(workers.filter(w => /tailscale|easytier/.test(w))).toEqual([])
     await page.evaluate(async () => {
-      const api = (window as unknown as { __DSH_BROWSER__: { easytier: { start(): Promise<unknown> } } }).__DSH_BROWSER__
+      const api = (window as unknown as { __DSH_BROWSER__: {
+        easytier: { start(): Promise<unknown> }
+        tailscale: { start(): Promise<unknown> }
+      } }).__DSH_BROWSER__
       await api.easytier.start()
+      await api.tailscale.start()
     })
     await reload()
     await expect.poll(running).toBe(true)
-    expect(workers).not.toContain('/dsh-browser/tailscale-worker.js')
-    await page.evaluate(async () => {
-      const api = (window as unknown as { __DSH_BROWSER__: {
-        meshStartup: { set(mesh: string, on: boolean): void }
-        easytier: { start(): Promise<unknown>; stop(): Promise<unknown> }
-      } }).__DSH_BROWSER__
-      api.meshStartup.set('easytier', false)
-      await api.easytier.stop()
-      await api.easytier.start()
-    })
-    expect(await running()).toBe(true)
-    await reload()
-    expect(await running()).toBe(false)
-    expect(workers.filter(w => /tailscale|easytier/.test(w))).toEqual([])
+    expect(workers).toContain('/dsh-browser/tailscale-worker.js')
   })
 
   test('ignores old remote pins and stores SSH hosts without booting optional runtimes', async ({ page }) => {
@@ -253,12 +253,8 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect(egress.getByText('当前经 Wisp 代理（默认节点）。')).toBeVisible()
     await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
     await expect(egress.getByText(/不提供出口时也经由它/)).toHaveCount(0)
-    for (const name of ['Tailscale', 'EasyTier']) {
-      const auto = meshes.getByRole('switch', { name: name + ' 自动连接' })
-      await expect(auto).toBeChecked()
-      await auto.click()
-      await expect(auto).not.toBeChecked()
-    }
+    await expect(meshes.getByRole('switch')).toHaveCount(0)
+    await expect(meshes.getByText(/自动连接/)).toHaveCount(0)
     // Both mesh connections are always reachable, independent of the egress choice.
     await expect(meshes.getByRole('button', { name: '连接 Tailscale' })).toBeVisible()
     await expect(meshes.getByRole('button', { name: '连接 EasyTier' })).toBeVisible()
