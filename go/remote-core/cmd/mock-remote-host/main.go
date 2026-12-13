@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -120,6 +121,19 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 					var exec struct{ Command string }
 					_ = ssh.Unmarshal(req.Payload, &exec)
 					const cwd = "cd '/srv/demo project' || exit 1\n"
+					// Recognize the sandbox envelope, but never evaluate the submitted shell text.
+					mode := "danger-full-access"
+					if wrapped, ok := strings.CutPrefix(exec.Command, cwd+"set -- /bin/sh -c '"); ok {
+						body, profile, _ := strings.Cut(wrapped, "'\n")
+						if !strings.Contains(profile, "exec bwrap --ro-bind / /") {
+							return
+						}
+						mode = "read-only"
+						if strings.Contains(profile, `--bind "$PWD" "$PWD"`) {
+							mode = "workspace-write"
+						}
+						exec.Command = cwd + strings.ReplaceAll(body, `'\''`, "'")
+					}
 					const list = " || exit 1\n" + `for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; if [ -d "$f" ]; then printf "%s/\0" "$f"; elif [ -f "$f" ]; then printf "%s\0" "$f"; fi; done`
 					switch exec.Command {
 					case cwd + "cd './'" + list:
@@ -133,7 +147,9 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						_, _ = io.WriteString(ch, "PTY-ready\r\n")
 						_, _ = io.Copy(ch, ch)
 					case cwd + "wait-for-close":
-						_, _ = io.Copy(io.Discard, ch)
+						// A non-interactive client closes stdin immediately. Wait for the
+						// SSH channel itself to close instead of returning an exit status.
+						continue
 					case cwd + `for f in * .[!.]* ..?*; do [ -d "$f" ] && [ ! -L "$f" ] && printf "%s\0" "$f"; done; :`:
 						_, _ = io.WriteString(ch, "src\x00")
 					case "cd '/srv/demo project/src' || exit 1\npwd -P":
@@ -142,12 +158,15 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
 					case cwd + "ls -A":
 						_, _ = io.WriteString(ch, "demo.txt\n")
-					case cwd + "printf '%s' 'changed' > 'demo.txt'", cwd + "echo denied > demo.txt":
-						text := "changed\n"
-						if exec.Command == cwd+"echo denied > demo.txt" {
-							text = "denied\n"
+					case cwd + "echo alive; date":
+						_, _ = io.WriteString(ch, "alive\n"+mode+"\n")
+					case cwd + "echo denied > ../outside.txt", cwd + "printf '%s' 'changed' > 'demo.txt'":
+						if mode == "read-only" || (mode == "workspace-write" && strings.Contains(exec.Command, "../outside.txt")) {
+							_, _ = io.WriteString(ch.Stderr(), "Read-only file system")
+							_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+							return
 						}
-						if err := os.WriteFile(demo, []byte(text), 0600); err != nil {
+						if err := os.WriteFile(demo, []byte("changed\n"), 0600); err != nil {
 							return
 						}
 					case cwd + "sed -n '1,2000p' < 'demo.txt'", cwd + "cat demo.txt", cwd + "head -c 65536 './demo.txt'":

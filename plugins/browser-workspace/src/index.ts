@@ -6,15 +6,11 @@ import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
+import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import { isSshWorkspace, quote, sshCommand } from '../../../src/shared/ssh-workspace.ts'
 
 export const name = 'dsh-browser-workspace'
 export const inject = ['systemPrompt', 'tools', 'sessionProjectionCache']
-
-function quote(text: string): string {
-  if (text.includes('\0')) throw new Error('NUL is not supported by the shell')
-  return "'" + text.replaceAll("'", "'\\''") + "'"
-}
 
 function remoteTool<const P extends ParameterSchemaSpec>(name: string, description: string, parameters: P,
   command: (args: InferArgs<P>) => string) {
@@ -26,9 +22,13 @@ function remoteTool<const P extends ParameterSchemaSpec>(name: string, descripti
     },
     presentCall: args => ({ card: 'generic', kind: 'other', title: 'SSH · ' + name, rawInput: command(args) }),
     async execute(args, exec) {
-      const workspace = exec.agent?.session.header.cwd
-      if (!workspace || !isSshWorkspace(workspace)) throw new Error('SSH workspace required')
-      const result = await execute(workspace, command(args), exec.signal)
+      const session = exec.agent?.session
+      const workspace = session?.header.cwd
+      if (!session || !workspace || !isSshWorkspace(workspace)) throw new Error('SSH workspace required')
+      const policy = exec.agent?.ctx.get('sandboxPolicy')
+      if (!policy) throw new Error('SSH requires a session sandbox policy')
+      const { mode } = policy.resolve({ session })
+      const result = await execute(workspace, sshCommand(command(args), mode), exec.signal)
       if (result.exitCode) throw new Error(`Exit ${result.exitCode}\n${result.stdout}${result.stderr}`)
       return result.stdout + result.stderr
     },
@@ -38,7 +38,7 @@ function remoteTool<const P extends ParameterSchemaSpec>(name: string, descripti
 const file = { type: 'string', required: true, description: 'Remote path, relative to the chosen directory or absolute' } as const
 const remote = [
   remoteTool('bash', 'Run one non-interactive command in the SSH workspace. Each call starts a fresh shell.', {
-    command: { type: 'string', required: true, description: 'Shell command to review and execute' },
+    command: { type: 'string', required: true, description: 'Shell command to execute' },
     workdir: { type: 'string', description: 'Optional remote working directory' },
   }, args => (args.workdir ? 'cd ' + quote(args.workdir) + ' || exit 1\n' : '') + args.command),
   remoteTool('read', 'Read lines of a remote text file.', {
@@ -86,7 +86,7 @@ export function apply(ctx: Context): void {
     order: ctx.systemPrompt.getSectionOrder('DELIVERABLE_FILE_REFERENCES'),
     text: ({ agent }) => isSshWorkspace(agent?.session.header.cwd)
       ? 'Your workspace is on SSH. Use relative paths or pwd to discover the actual remote directory. '
-        + 'Browser paths and attachments are unavailable. Each remote command needs user approval. Use bash for edits, search and Git.'
+        + 'Browser paths and attachments are unavailable. The session file policy applies to the remote directory. Use bash for edits, search and Git.'
       : 'Uploaded attachments already use browser storage quota. Read them directly at the supplied paths. '
         + 'Copies consume additional quota. Write derived outputs directly to their destination.',
   })

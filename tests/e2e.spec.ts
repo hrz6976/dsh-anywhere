@@ -5,6 +5,7 @@
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
+import { sshCommand } from '../src/shared/ssh-workspace.ts'
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
@@ -882,15 +883,15 @@ test.describe('chrome-only', () => {
     try {
       const calls: string[][] = []
       const results = await mockModel(page, [
-        [{ type: 'tool_use', id: 'before', name: 'bash', input: { command: 'ls -A' } }],
+        [{ type: 'tool_use', id: 'before', name: 'bash', input: { command: 'wait-for-close' } }],
         [{ type: 'tool_use', id: 'after', name: 'bash', input: { command: 'pwd -P' } }],
-        [{ type: 'text', text: 'resumed after approval' }],
+        [{ type: 'text', text: 'resumed on SSH' }],
       ], calls)
       await onboard(page, 'chat')
       await selectSshDemo(page, relay.url, server.info)
+      const started = page.waitForEvent('worker', w => w.url().includes('remote-worker'))
       await send(page, 'inspect the remote workspace')
-      const approval = page.getByRole('dialog', { name: '允许远程命令？' })
-      await expect(approval).toContainText('ls -A')
+      await started
       const flush = () => page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
       if (decision === 'continue') {
         // Simulate a tab open longer than the settle interval, when upstream would auto-send.
@@ -904,7 +905,7 @@ test.describe('chrome-only', () => {
       await page.reload()
       const recovery = page.getByRole('region', { name: '会话恢复' })
       await expect(recovery).toContainText('可能产生费用')
-      await expect(approval).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: '允许远程命令？' })).toHaveCount(0)
       expect(calls).toHaveLength(1)
       if (decision === 'dismiss') {
         await recovery.getByRole('button', { name: '全部不继续' }).click()
@@ -917,11 +918,9 @@ test.describe('chrome-only', () => {
         expect(calls).toHaveLength(1)
       } else {
         await recovery.getByRole('button', { name: /继续所选/ }).click()
-        await expect(approval).toContainText('pwd')
-        await expect(approval).toContainText(`alice@127.0.0.1:${server.info.sshPort} · /srv/demo project`)
-        expect(calls).toHaveLength(2)
-        await approval.getByRole('button', { name: '允许一次' }).click()
-        await expect(page.getByText('resumed after approval', { exact: true }).first()).toBeVisible()
+        await expect(page.getByText('resumed on SSH', { exact: true }).first()).toBeVisible()
+        // The resumed turn executes pwd and returns its result to the model without a second prompt.
+        expect(calls).toHaveLength(3)
         expect(results.find(r => r.id === 'after')?.text).toContain('/srv/demo project')
       }
     } finally {
@@ -930,7 +929,56 @@ test.describe('chrome-only', () => {
     }
   })
 
-  test('Standard approves a remote command and restores the pinned workspace without Linux', async ({ page }) => {
+  test('SSH picks up the existing permission selector on every turn without a second prompt', async ({ page }) => {
+    test.setTimeout(120_000)
+    const server = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    try {
+      const cases = [
+        ['工作区内修改', 'workspace-write'], ['仅可查看', 'read-only'], ['完全权限', 'danger-full-access'],
+      ] as const
+      const results = await mockModel(page, cases.flatMap(([, mode]) => [
+        [{ type: 'tool_use', id: mode, name: 'bash', input: { command: 'echo alive; date' } }],
+        [{ type: 'text', text: 'done ' + mode }],
+      ]))
+      await onboard(page, 'chat')
+      await selectSshDemo(page, relay.url, server.info)
+      for (const [label, mode] of cases) {
+        if (mode !== 'workspace-write') await choosePermission(page, label)
+        await send(page, 'check remote status ' + mode)
+        await expect(page.getByText('done ' + mode, { exact: true }).first()).toBeVisible()
+        expect(results.find(item => item.id === mode)?.text).toContain('alive\n' + mode)
+      }
+    } finally {
+      server.close()
+      await relay.close()
+    }
+  })
+
+  test('SSH file policy confines the entire shell on Linux, including redirects and directory changes', async ({ page }) => {
+    test.setTimeout(120_000)
+    await onboard(page, 'chat')
+    // Exercise the remote shell envelope with real bwrap. The SSH fixture never runs submitted scripts.
+    const run = (command: string) => page.evaluate(command => (window as unknown as BrowserApiWindow)
+      .__DSH_BROWSER__.vmExec('sh', ['-c', command], { cwd: '/workspaces/default' }), command)
+    const write = "printf '%s' 'inside' > file.txt"
+    const outside = 'cd .. && echo outside > outside.txt'
+    const ok = await run(sshCommand(write, 'workspace-write'))
+    expect(ok.exitCode, ok.stderr).toBe(0)
+    expect((await run(sshCommand('cat file.txt', 'read-only'))).stdout).toBe('inside')
+    expect((await run(sshCommand('echo changed > file.txt', 'read-only'))).exitCode).not.toBe(0)
+    expect((await run(sshCommand(outside, 'workspace-write'))).exitCode).not.toBe(0)
+    expect((await run(sshCommand('echo redirected > ../outside.txt', 'workspace-write'))).exitCode).not.toBe(0)
+    expect((await run('ln -s .. parent')).exitCode).toBe(0)
+    expect((await run(sshCommand('echo linked > parent/outside.txt', 'workspace-write'))).exitCode).not.toBe(0)
+    const unavailable = await run('PATH=/missing\n' + sshCommand('echo changed > file.txt', 'workspace-write'))
+    expect(unavailable.exitCode).toBe(126)
+    expect(unavailable.stderr).toContain('requires bwrap')
+    expect((await run('test ! -f ../outside.txt && cat file.txt')).stdout).toBe('inside')
+    expect((await run(sshCommand(outside, 'danger-full-access'))).exitCode).toBe(0)
+  })
+
+  test('SSH uses the session permission preset and restores the pinned workspace without local Linux', async ({ page }) => {
     test.setTimeout(120_000)
     const server = await startMockRemoteHost()
     const other = await startMockRemoteHost()
@@ -943,7 +991,7 @@ test.describe('chrome-only', () => {
         [{ type: 'tool_use', id: 'ssh-1', name: 'bash', input: { command: 'ls -A' } }],
         [{ type: 'tool_use', id: 'ssh-2', name: 'write', input: { file_path: 'demo.txt', content: 'changed' } }],
         [{ type: 'tool_use', id: 'ssh-3', name: 'read', input: { file_path: 'demo.txt' } }],
-        [{ type: 'tool_use', id: 'ssh-4', name: 'bash', input: { command: 'echo denied > demo.txt' } }],
+        [{ type: 'tool_use', id: 'ssh-4', name: 'bash', input: { command: 'echo denied > ../outside.txt' } }],
         [{ type: 'text', text: 'remote finished' }],
       ])
       await onboard(page, 'chat')
@@ -956,20 +1004,15 @@ test.describe('chrome-only', () => {
       }, other.info)
       await selectSshDemo(page, relay.url, server.info)
       const target = page.getByRole('button', { name: /SSH · .*demo project/ })
+      await expect(page.getByRole('button', { name: /工作区内修改/ })).toBeVisible()
       await send(page, 'list the remote files')
-      const approval = page.getByRole('dialog', { name: '允许远程命令？' })
-      await expect(approval).toContainText('ls -A')
-      await expect(approval).toContainText('/srv/demo project')
-      await approval.getByRole('button', { name: '允许一次' }).click()
-      for (const command of ["printf '%s' 'changed' > 'demo.txt'", "sed -n '1,2000p' < 'demo.txt'", 'echo denied > demo.txt']) {
-        await expect(approval).toContainText(command)
-        await approval.getByRole('button', { name: command.includes('denied') ? '拒绝' : '允许一次' }).click()
-      }
       await page.getByText('remote finished').first().waitFor()
       expect(result[0]?.text).toContain('demo.txt')
       await expect(page.locator('[data-conversation-header-corner] button:visible')).toHaveCount(0)
       expect(result[2]?.text).toContain('changed')
       expect(result[3]?.error).toBe(true)
+      expect(result[3]?.text).toContain('Read-only file system')
+      await expect(page.getByRole('dialog', { name: '允许远程命令？' })).toHaveCount(0)
       expect(await readText(page, '/workspaces/default/demo.txt')).toBe('local')
       const otherFile = await page.evaluate(async () => {
         const ssh = (window as unknown as BrowserApiWindow).__DSH_BROWSER__.remoteHosts
@@ -1076,7 +1119,6 @@ test.describe('chrome-only', () => {
       expect(tools).toHaveLength(1)
       const workerReady = page.waitForEvent('worker', w => w.url().includes('remote-worker'))
       await page.locator('[data-composer-input]').press('Enter')
-      await page.getByRole('button', { name: '允许一次' }).click()
       const worker = await workerReady
       const disconnected = worker.waitForEvent('close', { timeout: 8000 })
       expect(tools[1]).not.toContain('ssh_exec')

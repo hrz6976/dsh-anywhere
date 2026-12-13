@@ -13,7 +13,6 @@ import { trackBoot } from './boot-progress.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
-import { handleCommand } from './ssh-approval.ts'
 import { sshWorkspaces } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
 import type { RemoteHostConfig, RemoteHostSecret } from '../remote/types.ts'
@@ -263,7 +262,14 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
   }, remoteWorkerUrl, path => ctrl.call<void>('ensureSshWorkspace', { path }))
   ctrl.onEvent(event => {
-    if (event.event === 'ssh-command') void handleCommand(ssh, event)
+    if (event.event !== 'ssh-command') return
+    const { workspace, command, reply } = event
+    const controller = new AbortController()
+    reply.onmessage = () => controller.abort()
+    void ssh.run(workspace, command, controller.signal).then(
+      result => reply.postMessage({ result }),
+      error => reply.postMessage({ error: String(error) }),
+    ).finally(() => reply.close())
   })
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,

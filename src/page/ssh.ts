@@ -1,4 +1,4 @@
-import { sshRoot } from '../shared/ssh-workspace.ts'
+import { quote, sshRoot } from '../shared/ssh-workspace.ts'
 import { displayTerminal } from './ssh-terminal.ts'
 import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
@@ -20,7 +20,6 @@ interface SshNetwork {
 export function shellPath(path: string): string {
   if (/[\r\n\0]/.test(path)) throw new Error('Invalid directory')
   if (!path || path === '~') return '"$HOME"'
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   if (path.startsWith('~/')) return '"$HOME"/' + quote(path.slice(2))
   if (!path.startsWith('/')) throw new Error('Use an absolute directory or ~/path')
   return quote(path)
@@ -118,13 +117,13 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
     if (!host || identity(host) !== saved.identity) throw new Error('SSH target changed. Start a new task.')
     return { ...saved, label: host.username + '@' + host.host + ':' + host.port }
   }
-  async function verified(workspace: string, signal?: AbortSignal, approved?: Binding) {
+  async function verified(workspace: string, signal?: AbortSignal) {
     const expected = await target(workspace)
-    if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
     const ssh = await open(expected.id, signal, expected.cwd)
     try {
       const current = await target(workspace)
-      if (ssh.identity !== expected.identity || current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
+      if (current.id !== expected.id || current.identity !== expected.identity || current.cwd !== expected.cwd
+        || ssh.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH target changed')
       return ssh
     } catch (err) {
       ssh.close()
@@ -186,8 +185,8 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       ssh.close()
       return ssh.cwd
     },
-    async run(workspace: string, command: string, signal?: AbortSignal, approved?: Binding) {
-      const ssh = await verified(workspace, signal, approved)
+    async run(workspace: string, command: string, signal?: AbortSignal) {
+      const ssh = await verified(workspace, signal)
       try {
         return await ssh.exec(command)
       } finally { ssh.close() }

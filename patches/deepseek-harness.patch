@@ -1077,10 +1077,10 @@ index d2941356a5..3b0f2d8a3c 100644
        </div>
        {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-index 9ccf870eed..04ab32d210 100644
+index 9ccf870eed..033d0a0e80 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-@@ -51,10 +51,14 @@ export const InputBar = memo(function InputBar({
+@@ -51,10 +51,13 @@ export const InputBar = memo(function InputBar({
    toggleCommandMenu, stop, retry, t,
    renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
    useAccess, useMobile, useDocumentPortal,
@@ -1092,18 +1092,17 @@ index 9ccf870eed..04ab32d210 100644
 +  const preset = useSessions(s => sessionId === undefined ? undefined :
 +    (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset)
 +  const ssh = useSessions(s => sessionId !== undefined && s.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
-+  const hideLocalControls = preset === 'chat' || ssh
    const input = useInput(s => s)
    const notice = useNotices(s => s)
    const busyEnter = useBusyEnter(s => s)
-@@ -532,8 +536,8 @@ export const InputBar = memo(function InputBar({
+@@ -532,8 +535,8 @@ export const InputBar = memo(function InputBar({
                onChange={onPickFiles}
              />
              <div className={css.modes}>
 -              {sessionId === undefined ? null : renderSlot('conversation.input.permission', { locked })}
 -              {sessionId === undefined ? null : renderSlot('conversation.input.plan', { locked })}
-+              {hideLocalControls || sessionId === undefined ? null : renderSlot('conversation.input.permission', { locked })}
-+              {hideLocalControls || sessionId === undefined ? null : renderSlot('conversation.input.plan', { locked })}
++              {preset === 'chat' || sessionId === undefined ? null : renderSlot('conversation.input.permission', { locked })}
++              {preset === 'chat' || ssh || sessionId === undefined ? null : renderSlot('conversation.input.plan', { locked })}
              </div>
              {input === undefined || sessionId === undefined
                ? null
