@@ -14,6 +14,7 @@
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
@@ -216,7 +217,7 @@ const T = zh
         [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '运行状态',
-      sandboxProgress: (mb: string) => `正在准备本地 Linux · ${mb} MB`,
+      sandboxProgress: '正在准备本地 Linux',
       sandboxDescIdle: '本地任务按需下载并启动 Linux。聊天和 SSH 无需下载。',
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
       sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
@@ -304,7 +305,7 @@ const T = zh
         [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Status',
-      sandboxProgress: (mb: string) => `Preparing local Linux · ${mb} MB`,
+      sandboxProgress: 'Preparing local Linux',
       sandboxDescIdle: 'Local tasks start Linux on demand. Chat and SSH do not need it.',
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
       sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
@@ -1225,40 +1226,67 @@ function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
       setBusy(false)
     }
   }
-  return <Modal open title={zh ? '下载本地 VM？' : 'Download the local VM?'} closeLabel={T.close} onClose={close}
+  return <Modal open title={busy ? T.sandboxProgress : zh ? '下载本地 VM？' : 'Download the local VM?'} closeLabel={T.close} onClose={close}
     description={busy
-      ? (zh ? '文件正在下载。关闭后会继续缓存，当前工作区不会改变。' : 'Closing keeps the download running and leaves your workspace unchanged.')
+      ? (zh ? '完成后自动打开工作区。转到后台下载则不切换。' : 'The workspace will open when ready. Download in the background to stay in your current workspace.')
       : bytes === undefined ? undefined : zh
-      ? `需要下载约 ${size} 的 Linux 运行文件，缓存在此浏览器中。执行本地命令时才会启动。使用 SSH 无需下载。`
-      : `Download about ${size} of Linux files to this browser. Linux starts when you run a local command. SSH needs no download.`}
+      ? `此浏览器需要缓存 ${size} 的 Linux 文件。运行本地命令时才会启动，使用 SSH 无需下载。`
+      : `Cache ${size} of Linux files in this browser. Linux starts with your first local command. SSH needs no download.`}
     footer={<>
-      <Button variant="outline" onClick={close}>{busy ? T.close : T.cancel}</Button>
-      {bytes !== undefined && <Button variant="primary" disabled={busy} onClick={download}>
-        {busy ? (zh ? '正在下载…' : 'Downloading…') : (zh ? '下载并继续' : 'Download and continue')}
+      <Button variant="outline" onClick={close}>{busy ? (zh ? '在后台下载' : 'Download in background') : T.cancel}</Button>
+      {!busy && bytes !== undefined && <Button variant="primary" onClick={download}>
+        {zh ? '下载并继续' : 'Download and continue'}
       </Button>}
     </>}>
-    {error && <p role="alert" style={note(true)}>{error}</p>}
+    {busy ? <LinuxProgress expected={bytes} /> : error ? <p role="alert" style={note(true)}>{error}</p> : undefined}
   </Modal>
 }
 
-function LinuxDownloadProgress() {
-  const [progress, setProgress] = useState<string | null>(null)
-  useEffect(() => {
-    const assets = new Map<string, AssetEvent>()
-    return api()?.onEvent(event => {
-      if (event.event !== 'vm-asset') return
-      assets.set(event.asset, event)
-      const parts = [...assets.values()]
-      const mb = (key: 'loaded' | 'total') => (parts.reduce((n, item) => n + item[key], 0) / 1e6).toFixed(1)
-      setProgress(parts.some(item => item.state === 'loading') ? T.sandboxProgress(mb('loaded') + ' / ' + mb('total')) : null)
-    })
-  }, [])
-  return progress === null ? null : (
-    <div role="status" style={{ position: 'fixed', bottom: 16, left: '50%', transform: 'translateX(-50%)', padding: '8px 16px',
-      borderRadius: 12, background: 'var(--dsw-alias-bg-base, Canvas)', color: 'CanvasText', zIndex: 100, pointerEvents: 'none', whiteSpace: 'nowrap' }}>
-      {progress}
+const vmAssets = createSnapshotStore<Partial<Record<AssetEvent['asset'], AssetEvent>>>({})
+const accent = 'var(--dsw-alias-brand-primary-new-colorprimary-new-color)'
+const activityTitle: CSSProperties = { ...groupTitle, display: 'flex', alignItems: 'center', gap: 7 }
+
+function LinuxProgress({ expected }: { expected?: number }) {
+  const assets = useSyncExternalStore(vmAssets.subscribe, vmAssets.getSnapshot)
+  const parts = Object.values(assets).filter(part => part.state !== 'cached')
+  if (expected === undefined && !parts.some(part => part.state === 'loading')) return null
+  const total = expected ?? parts.reduce((sum, part) => sum + part.total, 0)
+  const loaded = Math.min(total, parts.reduce((sum, part) => sum + part.loaded, 0))
+  const percent = Math.floor(100 * loaded / total)
+  const size = `${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`
+  return <div className={expected === undefined ? 'browser-notice linux-background' : 'linux-preparing'}>
+    {expected === undefined && <div style={{ ...activityTitle, marginBottom: 6 }}>
+      <IconDownloadOutlineRegular size={16} aria-hidden="true" />{T.sandboxProgress}
+    </div>}
+    <div style={{ ...note(false), display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums', marginBottom: 7 }}>
+      <span>{size}</span><span style={{ color: accent, fontWeight: 500 }}>{percent}%</span>
     </div>
-  )
+    <div role="progressbar" aria-label={T.sandboxProgress} aria-valuenow={percent} aria-valuetext={`${percent}%, ${size}`}
+      style={{ height: 5, borderRadius: 8, background: 'var(--dsw-alias-border-l2)' }}>
+      <div style={{ width: percent + '%', height: '100%', borderRadius: 'inherit', background: accent }} />
+    </div>
+  </div>
+}
+
+// Use the frame's own collapse state, including manual resizes and the mobile drawer.
+function BrowserActivityStyles() {
+  return <style>{`
+      .browser-notice {
+        flex: 1; min-width: 0; box-sizing: border-box; margin: 0 4px 6px; padding: 12px;
+        background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l2);
+        border-radius: var(--dsw-radius-lg); color: var(--dsw-alias-label-primary);
+      }
+      [data-composer-seat] .browser-notice { display: none }
+      [data-sidebar-collapsed] [data-conversation-variant="main"] .browser-notice {
+        display: block; flex: none; margin: 0 auto;
+        width: min(var(--dsh-composer-card-max-width), calc(100% - 2 * var(--dsh-composer-side-clearance)));
+      }
+      [data-sidebar-collapsed] [data-slot="sidebar.footer.action"] .browser-notice,
+      body:has(.linux-preparing) .browser-notice.linux-background { display: none }
+      @media (prefers-reduced-motion: no-preference) {
+        :is(.linux-preparing, .linux-background) [role="progressbar"] > div { transition: width 120ms linear }
+      }
+  `}</style>
 }
 
 const updateTitle = zh ? '有新版本可用' : 'Update ready'
@@ -1772,9 +1800,12 @@ export function apply(ctx: Context): void {
   }, TaskDraft))
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
-    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-linux-download' }, LinuxDownloadProgress)
+    yield slots.register({ name: 'shell.overlay', id: 'browser-activity-styles' }, BrowserActivityStyles)
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-update' }, ({ useSessionStatus }) => <AppUpdate banner useSessionStatus={useSessionStatus} />)
   })
+  for (const name of ['sidebar.footer.action', 'conversation.input.dock']) {
+    slots.inject(name, () => slots.register({ name, id: 'browser-activity' }, LinuxProgress))
+  }
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.download' }, IconDownloadOutlineRegular)
@@ -1817,12 +1848,13 @@ export function apply(ctx: Context): void {
   Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm })
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
+    if (event.event === 'vm-asset') vmAssets.update(assets => { assets[event.asset] = event })
     // Only a rewritten (non-loopback page) callback needs the paste step.
     if (event.event === 'account-sign-in-started' && event.rewritten) {
       pending.set({ callbackOrigin: event.callbackOrigin })
     }
   })
-  effect(() => stop, 'dsh-browser: sign-in events')
+  effect(() => stop, 'dsh-browser: browser events')
 
   const onAccountChange = (ctx as unknown as {
     on(event: string, listener: (snapshot: { view?: { attempt?: { phase?: string; authorizeUrl?: string } } }) => void): () => void

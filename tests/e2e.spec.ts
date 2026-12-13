@@ -510,7 +510,7 @@ test('local workspace asks before downloading missing Linux assets and never boo
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
   await page.getByRole('menuitem', { name: 'default', exact: true }).click()
   await prompt.getByRole('button', { name: '下载并继续' }).click()
-  await expect(prompt).toBeHidden()
+  await expect(page.getByRole('dialog', { name: /下载本地 VM|正在准备本地 Linux/ })).toBeHidden()
   await expect(picker).toBeHidden()
   const status = await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStatus())
   expect(status.running).toBe(false)
@@ -647,6 +647,35 @@ test('persistence', async ({ page }) => {
 // ── Chrome-only scenarios (Worker fetch routing / desktop UI / live relay) ───
 test.describe('chrome-only', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
+
+  test('Linux download moves from the dialog to the sidebar and compact composer', async ({ page }) => {
+    const download = Promise.withResolvers<void>()
+    await page.route(/\/alpine-core\..*\.erofs/, async route => {
+      await download.promise
+      await route.continue()
+    })
+    await onboard(page)
+    const chooser = page.getByRole('button', { name: '选择工作区', exact: true })
+    await chooser.click()
+    await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+    await page.getByRole('button', { name: '下载并继续' }).click()
+    const meter = page.getByRole('progressbar', { name: '正在准备本地 Linux' })
+    const dialog = page.getByRole('dialog').filter({ has: meter })
+    try {
+      await expect(dialog).toContainText(/\d+\.\d \/ \d+\.\d MB/)
+      await expect(meter).toHaveCount(1)
+      await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(0)
+      await dialog.getByRole('button', { name: '在后台下载' }).click()
+      await expect(page.locator('[data-slot="sidebar.footer.action"]').getByRole('progressbar')).toBeVisible()
+      await page.setViewportSize({ width: 390, height: 740 })
+      await expect(page.locator('[data-composer-seat]').getByRole('progressbar')).toBeVisible()
+      await expect(meter).toHaveCount(1)
+    } finally {
+      download.resolve()
+    }
+    await expect(meter).toHaveCount(0)
+    await expect(chooser).toBeVisible()
+  })
 
   test('PWA asks before interrupting a turn from the banner and settings', async ({ page }) => {
     await mockModel(page, [[{ type: 'text', text: 'finished after cancel' }]])
