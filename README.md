@@ -28,7 +28,7 @@
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
 - **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
-- **Network settings** — Choose one internet exit in **Settings → DSH Anywhere**. Public model APIs can use direct browser requests. Account services and sandbox traffic use the configured exit. If that exit fails, requests that need it fail without switching providers.
+- **Network settings** — Choose one internet exit in **Settings → Network**. Public model APIs can use direct browser requests. Account services and sandbox traffic use the configured exit. If that exit fails, requests that need it fail without switching providers.
 
 ---
 
@@ -54,8 +54,8 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 
 - **Chat** is the default. Select an Agent preset before your first message, or use **New Agent task** in a conversation to review and copy text into an unsent draft. Attachments stay with the chat.
 - **Agent presets** choose the way the agent works. Use the host icon beside the preset to select a host and directory. Changing presets keeps the workspace. Once the task starts, use a new task to change targets.
-- **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. The VM starts only when needed. Check its status in **Settings → DSH Anywhere**.
-- **SSH** uses a saved host or one you add in the workspace picker. Check the fingerprint against a trusted record. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
+- **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. The VM starts only when needed. Check its status in **Settings → Hosts**.
+- **SSH** uses a saved host or one you add in the workspace picker. Manage SSH connections in **Settings → Hosts**. Check the fingerprint against a trusted record. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
 Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
 
@@ -65,14 +65,15 @@ Saved Tailscale and EasyTier networks reconnect at launch by default. Logging ou
 
 The browser tab and installed app check for updates on launch, when you return to the app or reconnect, and every 15 minutes while visible. Updates download in the background. Once the new build is ready, choose **Reload now** to save local state and load it, or **Later** to keep working until the next reload or launch. Finish running tasks and terminal sessions before reloading.
 
-Open **Settings → DSH Anywhere → App updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
+Open **Settings → General → Version and updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
 
 ### 4. Import, Export & Manage Workspaces
-- **Import / Export ZIP**: Open **Settings → DSH Anywhere → Data** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
+- **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
+- **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.
 
 ### 5. Custom Wisp Proxy (Optional)
-If you want all sandbox network traffic to exit through your own machine, open **Settings → DSH Anywhere → Internet egress → Wisp proxy server**, choose **Local**, and run:
+If you want all sandbox network traffic to exit through your own machine, open **Settings → Network → Internet egress → Wisp proxy server**, choose **Local**, and run:
 
 ```bash
 npx -p @mercuryworkshop/wisp-js wisp-js-server

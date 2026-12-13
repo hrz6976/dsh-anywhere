@@ -1314,3 +1314,28 @@ index c83f13be82..7d99ccb009 100644
            <div className={css.crumbBar}>
              {pathDraft === null
                ? (
+diff --git a/packages/client/ui-settings-general/src/client/index.ts b/packages/client/ui-settings-general/src/client/index.ts
+index 87d9534913..8f4333878b 100644
+--- a/packages/client/ui-settings-general/src/client/index.ts
++++ b/packages/client/ui-settings-general/src/client/index.ts
+@@ -43,7 +43,7 @@ import { DesktopUpdateSource } from './desktop-update-source.ts'
+ import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
+ import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
+ import { SettingsSectionView } from './SettingsSectionView.tsx'
+-import { GeneralGroup, DisplayGroup, InteractionGroup, NotificationsGroup, DataGroup, UpdatesGroup } from './GeneralGroup.tsx'
++import { GeneralGroup, DisplayGroup, InteractionGroup, NotificationsGroup, UpdatesGroup } from './GeneralGroup.tsx'
+ import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
+ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
+ import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
+@@ -167,11 +167,6 @@ export function apply(ctx: ClientContext): void {
+     label: () => t('general.group.notifications'),
+     children: { 'settings.general.group.notifications.item': { kind: 'list', scope: 'root' } },
+   }, NotificationsGroup))
+-  ctx.slots.inject('settings.general.group', () => ctx.slots.register({
+-    name: 'settings.general.group', id: 'data', order: 50,
+-    label: () => t('general.group.data'),
+-    children: { 'settings.general.group.data.item': { kind: 'list', scope: 'root' } },
+-  }, DataGroup))
+   ctx.slots.inject('settings.general.group', () => ctx.slots.register({
+     name: 'settings.general.group', id: 'updates', order: 60,
+     label: () => t('general.group.updates'),

@@ -217,7 +217,7 @@ async function getRuntime(transport: RemoteTransportKind, wispUrl?: string): Pro
   if (transport === 'wisp') {
     const effectiveWisp = wispUrl?.trim() || resolveWispUrl(self.location.origin)
     if (!effectiveWisp) {
-      throw new Error('No Wisp proxy URL is configured (Settings → DSH Anywhere → Internet egress)')
+      throw new Error('No Wisp proxy URL is configured (Settings → Network → Internet egress)')
     }
     getOrCreateWispBackend(effectiveWisp)
     if (wispRuntime === null) {

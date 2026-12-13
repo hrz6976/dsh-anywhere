@@ -3,12 +3,9 @@
  * through the upstream UI's own slots and primitives, so they look and behave like the rest of
  * Settings instead of floating over the app.
  *
- * - Settings → DSH Anywhere, one page owning everything this browser build adds:
- *   - Remote hosts: connect to standard SSH hosts.
- *   - Linux sandbox: show local VM support and status.
- *   - Internet egress: where public traffic leaves (Wisp, or a Tailscale / EasyTier exit node).
- *   - Private networks: the shared Tailscale and EasyTier nodes, each connected independently.
- *   - Data: upload a ZIP as a workspace, export a workspace as ZIP, clear this browser's data.
+ * - Settings: Network manages egress and private networks. Hosts manages SSH and local Linux.
+ *   Data hosts the upstream chat preferences alongside workspace transfer and browser storage.
+ *   The browser build and update action sit beside the version in General.
  * - Overlay: when a sign-in redirect lands on a loopback address nothing listens on (GitHub Pages,
  *   Home Screen app), a native modal asks for that address and finishes the sign-in.
  *
@@ -17,7 +14,7 @@
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -160,8 +157,8 @@ const T = zh
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
       menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
-      sectionTitle: 'DSH Anywhere',
-      dataGroup: '数据',
+      network: '网络', hosts: '主机', data: '数据',
+      dataGroup: '数据管理', storageGroup: '工作区与存储',
       egressGroup: '公网出口',
       egressTitle: '出口',
       egressDesc: '浏览器优先直连。内置代理列表、需要代理的只读请求和沙箱公网连接使用所选出口。出口不可用时不会切换到其他代理。',
@@ -248,8 +245,8 @@ const T = zh
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
       menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
-      sectionTitle: 'DSH Anywhere',
-      dataGroup: 'Data',
+      network: 'Network', hosts: 'Hosts', data: 'Data',
+      dataGroup: 'Data management', storageGroup: 'Workspaces and storage',
       egressGroup: 'Internet egress',
       egressTitle: 'Exit through',
       egressDesc: 'The browser tries direct access first. Preset origins, blocked reads and sandbox traffic use the selected exit. If unavailable, requests fail.',
@@ -361,7 +358,7 @@ function useAction() {
   return { message, busy, run }
 }
 
-// ── DSH Anywhere → Data ─────────────────────────────────────────────────────
+// ── Settings → Data ─────────────────────────────────────────────────────
 const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
 /** Set in `apply`; rows only render after the plugin is applied. */
@@ -507,7 +504,7 @@ const tsExitNodes = (ts: TailscaleStatus | null): TailscalePeer[] => {
 }
 const peerLabel = (peer: TailscalePeer): string => `${peer.name || peer.hostName} (${peer.addresses[0] ?? peer.id})`
 
-// ── DSH Anywhere → Internet egress ──────────────────────────────────────────
+// ── Network → Internet egress ──────────────────────────────────────────
 type WispMode = 'default' | 'local' | 'custom'
 const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
 
@@ -625,7 +622,7 @@ function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus |
   )
 }
 
-// ── DSH Anywhere → Private networks ─────────────────────────────────────────
+// ── Network → Private networks ─────────────────────────────────────────
 function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleStatus | null; setTs: (next: TailscaleStatus) => void; last?: boolean }) {
   const [authKey, setAuthKey] = useState('')
   const [controlURL, setControlURL] = useState('')
@@ -792,7 +789,7 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
   )
 }
 
-// ── DSH Anywhere → Linux sandbox ────────────────────────────────────────────
+// ── Hosts → Linux sandbox ────────────────────────────────────────────
 function SandboxRow() {
   const [vm, setVm] = useState<VmStatus | null>(null)
   useEffect(() => { void api()?.vmStatus().then(setVm, () => {}) }, [])
@@ -804,7 +801,7 @@ function SandboxRow() {
   return <Row heading={T.sandboxTitle} description={description} last />
 }
 
-// ── DSH Anywhere → Remote hosts ─────
+// ── Hosts → Remote hosts ─────
 const selectStyle: CSSProperties = {
   padding: '6px 10px',
   borderRadius: 6,
@@ -1178,7 +1175,7 @@ const inBrowserStorage = (dir: string): boolean => !isSshWorkspace(dir) && /^(?:
 
 export const inject = ['slots']
 
-// ── Settings → DSH Anywhere page (layout mirrors upstream General Settings) ──
+// ── Settings pages (layout mirrors upstream General Settings) ──
 const pageStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 28, width: '100%', minWidth: 0, padding: '8px 0', color: 'var(--dsw-alias-label-primary)' }
 const pageTitle: CSSProperties = { margin: '0 0 -4px', fontSize: 18, lineHeight: '28px', fontWeight: 500 }
 const groupStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }
@@ -1296,7 +1293,7 @@ function AppUpdate({ banner = false }: { banner?: boolean }) {
         {zh ? '检查更新' : 'Check for updates'}
       </Button>
   const status = <div role="status" style={note(phase === 'failed' || phase === 'saveFailed')}>{updateText[phase]}</div>
-  if (!banner) return <Row last heading={(zh ? '当前版本 ' : 'Current build ') + build} description={<>
+  if (!banner) return <Row last heading={(zh ? '浏览器版本 ' : 'Browser build ') + build} description={<>
     {available && <div style={title}>{zh ? '待启用版本 ' : 'Ready to use '}{available}</div>}
     {status}
   </>}>{action}</Row>
@@ -1316,7 +1313,7 @@ function AppUpdate({ banner = false }: { banner?: boolean }) {
   </section>
 }
 
-function DshAnywhereSection() {
+function NetworkSection() {
   const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
   const [ts, setTs] = useTailscaleStatus()
   const [et, setEt] = useEasyTierStatus()
@@ -1326,20 +1323,44 @@ function DshAnywhereSection() {
 
   return (
     <div style={pageStyle}>
-      <h2 style={pageTitle}>{T.sectionTitle}</h2>
-      <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
-      <Group id="sandbox" label={T.sandboxGroup}><SandboxRow /></Group>
+      <h2 style={pageTitle}>{T.network}</h2>
       <Group id="egress" label={T.egressGroup}>
-          <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
-          {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
-          <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
+        <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
+        {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
+        <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
       </Group>
       <Group id="private-networks" label={T.meshGroup}>
         <TailscaleRow ts={ts} setTs={setTs} />
         <EasyTierRow et={et} setEt={setEt} last />
       </Group>
-      <Group id="data" label={T.dataGroup}><DataRows /></Group>
-      <Group id="updates" label={zh ? '应用更新' : 'App updates'}><AppUpdate /></Group>
+    </div>
+  )
+}
+
+function HostsSection() {
+  const [ts] = useTailscaleStatus()
+  return (
+    <div style={pageStyle}>
+      <h2 style={pageTitle}>{T.hosts}</h2>
+      <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
+      <Group id="sandbox" label={T.sandboxGroup}><SandboxRow /></Group>
+    </div>
+  )
+}
+
+const dataItems = 'settings.general.group.data.item'
+
+function DataSection({ renderSlot }: { renderSlot(name: typeof dataItems, props: object): ReactNode }) {
+  return (
+    <div style={pageStyle}>
+      <h2 style={pageTitle}>{T.data}</h2>
+      <Group id="data" label={T.dataGroup}>
+        <style>{`[data-slot="${dataItems}"] > [data-slot-item] + [data-slot-item] > :first-child {
+          border-top: 0.5px solid var(--dsw-alias-border-l2);
+        }`}</style>
+        {renderSlot(dataItems, {})}
+      </Group>
+      <Group id="storage" label={T.storageGroup}><DataRows /></Group>
     </div>
   )
 }
@@ -1652,13 +1673,29 @@ export function apply(ctx: Context): void {
     register(options: Record<string, unknown>, component: (props: never) => ReactNode): () => void
   } }).slots
 
-  // Right after upstream's General page (order 0), before Models (10).
-  slots.inject('settings.section', () => slots.register({
-    name: 'settings.section', id: 'dsh-anywhere', order: 5, label: () => T.sectionTitle,
-  }, DshAnywhereSection))
-  slots.inject('settings.section.icon', () => slots.register({
-    name: 'settings.section.icon', id: 'dsh-anywhere',
-  }, ({ size }: { size: number }) => <IconGlobeOutlineMedium size={size} />))
+  // Between General (0) and Models (10). The Data page owns the upstream
+  // item slot so the original preferences, actions and dialogs stay live.
+  const sections = [
+    { id: 'network', order: 5, label: T.network, page: NetworkSection, icon: IconGlobeOutlineMedium },
+    { id: 'hosts', order: 6, label: T.hosts, page: HostsSection, icon: IconTerminalOutlineMedium },
+    { id: 'data', order: 7, label: T.data, page: DataSection, icon: IconDatabaseOutlineMedium },
+  ]
+  slots.inject('settings.section', function* () {
+    for (const { id, order, label, page } of sections) {
+      yield slots.register({
+        name: 'settings.section', id, order, label: () => label,
+        ...(id === 'data' && { children: { [dataItems]: { kind: 'list', scope: 'root' } } }),
+      }, page)
+    }
+  })
+  slots.inject('settings.section.icon', function* () {
+    for (const { id, icon: Icon } of sections) {
+      yield slots.register({ name: 'settings.section.icon', id }, ({ size }: { size: number }) => <Icon size={size} />)
+    }
+  })
+  slots.inject('settings.general.group.updates.item', () => slots.register({
+    name: 'settings.general.group.updates.item', id: 'browser-update', order: 110,
+  }, AppUpdate))
 
   slots.inject('conversation.input.left', () => slots.register({
     name: 'conversation.input.left', id: 'browser-ssh-workspace',

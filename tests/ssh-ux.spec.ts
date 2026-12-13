@@ -20,7 +20,7 @@ async function settings(page: Page) {
   await start(page)
   await page.getByText('更多').last().click()
   await page.getByText('设置', { exact: true }).click()
-  await button(page, 'DSH Anywhere').click()
+  await button(page, '主机').click()
   await expect(page.getByText('远程连接', { exact: true })).toHaveCount(0)
   return page.getByRole('region', { name: '远程主机' })
 }

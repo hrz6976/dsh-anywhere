@@ -18,7 +18,7 @@ export function createTailscaleNetBackend(client: TailscaleWorkerClient | null):
     connect(addr: { host: string; port: number }, ev: NetConnectionEvents): NetConnection {
       if (client === null) {
         queueMicrotask(() => {
-          ev.onClose(new Error('Tailscale is not connected. Connect it under Settings → DSH Anywhere → Private networks.'))
+          ev.onClose(new Error('Tailscale is not connected. Connect it under Settings → Network → Private networks.'))
         })
         return {
           write() {},

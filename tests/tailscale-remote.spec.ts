@@ -232,7 +232,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     }
     await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
-    // Open Settings → DSH Anywhere. Nothing DSH Anywhere-specific stays on General.
+    // Network and host controls have separate settings pages.
     await page.getByText('更多').last().click()
     await page.getByText('设置', { exact: true }).click()
     await expect(page.getByRole('heading', { name: '通用设置' })).toBeVisible()
@@ -240,8 +240,8 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
       await expect(page.getByRole('region', { name })).toHaveCount(0)
     }
     await expect(page.getByText('上传工作区', { exact: true })).toHaveCount(0)
-    await page.getByRole('button', { name: 'DSH Anywhere' }).click()
-    await expect(page.getByRole('heading', { name: 'DSH Anywhere' })).toBeVisible()
+    await page.getByRole('button', { name: '网络', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '网络', exact: true })).toBeVisible()
 
     const backend = () => page.evaluate(async () => {
       const api = (window as unknown as {
@@ -297,6 +297,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect.poll(backend).toBe('wisp')
     await expect(egress.getByText('Exit Node', { exact: true })).toHaveCount(0)
 
+    await page.getByRole('button', { name: '主机', exact: true }).click()
     const linux = page.getByRole('region', { name: 'Linux 沙箱' })
     await expect(linux).toContainText('按需下载')
     await expect(linux.getByRole('switch')).toHaveCount(0)

@@ -80,7 +80,7 @@ function setEasyTierPort(port: MessagePort | null): void {
 
 function wispEgress(): NetBackend {
   if (wisp === null) wisp = wispServers.length > 0 ? wispBackend([...wispServers]) : null
-  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → DSH Anywhere → Internet egress)')
+  return wisp ?? unreachableBackend('No Wisp proxy is configured (Settings → Network → Internet egress)')
 }
 
 function egress(): NetBackend {
