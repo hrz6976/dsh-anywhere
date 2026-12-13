@@ -20,7 +20,7 @@ const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(P
 
 interface BrowserApiWindow {
   __DSH_BROWSER__: {
-    setPreferences(prefs: { wispUrl: string; sandbox: boolean }): Promise<unknown>
+    setPreferences(prefs: { wispUrl: string }): Promise<unknown>
     remoteHosts: ReturnType<typeof import('../src/page/ssh.ts').sshWorkspaces> & {
       save(host: import('../src/remote/types.ts').RemoteHostConfig): Promise<unknown>
       setSecret(id: string, secret: { password: string }): Promise<unknown>
@@ -559,11 +559,9 @@ test.describe('chrome-only', () => {
     await page.getByText('更多').last().click()
     await page.getByText('设置', { exact: true }).click()
     await page.getByRole('button', { name: 'DSH Anywhere' }).click()
-    const toggle = page.getByRole('region', { name: 'Linux 沙箱' }).getByRole('switch')
-    await toggle.click()
-    await expect(toggle).not.toBeChecked()
-    await toggle.click()
-    await expect(toggle).toBeChecked()
+    const linux = page.getByRole('region', { name: 'Linux 沙箱' })
+    await expect(linux).toContainText('按需下载')
+    await expect(linux.getByRole('switch')).toHaveCount(0)
     expect(optional).toEqual([])
   })
 
@@ -664,7 +662,7 @@ test.describe('chrome-only', () => {
       await page.evaluate(async ({ port, url, pin, second }) => {
         const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
         await api.writeFile('/workspaces/default/demo.txt', new TextEncoder().encode('local'))
-        await api.setPreferences({ wispUrl: url, sandbox: false })
+        await api.setPreferences({ wispUrl: url })
         await api.remoteHosts.save({ id: 'remote', label: 'SSH Demo', username: 'alice', host: '127.0.0.1',
           port, hostKeyFingerprint: pin, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
         await api.remoteHosts.setSecret('remote', { password: 'e2e-ssh-password' })
@@ -721,7 +719,7 @@ test.describe('chrome-only', () => {
       expect(nextRelay.connections).toBe(0)
       const afterSwitch = await page.evaluate(async (wispUrl) => {
         const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
-        await api.setPreferences({ wispUrl, sandbox: false })
+        await api.setPreferences({ wispUrl })
         return await api.remoteHosts.run('second', 'cat demo.txt')
       }, nextRelay.url)
       expect(afterSwitch.stdout).toBe('original\n')
@@ -773,7 +771,7 @@ test.describe('chrome-only', () => {
       await expect(page.locator('[data-composer-input]')).toContainText('wait at the remote host')
       await page.evaluate(async ({ port, url }) => {
         const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
-        await api.setPreferences({ wispUrl: url, sandbox: false })
+        await api.setPreferences({ wispUrl: url })
         await api.remoteHosts.save({ id: 'new', label: 'New host', username: 'alice', host: '127.0.0.1',
           port, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
         await api.remoteHosts.setSecret('new', { password: 'e2e-ssh-password' })

@@ -166,7 +166,7 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'getPreferences':
       return getHostPreferencesStatus()
     case 'setPreferences': {
-      const { preferences, networkBackendChanged, wispUrlChanged, sandboxChanged } = await saveHostPreferences(
+      const { preferences, networkBackendChanged, wispUrlChanged } = await saveHostPreferences(
         requireVfs() as unknown as PreferencesVfs,
         req.payload ?? {},
         () => disk.flush(),
@@ -175,7 +175,6 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       if (networkBackendChanged || wispUrlChanged) {
         setVmNetworkBackend(preferences.networkBackend, easyTierCidr())
       }
-      if (sandboxChanged && !preferences.sandbox) await stopLinuxVm()
       return getHostPreferencesStatus()
     }
     case 'setTailscalePort': {

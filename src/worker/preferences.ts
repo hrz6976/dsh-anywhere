@@ -19,7 +19,7 @@ export interface PreferencesVfs {
   unlinkSync(path: string): void
 }
 
-const DEFAULT_PREFERENCES: HostPreferences = { networkBackend: 'wisp', wispUrl: null, sandbox: true }
+const DEFAULT_PREFERENCES: HostPreferences = { networkBackend: 'wisp', wispUrl: null }
 
 let preferences: HostPreferences = DEFAULT_PREFERENCES
 
@@ -42,10 +42,10 @@ function isBackend(value: unknown): value is NetworkBackendKind {
 function parsePreferences(text: string): HostPreferences {
   const value: unknown = JSON.parse(text)
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid browser preferences')
-  const { networkBackend = 'wisp', wispUrl = null, sandbox } = value as Partial<HostPreferences>
+  const { networkBackend = 'wisp', wispUrl = null } = value as Partial<HostPreferences>
   if (!isBackend(networkBackend)) throw new Error('Invalid network backend')
   if (wispUrl !== null && typeof wispUrl !== 'string') throw new Error('Invalid Wisp URL')
-  return { networkBackend, wispUrl: normalizeCustomWispUrl(wispUrl), sandbox: sandbox !== false }
+  return { networkBackend, wispUrl: normalizeCustomWispUrl(wispUrl) }
 }
 
 function writePreferences(vfs: PreferencesVfs, next: HostPreferences): void {
@@ -87,7 +87,6 @@ export interface HostPreferencesChange {
   readonly preferences: HostPreferences
   readonly networkBackendChanged: boolean
   readonly wispUrlChanged: boolean
-  readonly sandboxChanged: boolean
 }
 
 /** Validate, persist and return a preferences patch. Throws on an invalid backend or Wisp URL. */
@@ -110,12 +109,10 @@ async function persist(vfs: PreferencesVfs, patch: HostPreferencesPatch, flush: 
   const wispUrl = patch.wispUrl !== undefined
     ? normalizeCustomWispUrl(patch.wispUrl)
     : preferences.wispUrl
-  const sandbox = patch.sandbox ?? preferences.sandbox
 
-  const next: HostPreferences = { networkBackend, wispUrl, sandbox }
+  const next: HostPreferences = { networkBackend, wispUrl }
   const networkBackendChanged = next.networkBackend !== preferences.networkBackend
   const wispUrlChanged = !!networkError || next.wispUrl !== preferences.wispUrl
-  const sandboxChanged = next.sandbox !== preferences.sandbox
   const previous = readText(vfs, HOST_PREFERENCES_FILE)
   try {
     writePreferences(vfs, next)
@@ -132,7 +129,7 @@ async function persist(vfs: PreferencesVfs, patch: HostPreferencesPatch, flush: 
   }
   networkError = null
   preferences = next
-  return { preferences: next, networkBackendChanged, wispUrlChanged, sandboxChanged }
+  return { preferences: next, networkBackendChanged, wispUrlChanged }
 }
 
 /** Reset in-memory preferences (used when browser storage is cleared). */

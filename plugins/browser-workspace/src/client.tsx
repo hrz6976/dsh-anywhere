@@ -5,7 +5,7 @@
  *
  * - Settings → DSH Anywhere, one page owning everything this browser build adds:
  *   - Remote hosts: connect to standard SSH hosts.
- *   - Linux sandbox: turn the local VM on or off.
+ *   - Linux sandbox: show local VM support and status.
  *   - Internet egress: where public traffic leaves (Wisp, or a Tailscale / EasyTier exit node).
  *   - Private networks: the shared Tailscale and EasyTier nodes, each connected independently.
  *   - Data: upload a ZIP as a workspace, export a workspace as ZIP, clear this browser's data.
@@ -22,7 +22,6 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
 interface VmStatus {
   support: { ok: boolean; problems: string[] }
-  sandboxEnabled: boolean
   running: boolean
   bootMs: number | null
 }
@@ -98,7 +97,6 @@ interface HostPreferencesStatus {
   wispUrl: string | null
   effectiveWispUrl: string
   defaultWispUrl: string
-  sandbox: boolean
 }
 interface BrowserApi {
   updates: AppUpdates
@@ -107,7 +105,7 @@ interface BrowserApi {
     set(mesh: 'tailscale' | 'easytier', enabled: boolean): void
   }
   getPreferences(): Promise<HostPreferencesStatus>
-  setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null; sandbox?: boolean }): Promise<HostPreferencesStatus>
+  setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null }): Promise<HostPreferencesStatus>
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
   tailscale?: {
@@ -227,10 +225,9 @@ const T = zh
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
       sandboxGroup: 'Linux 沙箱',
-      sandboxTitle: '启用 Linux 沙箱',
-      sandboxDescOff: '聊天、工作区文件和 SSH 终端仍可用。本地命令和本地终端需要开启 Linux 沙箱。',
+      sandboxTitle: '运行状态',
       sandboxProgress: (mb: string) => `正在准备本地 Linux · ${mb} MB`,
-      sandboxDescIdle: '允许本地任务按需下载并启动 Linux。聊天和 SSH 无需下载。',
+      sandboxDescIdle: '本地任务按需下载并启动 Linux。聊天和 SSH 无需下载。',
       sandboxDescRunning: (ms: number) => `运行中，启动耗时 ${String(Math.round(ms / 100) / 10)} 秒。`,
       sandboxUnsupported: (problems: string) => `当前浏览器无法运行沙箱：${problems}`,
       remoteGroup: '远程主机',
@@ -316,10 +313,9 @@ const T = zh
       etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
         [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
       sandboxGroup: 'Linux sandbox',
-      sandboxTitle: 'Enable Linux sandbox',
-      sandboxDescOff: 'Chat, workspace files and the SSH terminal still work. Enable Linux for local commands and the local terminal.',
+      sandboxTitle: 'Status',
       sandboxProgress: (mb: string) => `Preparing local Linux · ${mb} MB`,
-      sandboxDescIdle: 'Local tasks download and start Linux on demand. Chat and SSH do not need it.',
+      sandboxDescIdle: 'Local tasks start Linux on demand. Chat and SSH do not need it.',
       sandboxDescRunning: (ms: number) => `Running, started in ${String(Math.round(ms / 100) / 10)} s.`,
       sandboxUnsupported: (problems: string) => `This browser cannot run the sandbox: ${problems}`,
       remoteGroup: 'Remote hosts',
@@ -805,32 +801,15 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
 }
 
 // ── DSH Anywhere → Linux sandbox ────────────────────────────────────────────
-function SandboxRow({ prefs, onSaved }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void }) {
+function SandboxRow() {
   const [vm, setVm] = useState<VmStatus | null>(null)
-  const { message, busy, run } = useAction()
-  const refreshVm = (): void => { void api()?.vmStatus().then(setVm, () => {}) }
-  useEffect(refreshVm, [])
-
-  const enabled = prefs?.sandbox ?? true
-  const description = !enabled
-    ? T.sandboxDescOff
-    : vm !== null && !vm.support.ok
-      ? T.sandboxUnsupported(vm.support.problems.join(' · '))
-      : vm?.running === true
-        ? T.sandboxDescRunning(vm.bootMs ?? 0)
-        : T.sandboxDescIdle
-
-  return (
-    <Row heading={T.sandboxTitle} description={description} message={message} last>
-      <Switch checked={enabled} disabled={busy || prefs === null} label={T.sandboxTitle}
-        onChange={(next) => {
-          run(async () => {
-            onSaved(await api()!.setPreferences({ sandbox: next }))
-            refreshVm()
-          })
-        }} />
-    </Row>
-  )
+  useEffect(() => { void api()?.vmStatus().then(setVm, () => {}) }, [])
+  const description = vm && !vm.support.ok
+    ? T.sandboxUnsupported(vm.support.problems.join(' · '))
+    : vm?.running
+      ? T.sandboxDescRunning(vm.bootMs ?? 0)
+      : T.sandboxDescIdle
+  return <Row heading={T.sandboxTitle} description={description} last />
 }
 
 // ── DSH Anywhere → Remote hosts ─────
@@ -1321,7 +1300,7 @@ function DshAnywhereSection() {
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.sectionTitle}</h2>
       <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
-      <Group id="sandbox" label={T.sandboxGroup}><SandboxRow prefs={prefs} onSaved={setPrefs} /></Group>
+      <Group id="sandbox" label={T.sandboxGroup}><SandboxRow /></Group>
       <Group id="egress" label={T.egressGroup}>
           <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
           {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}

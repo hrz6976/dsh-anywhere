@@ -213,7 +213,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     }
   })
 
-  test('toggles Settings → DSH Anywhere sandbox off/on and switches the internet egress cleanly', async ({ page }) => {
+  test('shows on-demand Linux status and switches the internet egress cleanly', async ({ page }) => {
     await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async (dialog) => {
       await dialog.getByRole('button', { name: '继续' }).click()
     })
@@ -296,42 +296,19 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await expect.poll(backend).toBe('wisp')
     await expect(egress.getByText('Exit Node', { exact: true })).toHaveCount(0)
 
-    // 2. Sandbox switch: turning it off persists and blocks vmExec with an actionable message.
-    const sandboxRegion = page.getByRole('region', { name: 'Linux 沙箱' })
-    const sandboxSwitch = sandboxRegion.getByRole('switch')
-    await expect(sandboxSwitch).toBeChecked()
-    await sandboxSwitch.click()
-    await expect(sandboxSwitch).not.toBeChecked()
-    await expect(sandboxRegion).toContainText('SSH 终端')
-
-    const execErr = await page.evaluate(async () => {
-      const api = (window as unknown as {
-        __DSH_BROWSER__: { vmExec(cmd: string, args?: string[]): Promise<unknown> }
-      }).__DSH_BROWSER__
-      try {
-        await api.vmExec('echo', ['hi'])
-        return null
-      } catch (err) {
-        return err instanceof Error ? err.message : String(err)
-      }
+    const linux = page.getByRole('region', { name: 'Linux 沙箱' })
+    await expect(linux).toContainText('按需下载')
+    await expect(linux.getByRole('switch')).toHaveCount(0)
+    const result = await page.evaluate(async () => {
+      const api = (window as unknown as { __DSH_BROWSER__: {
+        vmStatus(): Promise<{ running: boolean }>
+        vmExec(cmd: string, args: string[]): Promise<{ stdout: string }>
+      } }).__DSH_BROWSER__
+      const before = await api.vmStatus()
+      const { stdout } = await api.vmExec('echo', ['hi'])
+      return { before: before.running, stdout, after: (await api.vmStatus()).running }
     })
-    expect(execErr).toMatch(/Linux sandbox is off/i)
-
-    // Persists across reload, then restore back to enabled.
-    await page.reload()
-    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
-    const afterReload = await page.evaluate(async () => {
-      const api = (window as unknown as {
-        __DSH_BROWSER__: {
-          getPreferences(): Promise<{ sandbox: boolean }>
-          setPreferences(p: { sandbox: boolean }): Promise<{ sandbox: boolean }>
-        }
-      }).__DSH_BROWSER__
-      const before = (await api.getPreferences()).sandbox
-      const after = (await api.setPreferences({ sandbox: true })).sandbox
-      return { before, after }
-    })
-    expect(afterReload).toEqual({ before: false, after: true })
+    expect(result).toEqual({ before: false, stdout: 'hi\n', after: true })
   })
 
   test('starts and stops EasyTier WASM worker lazily and shows unsupported state without JSPI', async ({ page }) => {

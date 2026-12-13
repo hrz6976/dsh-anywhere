@@ -26,9 +26,9 @@ function memoryVfs(initial: Record<string, string> = {}): PreferencesVfs & { fil
 afterEach(() => { resetHostPreferences() })
 
 describe('host preferences', async () => {
-  it('defaults to the Wisp backend with the built-in relay and the sandbox on', async () => {
+  it('defaults to the Wisp backend with the built-in relay', async () => {
     loadHostPreferences(memoryVfs())
-    expect(getHostPreferences()).toEqual({ networkBackend: 'wisp', wispUrl: null, sandbox: true })
+    expect(getHostPreferences()).toEqual({ networkBackend: 'wisp', wispUrl: null })
     expect(getHostPreferencesStatus().defaultWispUrl).toBe(getEffectiveWispUrl())
   })
 
@@ -48,18 +48,12 @@ describe('host preferences', async () => {
     expect(getHostPreferences().networkBackend).toBe('tailscale')
   })
 
-  it('reports a sandbox change and persists it across reloads', async () => {
-    const vfs = memoryVfs()
-    const saved = await saveHostPreferences(vfs, { sandbox: false })
-
-    expect(saved.sandboxChanged).toBe(true)
-    expect(saved.networkBackendChanged).toBe(false)
-    expect(saved.wispUrlChanged).toBe(false)
-
+  it('keeps network preferences and drops the retired sandbox setting on save', async () => {
+    const vfs = memoryVfs({ [HOST_PREFERENCES_FILE]: '{"networkBackend":"tailscale","sandbox":false}' })
     loadHostPreferences(vfs)
-    expect(getHostPreferences().sandbox).toBe(false)
-
-    expect((await saveHostPreferences(vfs, { sandbox: false })).sandboxChanged).toBe(false)
+    expect(getHostPreferences()).toEqual({ networkBackend: 'tailscale', wispUrl: null })
+    await saveHostPreferences(vfs, { networkBackend: 'wisp' })
+    expect(JSON.parse(vfs.files.get(HOST_PREFERENCES_FILE)!)).toEqual({ networkBackend: 'wisp', wispUrl: null })
   })
 
   it('persists a backend change and reloads it', async () => {
@@ -71,7 +65,7 @@ describe('host preferences', async () => {
     expect(getEffectiveWispUrl()).toBe('')
 
     loadHostPreferences(vfs)
-    expect(getHostPreferences()).toEqual({ networkBackend: 'tailscale', wispUrl: null, sandbox: true })
+    expect(getHostPreferences()).toEqual({ networkBackend: 'tailscale', wispUrl: null })
   })
 
   it('normalizes a custom Wisp URL and reports only real changes', async () => {
@@ -108,13 +102,5 @@ describe('host preferences', async () => {
     expect(getEffectiveWispUrl()).toBe('')
     await saveHostPreferences(memoryVfs(), { networkBackend: 'wisp' })
     expect(getHostPreferencesStatus().networkError).toBeNull()
-  })
-
-  it('only treats an explicit false as a disabled sandbox', async () => {
-    loadHostPreferences(memoryVfs({ [HOST_PREFERENCES_FILE]: '{"sandbox":false}' }))
-    expect(getHostPreferences().sandbox).toBe(false)
-
-    loadHostPreferences(memoryVfs({ [HOST_PREFERENCES_FILE]: '{"sandbox":"no"}' }))
-    expect(getHostPreferences().sandbox).toBe(true)
   })
 })
