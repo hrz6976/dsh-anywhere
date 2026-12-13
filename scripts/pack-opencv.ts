@@ -1,5 +1,5 @@
 /**
- * Build the portable `prebuilds/opencv.tar.gz` lazy guest package containing
+ * Build the cached input for the Python packages archive containing
  * a headless OpenCV (`cv2`) native AArch64 musl Python 3.14 extension linked
  * against the image codec libraries already shipped in `prebuilds/python.tar.gz`.
  *
@@ -12,7 +12,8 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { OPENCV_VERSION } from '../src/shared/protocol.ts'
+
+export const OPENCV_VERSION = '4.13.0'
 
 const OPENCV_TARBALL_URL = `https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz`
 const ALPINE_REPOS = [
@@ -96,12 +97,13 @@ async function ensureCachedFile(cacheDir: string, filename: string, url: string)
   return dest
 }
 
-export async function buildOpencvPrebuild(projectRoot: string): Promise<string> {
+export async function ensureOpencvPrebuild(projectRoot: string, force = false): Promise<string> {
   const prebuildsDir = join(projectRoot, 'prebuilds')
   const cacheDir = join(projectRoot, 'node_modules/.cache/dsh-vm/opencv')
-  mkdirSync(prebuildsDir, { recursive: true })
   mkdirSync(cacheDir, { recursive: true })
-  const outPath = join(prebuildsDir, 'opencv.tar.gz')
+  const recipe = sha256(readFileSync(fileURLToPath(import.meta.url))).slice(0, 16)
+  const outPath = join(cacheDir, `cv2-${recipe}.tar.gz`)
+  if (!force && existsSync(outPath)) return outPath
 
   const zig = process.env.ZIG ?? 'zig'
   const pythonHost = process.env.PYTHON3 ?? execFileSync('which', ['python3'], { encoding: 'utf8' }).trim()
@@ -352,13 +354,7 @@ export async function buildOpencvPrebuild(projectRoot: string): Promise<string> 
   }
 }
 
-export async function ensureOpencvPrebuild(projectRoot: string): Promise<string> {
-  const outPath = join(projectRoot, 'prebuilds/opencv.tar.gz')
-  if (existsSync(outPath)) return outPath
-  return await buildOpencvPrebuild(projectRoot)
-}
-
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   const projectRoot = resolve(import.meta.dirname, '..')
-  await buildOpencvPrebuild(projectRoot)
+  await ensureOpencvPrebuild(projectRoot, true)
 }

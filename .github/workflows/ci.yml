@@ -89,7 +89,6 @@ jobs:
             !dist/connectors.*.tar.gz
             !dist/fonts.*.tar.gz
             !dist/libreoffice.*.tar.gz
-            !dist/opencv.*.tar.gz
             !dist/poppler-utils.*.tar.gz
             !dist/python.*.tar.gz
             !dist/python-packages.*.tar.gz

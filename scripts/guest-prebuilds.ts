@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ToolPackages } from '../src/shared/protocol.ts'
 import { buildUpKernelWasm, ensureHostErofsTools, ensureLayeredAlpineErofs, ensureStockAlpineErofs } from './build-alpine-erofs.ts'
+import { ensureOpencvPrebuild } from './pack-opencv.ts'
 import { packPython, packageNames } from './pack-python.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -27,7 +28,7 @@ async function recipeInputs(kernel: Uint8Array) {
   const tools = 'vendor/unkernel/guest/tools'
   const patches = tools + '/erofs-utils-patches'
   const sources = [
-    'scripts/build-alpine-erofs.ts', 'scripts/pack-python.ts', 'scripts/guest-prebuilds.ts',
+    'scripts/build-alpine-erofs.ts', 'scripts/pack-python.ts', 'scripts/pack-opencv.ts', 'scripts/guest-prebuilds.ts',
     'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts',
     tools + '/pins.sh', ...readdirSync(join(root, patches)).filter(p => p.endsWith('.patch')).map(p => patches + '/' + p),
   ]
@@ -62,7 +63,7 @@ async function refresh(kernel: Uint8Array, inputHash: string) {
       stockAlpinePath: await ensureStockAlpineErofs(root, version),
     })
     const { fsck } = await ensureHostErofsTools(root, zig)
-    const launchers = packPython(fsck, images.core.erofsPath, images.pythonExtra.erofsPath, tmp)
+    const launchers = packPython(fsck, images.core.erofsPath, images.pythonExtra.erofsPath, tmp, await ensureOpencvPrebuild(root))
     renameSync(images.core.erofsPath, join(tmp, 'alpine-core.erofs'))
     const packages: ToolPackages = {}
     for (const name of packageNames) {

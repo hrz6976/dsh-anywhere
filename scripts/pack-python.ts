@@ -9,13 +9,15 @@ import type { PackagePaths } from '../src/shared/protocol.ts'
 export const packageNames = ['python', 'python-packages', 'poppler-utils', 'fonts'] as const
 type PackageName = typeof packageNames[number]
 
-export function packPython(fsck: string, core: string, layer: string, dest: string): Record<string, PackagePaths> {
+export function packPython(fsck: string, core: string, layer: string, dest: string, opencv: string): Record<string, PackagePaths> {
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-python-'))
   try {
     for (const [name, file] of [['core', core], ['delta', layer]]) {
       execFileSync(fsck, ['--no-preserve-owner', '--preserve-perms', `--extract=${tmp}/${name}`, file])
     }
     const tree = join(tmp, 'delta')
+    // Discover cv2 with the other site packages so the same import hook installs it.
+    execFileSync('tar', ['-xzf', opencv, '-C', tree])
     const stdlib = readdirSync(join(tree, 'usr/lib')).find(name => /^python3\.\d+$/.test(name))!
     const site = `usr/lib/${stdlib}/site-packages`
     const modules = readdirSync(join(tree, site)).map(p => p.split('.')[0]).filter(p => /^[a-zA-Z_]\w*$/.test(p))

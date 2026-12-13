@@ -24,7 +24,7 @@
 
 - **Zero Setup, Works Everywhere** — Open the URL and start working immediately. Install it as a standalone app (PWA) on macOS, Windows, Linux, iOS, or Android.
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
-- **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally.
+- **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally. OpenCV ships in the same on-demand package as NumPy and pandas.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
 - **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
@@ -160,6 +160,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **Guest prebuilds (`prebuilds/`)**:
   - `npm run prebuilds:check` verifies inputs and `prebuilds/SHA256SUMS` without rebuilding.
   - `npm run prebuilds:update` regenerates the core EROFS image, `python.tar.gz`, `python-packages.tar.gz`, `poppler-utils.tar.gz`, `fonts.tar.gz`, and `index.json` (requires Zig 0.17.1; pass `-- --force` to refresh upstream packages).
+  - The Python packages archive includes headless OpenCV. When the build cache is empty, refreshing the guest packages cross-compiles it using Zig, CMake, Ninja and Python 3. Normal app builds use the checked-in archives.
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 - **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.

@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createKernel } from 'unkernel/node'
 import { expect, it } from 'vitest'
-import { OPENCV_VERSION } from '../../src/shared/protocol.ts'
+import { OPENCV_VERSION } from '../../scripts/pack-opencv.ts'
 import { packageCommands, packageLaunchers } from '../../src/worker/vm/package-install.ts'
 import { dist, manifest, servePythonPackages } from './python-fixture.ts'
 
-it('lazy-installs headless OpenCV on first `import cv2` inside bwrap and supports core ops + codecs', async () => {
+it('loads cv2 through python-packages on first import inside bwrap and supports core ops + codecs', async () => {
+  expect(manifest.packages).not.toHaveProperty('opencv')
   const server = await servePythonPackages()
   const core = resolve(dist, manifest.core)
   const vm = await createKernel({
@@ -22,7 +23,8 @@ it('lazy-installs headless OpenCV on first `import cv2` inside bwrap and support
 
     const listBefore = await vm.exec('/run/kw/bin/dsh-get', ['--list'], { user: 'root' })
     expect(listBefore.exitCode, listBefore.stderr).toBe(0)
-    expect(listBefore.stdout).toMatch(/opencv\s+.*\(not installed\)/)
+    expect(listBefore.stdout).not.toContain('opencv')
+    expect(listBefore.stdout).toMatch(/python-packages\s+.*\(not installed\)/)
     expect(server.requests).toEqual([])
 
     const pyScript = `
@@ -62,7 +64,6 @@ print("OPENCV_OK", cv2.__version__)
     expect(server.requests).toEqual([
       manifest.packages.python.url,
       manifest.packages['python-packages'].url,
-      manifest.packages.opencv.url,
     ])
 
     const second = await vm.exec(
@@ -75,16 +76,15 @@ print("OPENCV_OK", cv2.__version__)
     expect(server.requests).toEqual([
       manifest.packages.python.url,
       manifest.packages['python-packages'].url,
-      manifest.packages.opencv.url,
     ])
 
     const listAfter = await vm.exec('/run/kw/bin/dsh-get', ['--list'], { user: 'root' })
     expect(listAfter.exitCode, listAfter.stderr).toBe(0)
-    expect(listAfter.stdout).toMatch(/opencv\s+.*\(installed\)/)
+    expect(listAfter.stdout).toMatch(/python-packages\s+.*\(installed\)/)
 
-    const getAgain = await vm.exec('/run/kw/bin/dsh-get', ['opencv'], { user: 'root' })
+    const getAgain = await vm.exec('/run/kw/bin/dsh-get', ['python-packages'], { user: 'root' })
     expect(getAgain.exitCode, getAgain.stderr).toBe(0)
-    expect(getAgain.stderr).toContain('opencv: already installed')
+    expect(getAgain.stderr).toContain('python-packages: already installed')
   } finally {
     await vm.stop()
     await server.close()
