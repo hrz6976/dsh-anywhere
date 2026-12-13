@@ -1339,3 +1339,21 @@ index 87d9534913..8f4333878b 100644
    ctx.slots.inject('settings.general.group', () => ctx.slots.register({
      name: 'settings.general.group', id: 'updates', order: 60,
      label: () => t('general.group.updates'),
+diff --git a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
+index 13e10fe28b..81c9fa61b7 100644
+--- a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
++++ b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
+@@ -62,8 +62,11 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined):
+  * @param props - the row's item id, the Session list, the open callback, and copy.
+  * @returns the control, or null for a row without a local Session.
+  */
+-export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
+-  const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
++export function SubagentRowActions({ sessionId, itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
++  const target = useSessions(state => {
++    if (state.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return undefined
++    return rowTarget(state, itemId, t)
++  }, sameTarget)
+   if (target === undefined) return null
+   return (
+     <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>

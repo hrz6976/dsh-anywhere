@@ -5,7 +5,7 @@
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
 [![Live](https://img.shields.io/badge/Live-web.dpsk.dev-0969da?style=flat-square)](https://web.dpsk.dev/)
-[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.3.0--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.3.0--rc.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
 </div>
@@ -56,6 +56,8 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 - **Agent presets** choose the way the agent works. Use the host icon beside the preset to select a host and directory. Changing presets keeps the workspace. Once the task starts, use a new task to change targets.
 - **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. The VM starts only when needed. Check its status in **Settings → Hosts**.
 - **SSH** uses a saved host or one you add in the workspace picker. Manage SSH connections in **Settings → Hosts**. Check the fingerprint against a trusted record. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
+
+In the **Session panel**, select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
 
 Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
 
@@ -131,7 +133,7 @@ src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
-vendor/deepseek-harness/     git submodule pinned to dsh-v0.3.0-alpha.1 (patched via patches/)
+vendor/deepseek-harness/     git submodule pinned to dsh-v0.3.0-rc.1 (patched via patches/)
 vendor/unkernel/             git submodule pinned to v0.3.0-261211-8c60aa6, matching the npm package
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
@@ -167,7 +169,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 - **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
-- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against `dsh-v0.3.0-alpha.1` (`741a7ae1a`), applied via `npm run patch:upstream`.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against `dsh-v0.3.0-rc.1` (`bb6cdc382`), applied via `npm run patch:upstream`.
 
 </details>
 
