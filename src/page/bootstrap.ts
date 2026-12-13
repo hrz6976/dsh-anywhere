@@ -261,7 +261,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     easytier: easytierApi.getStatus,
     tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
     easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
-  }, remoteWorkerUrl)
+  }, remoteWorkerUrl, path => ctrl.call<void>('ensureSshWorkspace', { path }))
   ctrl.onEvent(event => {
     if (event.event === 'ssh-command') void handleCommand(ssh, event)
   })

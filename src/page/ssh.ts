@@ -1,3 +1,4 @@
+import { sshRoot } from '../shared/ssh-workspace.ts'
 import { displayTerminal } from './ssh-terminal.ts'
 import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
@@ -25,11 +26,11 @@ export function shellPath(path: string): string {
   return quote(path)
 }
 
-export async function connectSsh(store: RemoteHostStore, id: string, network: SshNetwork, workerUrl: URL, signal: AbortSignal) {
+export async function connectSsh(store: RemoteHostStore, id: string, network: SshNetwork, workerUrl: URL, signal: AbortSignal, directory?: string) {
   const host = store.getHost(id)
   if (!host) throw new Error('Unknown SSH host')
   if (!['auto', 'tailscale', 'easytier'].includes(host.transport)) throw new Error('Select an SSH network')
-  const cd = 'cd ' + shellPath(host.workingDirectory ?? '')
+  const cd = 'cd ' + shellPath(directory ?? host.workingDirectory ?? '')
   const [prefs, ts, et] = await Promise.all([network.preferences(), network.tailscale(), network.easytier()])
   const cidr = et.config.ipv4 || et.ipv4
   const tail = isTailnetHost(host.host, ts.netMap)
@@ -83,7 +84,8 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     if (result.exitCode || !cwd.startsWith('/') || /[\r\n]/.test(cwd)) throw new Error(result.stderr || 'SSH directory unavailable')
     const terminal = (cols: number, rows: number, port: MessagePort) =>
       client.terminal(conn.connId, cd + ' || exit 1\nexec "${SHELL:-/bin/sh}" -i', cols, rows, port)
-    return { cwd, exec, terminal, close }
+    const pinned = identity(host.hostKeyFingerprint ? host : { ...host, hostKeyType: conn.hostKeyType, hostKeyFingerprint: conn.hostKeyFingerprint })
+    return { cwd, exec, terminal, close, identity: pinned }
   } catch (err) {
     close()
     signal.throwIfAborted()
@@ -100,13 +102,13 @@ const bindingKey = (session: string) => 'dsh-browser:ssh:' + session
 
 function identity(host: RemoteHostConfig): string {
   return JSON.stringify([host.host, host.port, host.username, host.transport, host.authMethod,
-    host.workingDirectory, host.hostKeyType, host.hostKeyFingerprint])
+    host.hostKeyType, host.hostKeyFingerprint])
 }
 
 /** A task is pinned to its original account, fingerprint and resolved directory. */
-export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: SshNetwork, url: URL) {
-  const open = async (id: string, signal = new AbortController().signal) =>
-    connectSsh(await store(), id, network, url, signal)
+export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: SshNetwork, url: URL, ensureDirectory: (path: string) => Promise<void>) {
+  const open = async (id: string, signal = new AbortController().signal, directory?: string) =>
+    connectSsh(await store(), id, network, url, signal, directory)
   const binding = (session: string): Binding | null =>
     JSON.parse(localStorage.getItem(bindingKey(session)) ?? 'null') as Binding | null
   const target = async (session: string) => {
@@ -119,10 +121,10 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
   async function verified(session: string, signal?: AbortSignal, approved?: Binding) {
     const expected = await target(session)
     if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
-    const ssh = await open(expected.id, signal)
+    const ssh = await open(expected.id, signal, expected.cwd)
     try {
       const current = await target(session)
-      if (current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
+      if (ssh.identity !== expected.identity || current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
       return ssh
     } catch (err) {
       ssh.close()
@@ -131,6 +133,47 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
   }
   return {
     binding,
+    async directory(id: string, path?: string, signal?: AbortSignal) {
+      const ssh = await open(id, signal, path)
+      try {
+        const { cwd } = ssh
+        const listing = await ssh.exec(String.raw`for f in * .[!.]* ..?*; do [ -d "$f" ] && [ ! -L "$f" ] && printf "%s\0" "$f"; done; :`)
+        if (listing.exitCode) throw new Error(listing.stderr || 'Cannot list SSH directory')
+        const crumbs = [{ name: '/', path: '/', hidden: false }]
+        let parent = ''
+        for (const name of cwd.split('/').filter(Boolean)) {
+          parent += '/' + name
+          crumbs.push({ name, path: parent, hidden: false })
+        }
+        const entries = listing.stdout.split('\0').slice(0, -1)
+          .filter(name => name && !/[/\r\n]/.test(name) && name !== '.' && name !== '..')
+          .sort().map(name => ({ name, path: parent + '/' + name, hidden: name.startsWith('.') }))
+        return { path: cwd, home: '/', crumbs, entries, truncated: false }
+      } finally { ssh.close() }
+    },
+    async createDirectory(id: string, path: string, name: string) {
+      if (!name || name === '.' || name === '..' || name.includes('/')) throw new Error('Invalid directory')
+      const ssh = await open(id, undefined, path)
+      try {
+        const child = ssh.cwd.replace(/\/$/, '') + '/' + name
+        const result = await ssh.exec('mkdir ' + shellPath(child))
+        if (result.exitCode) throw new Error(result.stderr || 'Cannot create SSH directory')
+        return child
+      } finally { ssh.close() }
+    },
+    async workspace(id: string, cwd: string, signal?: AbortSignal) {
+      const ssh = await open(id, signal, cwd)
+      ssh.close()
+      if (cwd !== ssh.cwd) throw new Error('SSH directory changed')
+      const value = JSON.stringify({ id, identity: ssh.identity, cwd })
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+      const key = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('')
+      const path = sshRoot + key + '/' + (cwd.split('/').pop() || 'root')
+      await ensureDirectory(path)
+      signal?.throwIfAborted()
+      localStorage.setItem(bindingKey(path), value)
+      return path
+    },
     // Upstream may recycle a blank session id when switching presets. Started tasks never change targets.
     finishDraft(session: string, keep: boolean) {
       const selected = binding(session)

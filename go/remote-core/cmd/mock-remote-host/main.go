@@ -134,6 +134,10 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						_, _ = io.Copy(ch, ch)
 					case cwd + "wait-for-close":
 						_, _ = io.Copy(io.Discard, ch)
+					case cwd + `for f in * .[!.]* ..?*; do [ -d "$f" ] && [ ! -L "$f" ] && printf "%s\0" "$f"; done; :`:
+						_, _ = io.WriteString(ch, "src\x00")
+					case "cd '/srv/demo project/src' || exit 1\npwd -P":
+						_, _ = io.WriteString(ch, "/srv/demo project/src\n")
 					case cwd + "pwd -P":
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
 					case cwd + "ls -A":

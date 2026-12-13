@@ -1,3 +1,4 @@
+import { isSshWorkspace, sshRoot } from '../shared/ssh-workspace.ts'
 /**
  * Dedicated host Worker for the dsh-browser PWA.
  *
@@ -188,6 +189,15 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       if (!(port instanceof MessagePort)) throw new Error('setEasyTierPort needs a MessagePort')
       attachEasyTier(port)
       return { attached: true }
+    }
+    case 'ensureSshWorkspace': {
+      const { path } = req.payload as { path: string }
+      if (!isSshWorkspace(path) || !/^[a-f0-9]{64}\/(?!\.{1,2}$)[^/\0\r\n]+$/.test(path.slice(sshRoot.length))) {
+        throw new Error('Invalid SSH workspace')
+      }
+      disk.mkdirSync(path, { recursive: true })
+      await disk.flush()
+      return
     }
     case 'vmStatus':
       return await getVmStatus()

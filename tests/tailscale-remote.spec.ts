@@ -183,7 +183,8 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
             save(host: Record<string, unknown>): Promise<unknown>
             setSecret(id: string, secret: { password: string }): Promise<unknown>
             check(id: string): Promise<string>
-            bind(session: string, id: string): Promise<unknown>
+            workspace(id: string, cwd: string): Promise<string>
+            directory(id: string, cwd?: string): Promise<{ path: string; entries: { name: string; path: string }[] }>
             run(session: string, command: string): Promise<{ stdout: string }>
             list(): Promise<{ hostKeyFingerprint: string }[]>
           }
@@ -194,18 +195,22 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
           username: 'alice', authMethod: 'password', workingDirectory: '/srv/demo project' })
         await ssh.setSecret('plain', { password: 'e2e-ssh-password' })
         const cwd = await ssh.check('plain')
-        await ssh.bind('test-session', 'plain')
-        const listing = await ssh.run('test-session', 'ls -A')
+        const folder = await ssh.directory('plain')
+        const root = await ssh.workspace('plain', folder.path)
+        const sub = await ssh.workspace('plain', folder.entries[0]!.path)
+        const same = await ssh.workspace('plain', cwd)
+        const nested = await ssh.run(sub, 'pwd -P')
+        const listing = await ssh.run(root, 'ls -A')
         const before = (await ssh.list())[0]!
         await ssh.save({ ...before, host: 'changed.invalid' })
-        const rejected = await ssh.run('test-session', 'pwd').then(() => false, () => true)
-        return { cwd, listing: listing.stdout, rejected, fingerprint: before.hostKeyFingerprint }
+        const rejected = await ssh.run(root, 'pwd').then(() => false, () => true)
+        return { cwd, nested: nested.stdout.trim(), paths: folder.entries.map(d => d.name), distinct: sub !== root && root === same, listing: listing.stdout, rejected, fingerprint: before.hostKeyFingerprint }
       }, { port: target.info.sshPort, url: relay.url })
       const modal = page.locator('#dsh-remote-host-modal')
       await Promise.race([modal.waitFor(), result])
       await expect(modal).toContainText(target.info.fingerprint)
       await modal.getByRole('button', { name: /Trust and continue|信任并继续/ }).click()
-      expect(await result).toEqual({ cwd: '/srv/demo project', listing: 'demo.txt\n', rejected: true, fingerprint: target.info.fingerprint })
+      expect(await result).toEqual({ cwd: '/srv/demo project', nested: '/srv/demo project/src', paths: ['src'], distinct: true, listing: 'demo.txt\n', rejected: true, fingerprint: target.info.fingerprint })
       expect(optional).toEqual([])
     } finally {
       target.close()
