@@ -142,7 +142,7 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						_, _ = io.WriteString(ch, "/srv/demo project\n")
 					case cwd + "ls -A":
 						_, _ = io.WriteString(ch, "demo.txt\n")
-					case cwd + "echo changed > demo.txt", cwd + "echo denied > demo.txt":
+					case cwd + "printf '%s' 'changed' > 'demo.txt'", cwd + "echo denied > demo.txt":
 						text := "changed\n"
 						if exec.Command == cwd+"echo denied > demo.txt" {
 							text = "denied\n"
@@ -150,7 +150,7 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						if err := os.WriteFile(demo, []byte(text), 0600); err != nil {
 							return
 						}
-					case cwd + "cat demo.txt", cwd + "head -c 65536 './demo.txt'":
+					case cwd + "sed -n '1,2000p' < 'demo.txt'", cwd + "cat demo.txt", cwd + "head -c 65536 './demo.txt'":
 						content, err := os.ReadFile(demo)
 						if err != nil {
 							return

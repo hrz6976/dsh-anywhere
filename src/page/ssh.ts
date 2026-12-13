@@ -97,8 +97,8 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
 }
 
 
-type Binding = { id: string; identity: string; cwd: string; draft?: boolean }
-const bindingKey = (session: string) => 'dsh-browser:ssh:' + session
+type Binding = { id: string; identity: string; cwd: string; label: string }
+const bindingKey = (workspace: string) => 'dsh-browser:ssh:' + workspace
 
 function identity(host: RemoteHostConfig): string {
   return JSON.stringify([host.host, host.port, host.username, host.transport, host.authMethod,
@@ -109,21 +109,21 @@ function identity(host: RemoteHostConfig): string {
 export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: SshNetwork, url: URL, ensureDirectory: (path: string) => Promise<void>) {
   const open = async (id: string, signal = new AbortController().signal, directory?: string) =>
     connectSsh(await store(), id, network, url, signal, directory)
-  const binding = (session: string): Binding | null =>
-    JSON.parse(localStorage.getItem(bindingKey(session)) ?? 'null') as Binding | null
-  const target = async (session: string) => {
-    const saved = binding(session)
+  const binding = (workspace: string): Binding | null =>
+    JSON.parse(localStorage.getItem(bindingKey(workspace)) ?? 'null') as Binding | null
+  const target = async (workspace: string) => {
+    const saved = binding(workspace)
     if (!saved) throw new Error('Choose an SSH workspace first')
     const host = (await store()).getHost(saved.id)
     if (!host || identity(host) !== saved.identity) throw new Error('SSH target changed. Start a new task.')
     return { ...saved, label: host.username + '@' + host.host + ':' + host.port }
   }
-  async function verified(session: string, signal?: AbortSignal, approved?: Binding) {
-    const expected = await target(session)
+  async function verified(workspace: string, signal?: AbortSignal, approved?: Binding) {
+    const expected = await target(workspace)
     if (approved && (expected.identity !== approved.identity || expected.cwd !== approved.cwd)) throw new Error('SSH target changed')
     const ssh = await open(expected.id, signal, expected.cwd)
     try {
-      const current = await target(session)
+      const current = await target(workspace)
       if (ssh.identity !== expected.identity || current.identity !== expected.identity || ssh.cwd !== expected.cwd) throw new Error('SSH directory changed')
       return ssh
     } catch (err) {
@@ -165,24 +165,19 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       const ssh = await open(id, signal, cwd)
       ssh.close()
       if (cwd !== ssh.cwd) throw new Error('SSH directory changed')
-      const value = JSON.stringify({ id, identity: ssh.identity, cwd })
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+      const host = (await store()).getHost(id)
+      if (!host || identity(host) !== ssh.identity) throw new Error('SSH target changed')
+      const value = { id, identity: ssh.identity, cwd }
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)))
       const key = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('')
       const path = sshRoot + key + '/' + (cwd.split('/').pop() || 'root')
       await ensureDirectory(path)
       signal?.throwIfAborted()
-      localStorage.setItem(bindingKey(path), value)
+      localStorage.setItem(bindingKey(path), JSON.stringify({ ...value, label: host.label }))
       return path
     },
-    // Upstream may recycle a blank session id when switching presets. Started tasks never change targets.
-    finishDraft(session: string, keep: boolean) {
-      const selected = binding(session)
-      if (!selected?.draft) return
-      if (keep) localStorage.setItem(bindingKey(session), JSON.stringify({ ...selected, draft: false }))
-      else localStorage.removeItem(bindingKey(session))
-    },
-    async terminal(session: string, container: HTMLElement, signal: AbortSignal) {
-      const ssh = await verified(session, signal)
+    async terminal(workspace: string, container: HTMLElement, signal: AbortSignal) {
+      const ssh = await verified(workspace, signal)
       try { await displayTerminal(container, ssh.terminal, signal) } finally { ssh.close() }
     },
     target,
@@ -191,20 +186,8 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       ssh.close()
       return ssh.cwd
     },
-    async bind(session: string, id: string, signal?: AbortSignal, draft = false) {
-      if (binding(session)) throw new Error('SSH workspace is already assigned')
-      const ssh = await open(id, signal)
-      try {
-        const host = (await store()).getHost(id)
-        if (!host?.hostKeyFingerprint || binding(session)) throw new Error('SSH target changed')
-        signal?.throwIfAborted()
-        const value: Binding = { id, identity: identity(host), cwd: ssh.cwd, draft }
-        localStorage.setItem(bindingKey(session), JSON.stringify(value))
-        return value
-      } finally { ssh.close() }
-    },
-    async run(session: string, command: string, signal?: AbortSignal, approved?: Binding) {
-      const ssh = await verified(session, signal, approved)
+    async run(workspace: string, command: string, signal?: AbortSignal, approved?: Binding) {
+      const ssh = await verified(workspace, signal, approved)
       try {
         return await ssh.exec(command)
       } finally { ssh.close() }

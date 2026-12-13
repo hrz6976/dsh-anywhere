@@ -1005,7 +1005,7 @@ index ea9c71386e..097df64136 100644
  /** Business callbacks injected into the main Conversation shell. */
  export interface ConversationShellInjected {
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
-index 9ba7c151c0..5008cb819b 100644
+index 9ba7c151c0..21f9251060 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 @@ -32,6 +32,9 @@ export function ConversationContent(props: ConversationContentProps) {
@@ -1014,7 +1014,7 @@ index 9ba7c151c0..5008cb819b 100644
    const inputState = useInput(s => s)
 +  const preset = useSessions(s => sessionId === undefined ? undefined :
 +    (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset)
-+  const hideLocalControls = preset === 'chat' || preset === 'ssh'
++  const hideLocalControls = preset === 'chat'
    const cwd = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.cwd)
    const workspaces = useWorkspaces(s => s)
    // A plugin this package cannot import (ui-model-selection) says this session cannot
@@ -1022,7 +1022,7 @@ index 9ba7c151c0..5008cb819b 100644
    const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
    const heroWorkspaceRow = (
      <div className={css.heroWorkspaceRow}>
-+      {hideLocalControls && chipTitle !== undefined ? null : <>
++      {hideLocalControls ? null : <>
        <WorkspaceChip
          buttonRef={pickerAnchor}
          label={chipTitle}
@@ -1042,19 +1042,28 @@ index 9ba7c151c0..5008cb819b 100644
 +      </>}
        {renderSlot('conversation.hero.agentPreset', {})}
 -      {sessionId === undefined ? null : <div className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
-+      {hideLocalControls || sessionId === undefined ? null : <div className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
++      {hideLocalControls || sessionId === undefined ? null : <div className={css.heroOptions} style={{ order: 2 }}>{renderSlot('conversation.hero.options', {})}</div>}
      </div>
    )
 
+@@ -164,7 +170,7 @@ export function ConversationContent(props: ConversationContentProps) {
+   // blank session whose workspace vanished (deleted from the sidebar). The
+   // bar is ONE session-maybe slot rendered unconditionally — inert is a prop,
+   // not a different tree, so the textarea DOM survives the transition.
+-  const inert = sessionId === undefined || (hero && chipTitle === undefined)
++  const inert = sessionId === undefined || (hero && (chipTitle === undefined || pendingWorkspaceId !== undefined))
+   // A raised block is the same inert posture with the blocker's own reason:
+   // one disabled textarea, never a second tree. The no-workspace state wins
+   // when both hold — picking a workspace is the earlier prerequisite.
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
-index d2941356a5..c4184a1daa 100644
+index d2941356a5..3b0f2d8a3c 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
 @@ -112,6 +112,7 @@ export function ConversationSessionHeader({
    renderSlot, renderFactorySlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
  }: ConversationSessionHeaderProps) {
    const { getTriggerProps } = useContextMenu()
-+  const ssh = useSessions(s => (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'ssh')
++  const ssh = useSessions(s => s.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
    const tabs = useConversationViews(value => value)
    const selectedId = useStore(s => s.view)
    const active = resolveActiveView(tabs, selectedId)
@@ -1068,10 +1077,10 @@ index d2941356a5..c4184a1daa 100644
        </div>
        {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-index 9ccf870eed..a0bef1114b 100644
+index 9ccf870eed..04ab32d210 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-@@ -51,10 +51,13 @@ export const InputBar = memo(function InputBar({
+@@ -51,10 +51,14 @@ export const InputBar = memo(function InputBar({
    toggleCommandMenu, stop, retry, t,
    renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
    useAccess, useMobile, useDocumentPortal,
@@ -1082,11 +1091,12 @@ index 9ccf870eed..a0bef1114b 100644
  }: InputBarProps) {
 +  const preset = useSessions(s => sessionId === undefined ? undefined :
 +    (s.byId[sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset)
-+  const hideLocalControls = preset === 'chat' || preset === 'ssh'
++  const ssh = useSessions(s => sessionId !== undefined && s.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
++  const hideLocalControls = preset === 'chat' || ssh
    const input = useInput(s => s)
    const notice = useNotices(s => s)
    const busyEnter = useBusyEnter(s => s)
-@@ -532,8 +535,8 @@ export const InputBar = memo(function InputBar({
+@@ -532,8 +536,8 @@ export const InputBar = memo(function InputBar({
                onChange={onPickFiles}
              />
              <div className={css.modes}>
@@ -1098,7 +1108,7 @@ index 9ccf870eed..a0bef1114b 100644
              {input === undefined || sessionId === undefined
                ? null
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index 6e680cab23..524909cc2f 100644
+index 6e680cab23..4d6c0570e1 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -393,7 +393,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
@@ -1107,7 +1117,7 @@ index 6e680cab23..524909cc2f 100644
   */
 -export function RightbarSeat({
 +export function RightbarSeat(props: RightbarSeatProps): ReactNode {
-+  const ssh = props.useSessions(s => (s.byId[props.sessionId]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset === 'ssh')
++  const ssh = props.useSessions(s => s.byId[props.sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
 +  return ssh ? null : <LocalRightbar {...props} />
 +}
 +
@@ -1116,7 +1126,7 @@ index 6e680cab23..524909cc2f 100644
    openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
    active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
-index 2ab0fe1f05..d879b6b09c 100644
+index 2ab0fe1f05..ae288ab16e 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts
 +++ b/packages/deliverables/workspace-changes/src/index.ts
 @@ -147,6 +147,9 @@ export function apply(ctx: Context, config: Config): void {
@@ -1125,7 +1135,7 @@ index 2ab0fe1f05..d879b6b09c 100644
      if (event.type === 'turn/start') {
 +      // The browser's internal Chat directory is not an execution workspace.
 +      const preset = ctx.get('agentPresets')?.presetForSession(session)
-+      if (preset === 'chat' || preset === 'ssh') return
++      if (preset === 'chat' || session.header.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return
        const original = eligible(session)
        if (original !== undefined) recorderFor(session, original).start(event.data.turn)
        return
@@ -1143,3 +1153,142 @@ index d9fdbabf3f..8cc42a2b6f 100644
      const shellFacts = program === undefined ? {} : this.readShell(program, session, startProbes)
      const policyService = this.ctx.get('sandboxPolicy')
      let policy: SandboxExecutionPolicy | undefined
+diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+index 8545997459..a16b5b7a3f 100644
+--- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
++++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+@@ -29,6 +29,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
+
+ /** Core flow props: the owner supplies popover control and pick semantics. */
+ export interface WorkspacePickFlowProps {
++  hero?: boolean
+   /** The standard locale seat, forwarded by whichever slot entry hosts the flow. */
+   t: WorkspacePickerProps['t']
+   /** Popover visibility (anchor button toggle state, owner-local). */
+@@ -63,6 +64,7 @@ export interface WorkspacePickFlowProps {
+  * @returns menu + dialog elements.
+  */
+ export function WorkspacePickFlow({
++  hero,
+   t,
+   open,
+   anchorRef,
+@@ -117,15 +119,22 @@ export function WorkspacePickFlow({
+   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
+   // its identity across a language switch.
+   const defaultWorkspaceName = t('workspace.defaultName')
++  const browser = (globalThis as { __DSH_BROWSER__?: {
++    WorkspaceHost?: import('react').ComponentType<{ path: string | undefined; onClick(): void; children: ReactNode }>
++    workspaceLabel?: (path: string) => string | undefined
++  } }).__DSH_BROWSER__
++  const WorkspaceHost = browser?.WorkspaceHost
++  const selectedPath = workspaces.find(item => item.workspaceId === selectedId)?.path
+   const listed = useMemo(() => {
+     if (!pinAdd) return []
+     const rows = workspaces.map(workspace => ({
+       id: workspace.workspaceId,
+       title: workspaceDisplayTitle(workspace.title, defaultWorkspaceName),
+       path: workspace.path,
++      host: browser?.workspaceLabel?.(workspace.path),
+     }))
+     const suffixes = distinguishingPathSuffixes(rows)
+-    return rows.map(row => ({ ...row, suffix: suffixes.get(row.id) }))
++    return rows.map(row => ({ ...row, path: row.host ?? row.path, suffix: row.host ?? suffixes.get(row.id) }))
+   }, [pinAdd, workspaces, defaultWorkspaceName])
+   const searchIndex = useMemo(() => open && showSearch
+     ? new TextSearchIndex(listed, ({ title, path }) => ({ fuzzy: [title], substring: [path] }))
+@@ -240,7 +249,9 @@ export function WorkspacePickFlow({
+         anchorRef={anchorRef ?? absentAnchor}
+       />
+       {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === 'pending' && <div className={css.menuStatus} role="status">{t('picker.loading')}</div>}
+-      {renderDirectoryFlow(flowOwner)}
++      {hero && WorkspaceHost
++        ? <WorkspaceHost path={selectedPath} onClick={openDirectoryFlow}>{renderDirectoryFlow(flowOwner)}</WorkspaceHost>
++        : renderDirectoryFlow(flowOwner)}
+       <Modal
+         open={errorOpen}
+         onClose={closeModal}
+@@ -273,9 +284,11 @@ type PickerSurfaceProps = Pick<
+ function surfaceFlow(
+   { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
+   renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
++  hero = false,
+ ): ReactElement {
+   return (
+     <WorkspacePickFlow
++      hero={hero}
+       t={t}
+       open={open}
+       anchorRef={anchorRef}
+@@ -298,7 +311,7 @@ function surfaceFlow(
+  */
+ export function WorkspacePicker(props: WorkspacePickerProps) {
+   const { renderSlot } = props
+-  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner))
++  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner), true)
+ }
+
+ /**
+diff --git a/packages/client/ui-directory-picker-browse/src/client/flow.ts b/packages/client/ui-directory-picker-browse/src/client/flow.ts
+index fa33ac8446..7e87cca7a2 100644
+--- a/packages/client/ui-directory-picker-browse/src/client/flow.ts
++++ b/packages/client/ui-directory-picker-browse/src/client/flow.ts
+@@ -79,7 +79,12 @@ function createOf(directory: DirectoryBrowserCreate['directory'], t: TranslateNS
+  * @returns the dialog element (renders nothing while closed).
+  */
+ export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactElement {
+-  return createElement(DirectoryBrowser, {
++  const Wrapper = (globalThis as { __DSH_BROWSER__?: {
++    WorkspaceDirectory?: import('react').ComponentType<DirectoryBrowserProps & {
++      Browser: typeof DirectoryBrowser
++    }>
++  } }).__DSH_BROWSER__?.WorkspaceDirectory
++  const input: DirectoryBrowserProps = {
+     open: props.open,
+     busy: props.busy,
+     listDirectory: props.listDirectory,
+@@ -87,7 +92,10 @@ export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactEleme
+     onOpen: props.onPicked,
+     onClose: props.onCancel,
+     labels: labelsOf(props.t),
+-  })
++  }
++  return Wrapper
++    ? createElement(Wrapper, { ...input, Browser: DirectoryBrowser })
++    : createElement(DirectoryBrowser, input)
+ }
+
+ /**
+diff --git a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
+index c83f13be82..7d99ccb009 100644
+--- a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
++++ b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
+@@ -114,6 +114,7 @@ export interface DirectoryBrowserCreate {
+
+ /** Owner-supplied browser props: browse calls, pick semantics, and copy. */
+ export interface DirectoryBrowserProps {
++  headerAction?: import('react').ReactNode
+   /** Dialog visibility (owner-local; closed unmounts nothing but resets on reopen). */
+   open: boolean
+   /**
+@@ -338,7 +339,7 @@ function LevelColumn({ entries, selectedPath, busy, onPick, showHidden, filterPr
+  * @param props - owner-controlled browser props.
+  * @returns the dialog element (null while closed, via Modal).
+  */
+-export function DirectoryBrowser({ open, listDirectory, create, onOpen, onClose, busy, labels }: DirectoryBrowserProps) {
++export function DirectoryBrowser({ headerAction, open, listDirectory, create, onOpen, onClose, busy, labels }: DirectoryBrowserProps) {
+   // Miller state: the listed level, the selected row in it, and the selected
+   // folder's own listing (the right column; null while nothing is selected).
+   const [parent, setParent] = useState<DirectoryBrowserListing | null>(null)
+@@ -901,7 +902,10 @@ export function DirectoryBrowser({ open, listDirectory, create, onOpen, onClose,
+         }}
+       >
+         <div className={css.header}>
+-          <h2 className={css.title}>{labels.title}</h2>
++          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
++            <h2 className={css.title}>{labels.title}</h2>
++            {headerAction}
++          </div>
+           <div className={css.crumbBar}>
+             {pathDraft === null
+               ? (

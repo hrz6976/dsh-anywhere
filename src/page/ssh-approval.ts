@@ -35,14 +35,14 @@ function approve(target: string, command: string, signal: AbortSignal): Promise<
 }
 
 export async function handleCommand(ssh: ReturnType<typeof sshWorkspaces>, event: Extract<ControlEvent, { event: 'ssh-command' }>) {
-  const { session, command, reply } = event
+  const { workspace, command, reply } = event
   const controller = new AbortController()
   reply.onmessage = () => controller.abort()
   try {
-    const target = await ssh.target(session)
+    const target = await ssh.target(workspace)
     controller.signal.throwIfAborted()
     if (!await approve(target.label + ' · ' + target.cwd, command, controller.signal)) throw new Error('SSH command declined')
-    const result = await ssh.run(session, command, controller.signal, target)
+    const result = await ssh.run(workspace, command, controller.signal, target)
     reply.postMessage({ result })
   } catch (error) {
     reply.postMessage({ error: String(error) })

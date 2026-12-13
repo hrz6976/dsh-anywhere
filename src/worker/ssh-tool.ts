@@ -4,7 +4,7 @@ import type { ControlEvent } from '../shared/protocol.ts'
 let page: MessagePort | undefined
 export function attachSshTools(port: MessagePort) { page = port }
 
-async function execute(session: string, command: string, signal: AbortSignal): Promise<RemoteSshExecResult> {
+async function execute(workspace: string, command: string, signal: AbortSignal): Promise<RemoteSshExecResult> {
   if (!page) throw new Error('Browser page is unavailable')
   signal.throwIfAborted()
   const { port1, port2 } = new MessageChannel()
@@ -19,7 +19,7 @@ async function execute(session: string, command: string, signal: AbortSignal): P
       if (data.error) result.reject(new Error(data.error))
       else result.resolve(data.result)
     }
-    page.postMessage({ event: 'ssh-command', session, command, reply: port2 } satisfies ControlEvent, [port2])
+    page.postMessage({ event: 'ssh-command', workspace, command, reply: port2 } satisfies ControlEvent, [port2])
     return await result.promise
   } finally {
     signal.removeEventListener('abort', cancel)
