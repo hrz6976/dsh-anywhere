@@ -1686,12 +1686,15 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
   if (blank && !reason) return null
   return <>
     <style>{`
-      .ssh-target { max-width: 280px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+      /* Reserve space for the other controls until PermissionSelect collapses to its icon. */
+      .ssh-target { max-width: min(280px, 100cqw - 360px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
       .ssh-target-short { display: none }
       @container (max-width: 560px) {
-        .ssh-target { max-width: min(180px, 100cqw - 236px) }
         .ssh-target-full { display: none }
         .ssh-target-short { display: inline }
+      }
+      @container (max-width: 460px) {
+        .ssh-target { max-width: min(180px, 100cqw - 236px) }
       }
       @container (max-width: 300px) {
         .ssh-target { max-width: none }

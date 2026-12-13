@@ -949,10 +949,12 @@ test.describe('chrome-only', () => {
         await expect(page.getByText('done ' + mode, { exact: true }).first()).toBeVisible()
         expect(results.find(item => item.id === mode)?.text).toContain('alive\n' + mode)
       }
+      // Workspace write has the longest label when the permission button expands.
+      await choosePermission(page, '工作区内修改')
       const target = page.getByRole('button', { name: /SSH · .*demo project/ })
       const sendButton = page.getByRole('button', { name: '发送消息', exact: true })
       await expect(sendButton).toBeVisible()
-      for (const width of [390, 320]) {
+      for (const width of [616, 390, 320]) {
         await page.setViewportSize({ width, height: 740 })
         await expect.poll(async () => {
           const [chip, send] = await Promise.all([target.boundingBox(), sendButton.boundingBox()])
