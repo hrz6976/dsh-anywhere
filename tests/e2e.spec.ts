@@ -286,7 +286,10 @@ test('PWA installs updates in the background and reloads only on request', async
       '/workspaces/default/keep.txt', new TextEncoder().encode('saved')))
     build = '222222222222'
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
-    await expect(notice).toBeVisible()
+    await expect(page.locator('[data-composer-seat]').locator(notice)).toBeVisible()
+    await expect(notice).toHaveCount(1)
+    await expect(notice).toContainText('重载会断开终端连接')
+    await expect(input).toBeFocused()
     expect(await version()).toContain('111111111111')
     await expect(input).toContainText('unfinished text')
     await expect.poll(() => notice.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
@@ -648,6 +651,13 @@ test('persistence', async ({ page }) => {
 test.describe('chrome-only', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
 
+  async function announceUpdate(page: Page) {
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
+      source: navigator.serviceWorker.controller, data: { type: 'dsh:build', build: '222222222222' },
+    })))
+  }
+
   test('Linux download moves from the dialog to the sidebar and compact composer', async ({ page }) => {
     const download = Promise.withResolvers<void>()
     await page.route(/\/alpine-core\..*\.erofs/, async route => {
@@ -661,23 +671,32 @@ test.describe('chrome-only', () => {
     await page.getByRole('button', { name: '下载并继续' }).click()
     const meter = page.getByRole('progressbar', { name: '正在准备本地 Linux' })
     const dialog = page.getByRole('dialog').filter({ has: meter })
+    const notice = page.getByRole('region', { name: '有新版本可用' })
     try {
       await expect(dialog).toContainText(/\d+\.\d \/ \d+\.\d MB/)
       await expect(meter).toHaveCount(1)
       await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(0)
+      await page.setViewportSize({ width: 390, height: 740 })
+      await expect(page.locator('[data-sidebar-collapsed]')).toBeVisible()
+      // The modal hides the rest of the page from accessibility APIs, even if a second meter is drawn.
+      await expect(page.locator('[role="progressbar"]:visible')).toHaveCount(1)
       await dialog.getByRole('button', { name: '在后台下载' }).click()
+      await page.setViewportSize({ width: 1280, height: 800 })
       await expect(page.locator('[data-slot="sidebar.footer.action"]').getByRole('progressbar')).toBeVisible()
+      await announceUpdate(page)
       await page.setViewportSize({ width: 390, height: 740 })
       await expect(page.locator('[data-composer-seat]').getByRole('progressbar')).toBeVisible()
       await expect(meter).toHaveCount(1)
+      await expect(notice).toHaveCount(0)
     } finally {
       download.resolve()
     }
     await expect(meter).toHaveCount(0)
     await expect(chooser).toBeVisible()
+    await expect(notice).toBeVisible()
   })
 
-  test('PWA asks before interrupting a turn from the banner and settings', async ({ page }) => {
+  test('PWA asks before interrupting a turn from the sidebar notice and settings', async ({ page }) => {
     await mockModel(page, [[{ type: 'text', text: 'finished after cancel' }]])
     const started = Promise.withResolvers<void>()
     const reply = Promise.withResolvers<void>()
@@ -689,15 +708,14 @@ test.describe('chrome-only', () => {
       await route.fallback()
     })
     await onboard(page, 'chat')
-    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
     await send(page, 'keep this running')
     await started.promise
-    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
-      source: navigator.serviceWorker.controller, data: { type: 'dsh:build', build: '222222222222' },
-    })))
+    await announceUpdate(page)
     const notice = page.getByRole('region', { name: '有新版本可用' })
     const prompt = page.getByRole('dialog', { name: '中断任务并重载？' })
     try {
+      await expect(page.locator('[data-slot="sidebar.footer.action"]').locator(notice)).toBeVisible()
+      await expect(notice).toHaveCount(1)
       await notice.getByRole('button', { name: '立即重载' }).click()
       await expect(prompt).toContainText('1 个会话')
       await prompt.getByRole('button', { name: '取消' }).click()

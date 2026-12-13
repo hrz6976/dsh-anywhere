@@ -16,7 +16,7 @@ import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -1195,6 +1195,7 @@ function Group({ id, label, children }: { id: string; label: string; children: R
 }
 
 function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
+  const parts = useVmDownloads()
   const [bytes, setBytes] = useState<number>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1228,7 +1229,7 @@ function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
   }
   return <Modal open title={busy ? T.sandboxProgress : zh ? '下载本地 VM？' : 'Download the local VM?'} closeLabel={T.close} onClose={close}
     description={busy
-      ? (zh ? '完成后自动打开工作区。转到后台下载则不切换。' : 'The workspace will open when ready. Download in the background to stay in your current workspace.')
+      ? (zh ? '完成后会打开工作区，后台下载则不切换。' : 'The workspace will open when ready. Download in the background to stay in your current workspace.')
       : bytes === undefined ? undefined : zh
       ? `此浏览器需要缓存 ${size} 的 Linux 文件。运行本地命令时才会启动，使用 SSH 无需下载。`
       : `Cache ${size} of Linux files in this browser. Linux starts with your first local command. SSH needs no download.`}
@@ -1238,7 +1239,7 @@ function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
         {zh ? '下载并继续' : 'Download and continue'}
       </Button>}
     </>}>
-    {busy ? <LinuxProgress expected={bytes} /> : error ? <p role="alert" style={note(true)}>{error}</p> : undefined}
+    {busy ? <LinuxProgress parts={parts} expected={bytes} /> : error ? <p role="alert" style={note(true)}>{error}</p> : undefined}
   </Modal>
 }
 
@@ -1246,10 +1247,19 @@ const vmAssets = createSnapshotStore<Partial<Record<AssetEvent['asset'], AssetEv
 const accent = 'var(--dsw-alias-brand-primary-new-colorprimary-new-color)'
 const activityTitle: CSSProperties = { ...groupTitle, display: 'flex', alignItems: 'center', gap: 7 }
 
-function LinuxProgress({ expected }: { expected?: number }) {
+function useVmDownloads() {
   const assets = useSyncExternalStore(vmAssets.subscribe, vmAssets.getSnapshot)
-  const parts = Object.values(assets).filter(part => part.state !== 'cached')
-  if (expected === undefined && !parts.some(part => part.state === 'loading')) return null
+  return Object.values(assets).filter(part => part.state !== 'cached')
+}
+
+function BrowserActivity({ useSessionStatus }: { useSessionStatus: UseSessionStatus }) {
+  const parts = useVmDownloads()
+  return parts.some(part => part.state === 'loading')
+    ? <LinuxProgress parts={parts} />
+    : <AppUpdate notice useSessionStatus={useSessionStatus} />
+}
+
+function LinuxProgress({ parts, expected }: { parts: AssetEvent[]; expected?: number }) {
   const total = expected ?? parts.reduce((sum, part) => sum + part.total, 0)
   const loaded = Math.min(total, parts.reduce((sum, part) => sum + part.loaded, 0))
   const percent = Math.floor(100 * loaded / total)
@@ -1277,12 +1287,12 @@ function BrowserActivityStyles() {
         border-radius: var(--dsw-radius-lg); color: var(--dsw-alias-label-primary);
       }
       [data-composer-seat] .browser-notice { display: none }
-      [data-sidebar-collapsed] [data-conversation-variant="main"] .browser-notice {
+      :where([data-sidebar-collapsed]) [data-conversation-variant="main"] .browser-notice {
         display: block; flex: none; margin: 0 auto;
         width: min(var(--dsh-composer-card-max-width), calc(100% - 2 * var(--dsh-composer-side-clearance)));
       }
       [data-sidebar-collapsed] [data-slot="sidebar.footer.action"] .browser-notice,
-      body:has(.linux-preparing) .browser-notice.linux-background { display: none }
+      body:has(.linux-preparing) .browser-notice { display: none }
       @media (prefers-reduced-motion: no-preference) {
         :is(.linux-preparing, .linux-background) [role="progressbar"] > div { transition: width 120ms linear }
       }
@@ -1296,7 +1306,7 @@ const updateText = zh ? {
   installing: '正在后台下载更新…',
   current: '已是最新版本',
   failed: '更新失败，当前版本仍可使用。请检查网络连接后重试。',
-  ready: '下次打开时会自动使用新版本。现在重载会中断运行中的任务和终端。',
+  ready: '下次打开自动更新。重载会中断任务并断开终端。',
   reloading: '正在保存本地数据并重载…',
   saveFailed: '未能保存本地数据，已取消重载。请重试。',
 } : {
@@ -1337,32 +1347,45 @@ function ReloadUpdate({ useSessionStatus, saving }: { useSessionStatus: UseSessi
   </>
 }
 
-function AppUpdate({ useSessionStatus, banner = false }: { useSessionStatus: UseSessionStatus; banner?: boolean }) {
+function AppUpdate({ useSessionStatus, notice = false }: { useSessionStatus: UseSessionStatus; notice?: boolean }) {
   const updates = api()!.updates
   const { phase, build, available, dismissed } = useSyncExternalStore(updates.subscribe, updates.getSnapshot)
+  if (notice && (!available || dismissed)) return null
   const saving = phase === 'reloading'
   const action = available
     ? <ReloadUpdate useSessionStatus={useSessionStatus} saving={saving} />
     : phase !== 'unsupported' && <Button variant="outline" disabled={phase === 'checking' || phase === 'installing'} onClick={updates.check}>
         {zh ? '检查更新' : 'Check for updates'}
       </Button>
-  const status = <div role="status" style={note(phase === 'failed' || phase === 'saveFailed')}>{updateText[phase]}</div>
-  if (!banner) return <Row last heading={`DSH Anywhere ${build}`} description={<>
-    {available && <div style={title}>{zh ? '待启用版本 ' : 'Ready to use '}{available}</div>}
-    {status}
-  </>}>{action}</Row>
-  if (!available || dismissed) return null
-  return <section aria-label={updateTitle} style={{
-    position: 'fixed', zIndex: 900, top: 'calc(env(safe-area-inset-top, 0px) + 54px)', insetInline: 0, margin: '0 auto',
-    width: 'min(410px, calc(100% - 28px))', boxSizing: 'border-box', padding: 16, borderRadius: 16,
-    background: 'var(--dsw-alias-bg-layer-2, Canvas)', border: '1px solid var(--dsw-alias-border-l2)',
-    boxShadow: 'var(--dsw-elevation-prominent, 0 8px 32px #0002)', pointerEvents: 'auto',
-  }}>
-    <div style={{ ...title, fontWeight: 600, marginBottom: 4 }}>{updateTitle}</div>
-    {status}
-    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-      <Button variant="outline" disabled={saving} onClick={updates.dismiss}>{zh ? '稍后' : 'Later'}</Button>
-      {action}
+  const status = <div role="status" style={note(phase === 'failed' || phase === 'saveFailed')}>
+    {notice && phase === 'ready' ? (zh ? '重载会断开终端连接' : 'Reloading disconnects terminals') : updateText[phase]}
+  </div>
+  if (!notice) {
+    const version: CSSProperties = { ...note(false), fontFamily: 'var(--ds-font-family-code)' }
+    return <div style={{ padding: '16px 0', display: 'grid', gap: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div>
+          <div style={title}>DSH Anywhere <code style={version}>{build}</code></div>
+          {available && <div style={note(false)}>{zh ? '待启用版本 ' : 'Ready to use '}<code style={version}>{available}</code></div>}
+        </div>
+        {action}
+      </div>
+      {status}
+    </div>
+  }
+  return <section aria-label={updateTitle} className="browser-notice">
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+        <span style={{ display: 'flex', color: accent }}><IconRefreshOutlineRegular size={19} /></span>
+        <div>
+          <div style={groupTitle}>{updateTitle}</div>
+          {status}
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 4, marginInlineStart: 'auto' }}>
+        <Button variant="ghost" disabled={saving} onClick={updates.dismiss}>{zh ? '稍后' : 'Later'}</Button>
+        {action}
+      </div>
     </div>
   </section>
 }
@@ -1801,10 +1824,9 @@ export function apply(ctx: Context): void {
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'browser-activity-styles' }, BrowserActivityStyles)
-    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-update' }, ({ useSessionStatus }) => <AppUpdate banner useSessionStatus={useSessionStatus} />)
   })
   for (const name of ['sidebar.footer.action', 'conversation.input.dock']) {
-    slots.inject(name, () => slots.register({ name, id: 'browser-activity' }, LinuxProgress))
+    slots.inject(name, () => slots.register({ name, id: 'browser-activity' }, BrowserActivity))
   }
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
