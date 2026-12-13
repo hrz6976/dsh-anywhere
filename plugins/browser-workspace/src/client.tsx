@@ -1652,7 +1652,8 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
   const { target, current, stale, missingSecret } = useSshBinding(path, open)
   const unavailable = zh ? '主机已删除或配置已更改' : 'Host deleted or configuration changed'
   const credentials = zh ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.'
-  const label = target ? 'SSH · ' + (stale ? unavailableHost : current?.label ?? target.label) + ' · ' + target.cwd : unavailable
+  const hostName = !target || stale ? unavailableHost : current?.label ?? target.label
+  const label = target ? 'SSH · ' + hostName + ' · ' + target.cwd : unavailable
   const reason = !target || stale ? unavailable : missingSecret ? credentials : undefined
   useEffect(() => {
     if (!reason) return
@@ -1684,8 +1685,25 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
   }
   if (blank && !reason) return null
   return <>
-    <Button variant="outline" title={label} onClick={() => setOpen(true)}>
-      <span style={{ maxWidth: 'min(32vw, 280px)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{label}</span>
+    <style>{`
+      .ssh-target { max-width: 280px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+      .ssh-target-short { display: none }
+      @container (max-width: 560px) {
+        .ssh-target { max-width: min(180px, 100cqw - 236px) }
+        .ssh-target-full { display: none }
+        .ssh-target-short { display: inline }
+      }
+      @container (max-width: 300px) {
+        .ssh-target { max-width: none }
+        .ssh-target-short { display: none }
+        .ssh-target::before { content: 'SSH' }
+      }
+    `}</style>
+    <Button variant="outline" title={label} aria-label={label} onClick={() => setOpen(true)}>
+      <span className="ssh-target">
+        <span className="ssh-target-full">{label}</span>
+        <span className="ssh-target-short">{hostName}</span>
+      </span>
     </Button>
     <Modal open={open} title={zh ? 'SSH 工作区' : 'SSH workspace'} closeLabel={T.close} onClose={close}
       className="ssh-workspace" contentClassName="ssh-workspace-content"

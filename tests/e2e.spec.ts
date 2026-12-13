@@ -949,6 +949,18 @@ test.describe('chrome-only', () => {
         await expect(page.getByText('done ' + mode, { exact: true }).first()).toBeVisible()
         expect(results.find(item => item.id === mode)?.text).toContain('alive\n' + mode)
       }
+      const target = page.getByRole('button', { name: /SSH · .*demo project/ })
+      const sendButton = page.getByRole('button', { name: '发送消息', exact: true })
+      await expect(sendButton).toBeVisible()
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 740 })
+        await expect.poll(async () => {
+          const [chip, send] = await Promise.all([target.boundingBox(), sendButton.boundingBox()])
+          return Math.abs((chip!.y + chip!.height / 2) - (send!.y + send!.height / 2))
+        }, { timeout: 5000 }).toBeLessThan(5)
+      }
+      await target.click()
+      await expect(page.getByRole('dialog', { name: 'SSH 工作区' })).toContainText('/srv/demo project')
     } finally {
       server.close()
       await relay.close()
