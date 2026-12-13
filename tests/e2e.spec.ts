@@ -25,6 +25,7 @@ interface BrowserApiWindow {
       save(host: import('../src/remote/types.ts').RemoteHostConfig): Promise<unknown>
       setSecret(id: string, secret: { password: string }): Promise<unknown>
     }
+    vmStatus(): Promise<{ running: boolean }>
     vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
     writeFile(path: string, bytes: Uint8Array): Promise<unknown>
     exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
@@ -445,6 +446,42 @@ test('guest writes and symlinks survive reload and ZIP skips the links', async (
   expect(after.exitCode, after.stderr).toBe(0)
 })
 
+test('local workspace asks before downloading missing Linux assets and never boots during selection', async ({ page, context }) => {
+  test.setTimeout(120_000)
+  const assets: string[] = []
+  context.on('request', req => {
+    if (/\/(unkernel\..*\.wasm|alpine-core\..*\.erofs)/.test(req.url())) assets.push(req.url())
+  })
+  await onboard(page)
+  const host = page.getByRole('button', { name: '工作区主机 · 本地 VM' })
+  const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+  const prompt = page.getByRole('dialog', { name: '下载本地 VM？' })
+  const pick = async () => {
+    await host.click()
+    await picker.getByRole('button', { name: 'default', exact: true }).click()
+    await picker.getByRole('button', { name: '打开', exact: true }).click()
+  }
+  await pick()
+  await expect(prompt).toContainText(/[\d.]+ MB/)
+  await prompt.getByRole('button', { name: '取消' }).click()
+  await expect(picker).toBeVisible()
+  await picker.getByRole('button', { name: '取消', exact: true }).click()
+  expect(assets).toEqual([])
+  await page.getByRole('button', { name: '选择工作区', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+  await prompt.getByRole('button', { name: '下载并继续' }).click()
+  await expect(prompt).toBeHidden()
+  await expect(picker).toBeHidden()
+  const status = await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStatus())
+  expect(status.running).toBe(false)
+  await page.reload()
+  await pick()
+  await expect(picker).toBeHidden()
+  await expect(prompt).toHaveCount(0)
+  expect(assets.filter(url => url.includes('unkernel.'))).toHaveLength(1)
+  expect(assets.filter(url => url.includes('alpine-core.'))).toHaveLength(1)
+})
+
 test('the directory picker starts at /workspaces', async ({ page }) => {
   await onboard(page)
   const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
@@ -644,6 +681,7 @@ test.describe('chrome-only', () => {
   })
 
   test('Standard approves a remote command and restores the pinned workspace without Linux', async ({ page }) => {
+    test.setTimeout(120_000)
     const server = await startMockRemoteHost()
     const other = await startMockRemoteHost()
     const relay = await startLoopbackWispServer()

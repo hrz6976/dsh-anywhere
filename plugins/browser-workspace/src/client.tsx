@@ -105,6 +105,8 @@ interface BrowserApi {
   setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null }): Promise<HostPreferencesStatus>
   storageStatus(): Promise<StorageStatus>
   vmStatus(): Promise<VmStatus>
+  vmDownloadSize(): Promise<number>
+  prepareVmAssets(): Promise<void>
   tailscale?: {
     getStatus(): Promise<TailscaleStatus>
     start(cfg?: { controlURL?: string; authKey?: string; hostname?: string }): Promise<TailscaleStatus>
@@ -1193,6 +1195,54 @@ function Group({ id, label, children }: { id: string; label: string; children: R
   )
 }
 
+function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
+  const [bytes, setBytes] = useState<number>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const finish = useRef(onDone)
+  finish.current = onDone
+  useEffect(() => {
+    void api()!.vmDownloadSize().then(size => {
+      if (size === 0) finish.current(true)
+      else setBytes(size)
+    }, err => setError(errorText(err)))
+    // Closing the prompt leaves a confirmed download in the cache, but must
+    // never switch the user's workspace when it finishes.
+    return () => { finish.current = () => {} }
+  }, [])
+  if (bytes === undefined && !error) return null
+  const size = bytes === undefined ? '' : (bytes / 1e6).toFixed(1) + ' MB'
+  const close = () => {
+    finish.current = () => {}
+    onDone(false)
+  }
+  const download = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await api()!.prepareVmAssets()
+      finish.current(true)
+    } catch (err) {
+      setError(errorText(err))
+      setBusy(false)
+    }
+  }
+  return <Modal open title={zh ? '下载本地 VM？' : 'Download the local VM?'} closeLabel={T.close} onClose={close}
+    description={busy
+      ? (zh ? '文件正在下载。关闭后会继续缓存，当前工作区不会改变。' : 'Closing keeps the download running and leaves your workspace unchanged.')
+      : bytes === undefined ? undefined : zh
+      ? `需要下载约 ${size} 的 Linux 运行文件，缓存在此浏览器中。执行本地命令时才会启动。使用 SSH 无需下载。`
+      : `Download about ${size} of Linux files to this browser. Linux starts when you run a local command. SSH needs no download.`}
+    footer={<>
+      <Button variant="outline" onClick={close}>{busy ? T.close : T.cancel}</Button>
+      {bytes !== undefined && <Button variant="primary" disabled={busy} onClick={download}>
+        {busy ? (zh ? '正在下载…' : 'Downloading…') : (zh ? '下载并继续' : 'Download and continue')}
+      </Button>}
+    </>}>
+    {error && <p role="alert" style={note(true)}>{error}</p>}
+  </Modal>
+}
+
 function LinuxDownloadProgress() {
   const [progress, setProgress] = useState<string | null>(null)
   useEffect(() => {
@@ -1353,6 +1403,7 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
   const hosts = useHosts()
   const current = selectedPath ? ssh.binding(selectedPath) : null
   const [host, setHost] = useState(current?.id ?? '')
+  const [local, setLocal] = useState<{ path?: string } | null>(null)
   const [editor, setEditor] = useState<HostFormDraft | null>(null)
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
@@ -1363,10 +1414,14 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
     ssh.directory(host, path ?? (current?.id === host ? current.cwd : undefined), signal),
   [host, current?.id, current?.cwd, ssh])
   const open = async (path: string) => {
+    if (!host) {
+      setLocal({ path })
+      return
+    }
     setOpening(true)
     setError('')
     try {
-      const result = host ? await ssh.workspace(host, path, lifetime.signal) : path
+      const result = await ssh.workspace(host, path, lifetime.signal)
       if (!lifetime.signal.aborted) props.onOpen(result)
     } catch (err) {
       setError(String(err))
@@ -1382,6 +1437,7 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
         setError('')
         const id = event.currentTarget.value
         if (id === 'add') setEditor(emptyDraft())
+        else if (id === '') setLocal({})
         else setHost(id)
       }}>
       <option value="">{localVm}</option>
@@ -1395,6 +1451,12 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
     <Browser {...props} key={host} busy={busy} headerAction={selector} onOpen={open}
       listDirectory={host ? list : props.listDirectory}
       create={host ? { ...props.create, directory: (path, name) => ssh.createDirectory(host, path, name) } : props.create} />
+    {local && <PrepareLocalVm onDone={ready => {
+      setLocal(null)
+      if (!ready) return
+      if (local.path) props.onOpen(local.path)
+      else setHost('')
+    }} />}
     {editor && <HostEditor initial={editor} close={() => setEditor(null)} saved={() => {
       setHost(editor.id)
       setEditor(null)
@@ -1658,7 +1720,7 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser === undefined) return
-  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel })
+  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm })
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
     // Only a rewritten (non-loopback page) callback needs the paste step.

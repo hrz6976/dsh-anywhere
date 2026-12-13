@@ -79,6 +79,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     setEasyTierPort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setEasyTierPort', { port }, [port]),
     getPreferences: () => ctrl.call<HostPreferencesStatus>('getPreferences'),
     setPreferences: (patch: HostPreferencesPatch) => ctrl.call<HostPreferencesStatus>('setPreferences', patch),
+    vmDownloadSize: () => ctrl.call<number>('vmDownloadSize'),
+    prepareVmAssets: () => ctrl.call<void>('prepareVmAssets'),
     vmStatus: () => ctrl.call<{
       support: { ok: boolean; jspi: boolean; problems: string[] }
       opfs: boolean

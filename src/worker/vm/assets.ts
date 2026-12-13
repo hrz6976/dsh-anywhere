@@ -5,17 +5,21 @@ import { VM_ASSET_CACHE, type ControlEvent } from '../../shared/protocol.ts'
 
 export type VmAssetProgress = Extract<ControlEvent, { event: 'vm-asset' }>
 
+export async function cachedVmAsset(url: string, size: number): Promise<Blob | undefined> {
+  try {
+    const cache = await caches.open(VM_ASSET_CACHE)
+    const blob = await (await cache.match(url))?.blob()
+    return blob?.size === size ? blob : undefined
+  } catch { return undefined }
+}
+
 export async function loadVmAsset(
   url: string, asset: VmAssetProgress['asset'], size: number, report: (event: VmAssetProgress) => void,
 ): Promise<Blob> {
-  const cache = await caches.open(VM_ASSET_CACHE).catch(() => undefined)
-  const cached = await cache?.match(url).catch(() => undefined)
+  const cached = await cachedVmAsset(url, size)
   if (cached) {
-    const blob = await cached.blob()
-    if (blob.size === size) {
-      report({ event: 'vm-asset', asset, state: 'cached', loaded: size, total: size })
-      return blob
-    }
+    report({ event: 'vm-asset', asset, state: 'cached', loaded: size, total: size })
+    return cached
   }
   const notify = (loaded: number, state: VmAssetProgress['state']) =>
     report({ event: 'vm-asset', asset, state, loaded, total: size })
@@ -37,6 +41,6 @@ export async function loadVmAsset(
   const blob = await new Response(stream, { headers: { 'Content-Type': response.headers.get('Content-Type') ?? 'application/octet-stream' } }).blob()
   if (blob.size !== size) throw new Error(`Incomplete ${asset}: expected ${size} bytes, received ${blob.size}`)
   notify(loaded, 'ready')
-  await cache?.put(url, new Response(blob)).catch(() => {})
+  await caches.open(VM_ASSET_CACHE).then(cache => cache.put(url, new Response(blob))).catch(() => {})
   return blob
 }

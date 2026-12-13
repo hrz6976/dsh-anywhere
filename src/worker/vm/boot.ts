@@ -25,7 +25,7 @@ import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/i
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { createTailscaleCommands } from './tailscale-command.ts'
-import { loadVmAsset, type VmAssetProgress } from './assets.ts'
+import { cachedVmAsset, loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
 import type {
@@ -230,7 +230,24 @@ export function setVmAssetReporter(report: (event: VmAssetProgress) => void): vo
   reportAsset = report
 }
 
-function prepareVmAssets() {
+function bootAssets(manifest: DistroManifest) {
+  return [
+    ['kernel', assetUrl(manifest.kernel), manifest.kernelBytes],
+    ['alpine', resolveDistrosUrl(manifest.core, self.location.href, manifest.distrosBase), manifest.coreBytes],
+  ] as const
+}
+
+export async function vmDownloadSize(): Promise<number> {
+  if (assetLoad) {
+    await assetLoad
+    return 0
+  }
+  const assets = bootAssets(await getBootManifest())
+  const missing = await Promise.all(assets.map(async ([, url, size]) => await cachedVmAsset(url, size) ? 0 : size))
+  return missing.reduce((total, bytes) => total + bytes, 0)
+}
+
+export function prepareVmAssets() {
   assetLoad ??= getBootManifest().then(async manifest => {
     const load = async (asset: VmAssetProgress['asset'], url: string, size: number) => {
       try { return await loadVmAsset(url, asset, size, reportAsset) }
@@ -239,10 +256,7 @@ function prepareVmAssets() {
         throw error
       }
     }
-    const [kernel, alpine] = await Promise.all([
-      load('kernel', assetUrl(manifest.kernel), manifest.kernelBytes),
-      load('alpine', resolveDistrosUrl(manifest.core, self.location.href, manifest.distrosBase), manifest.coreBytes),
-    ])
+    const [kernel, alpine] = await Promise.all(bootAssets(manifest).map(([asset, url, size]) => load(asset, url, size)))
     return { kernel, alpine }
   }).catch((error: unknown) => { assetLoad = undefined; throw error })
   return assetLoad

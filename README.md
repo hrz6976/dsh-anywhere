@@ -54,7 +54,7 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 
 - **Chat** is the default. Select an Agent preset before your first message, or use **New Agent task** in a conversation to review and copy text into an unsent draft. Attachments stay with the chat.
 - **Agent presets** choose the way the agent works. Use the host icon beside the preset to select a host and directory. Changing presets keeps the workspace. Once the task starts, use a new task to change targets.
-- **Local VM** uses a browser workspace. Linux downloads on demand. Check its status in **Settings → DSH Anywhere**.
+- **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. The VM starts only when needed. Check its status in **Settings → DSH Anywhere**.
 - **SSH** uses a saved host or one you add in the workspace picker. Check the fingerprint against a trusted record. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
 Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.

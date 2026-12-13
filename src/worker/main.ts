@@ -24,7 +24,7 @@ import { configureAccountBridge, deliverOAuthCallback, rewriteTunnelFrame } from
 import { extendNodeBuiltins, patchBufferBase64Url, patchNumericOpenFlags } from './node-patches.ts'
 import { createCompositeVfs } from './composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs, USER_HOME, WORKSPACES } from './opfs-vfs.ts'
-import { getBootManifest, setVmAssetReporter, execInVm, getVmStatus, resetLinuxVmData, setVmEasyTierClient, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
+import { getBootManifest, prepareVmAssets, vmDownloadSize, setVmAssetReporter, execInVm, getVmStatus, resetLinuxVmData, setVmEasyTierClient, setVmImage, setVmMemoryMiB, setVmNetworkBackend, setVmStore, setVmTailscaleClient, stopLinuxVm, syncLinuxVmIfRunning } from './vm/boot.ts'
 import { runVmRuntimeProbe } from './vm/probes.ts'
 import { TailscaleWorkerClient } from './tailscale/client.ts'
 import { EasyTierWorkerClient } from './easytier/client.ts'
@@ -199,6 +199,11 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       await disk.flush()
       return
     }
+    case 'vmDownloadSize':
+      return await vmDownloadSize()
+    case 'prepareVmAssets':
+      await prepareVmAssets()
+      return
     case 'vmStatus':
       return await getVmStatus()
     case 'vmExec': {

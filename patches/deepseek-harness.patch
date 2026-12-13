@@ -1154,7 +1154,7 @@ index d9fdbabf3f..8cc42a2b6f 100644
      const policyService = this.ctx.get('sandboxPolicy')
      let policy: SandboxExecutionPolicy | undefined
 diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-index 8545997459..a16b5b7a3f 100644
+index 8545997459..6c267ce03c 100644
 --- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
 +++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
 @@ -29,6 +29,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
@@ -1173,15 +1173,18 @@ index 8545997459..a16b5b7a3f 100644
    t,
    open,
    anchorRef,
-@@ -117,15 +119,22 @@ export function WorkspacePickFlow({
+@@ -117,15 +119,25 @@ export function WorkspacePickFlow({
    // The resolved name, not `t`, is the memo dependency: the bound seat keeps
    // its identity across a language switch.
    const defaultWorkspaceName = t('workspace.defaultName')
 +  const browser = (globalThis as { __DSH_BROWSER__?: {
++    PrepareLocalVm?: import('react').ComponentType<{ onDone(ready: boolean): void }>
 +    WorkspaceHost?: import('react').ComponentType<{ path: string | undefined; onClick(): void; children: ReactNode }>
 +    workspaceLabel?: (path: string) => string | undefined
 +  } }).__DSH_BROWSER__
 +  const WorkspaceHost = browser?.WorkspaceHost
++  const PrepareLocalVm = browser?.PrepareLocalVm
++  const [pendingLocal, setPendingLocal] = useState<WorkspaceId>()
 +  const selectedPath = workspaces.find(item => item.workspaceId === selectedId)?.path
    const listed = useMemo(() => {
      if (!pinAdd) return []
@@ -1197,18 +1200,37 @@ index 8545997459..a16b5b7a3f 100644
    }, [pinAdd, workspaces, defaultWorkspaceName])
    const searchIndex = useMemo(() => open && showSearch
      ? new TextSearchIndex(listed, ({ title, path }) => ({ fuzzy: [title], substring: [path] }))
-@@ -240,7 +249,9 @@ export function WorkspacePickFlow({
+@@ -214,8 +226,13 @@ export function WorkspacePickFlow({
+       openDirectoryFlow()
+       return
+     }
++    if (hero && PrepareLocalVm && listed.some(row => row.id === id && !row.host)) {
++      onClose()
++      setPendingLocal(id as WorkspaceId)
++      return
++    }
+     onPick(id as WorkspaceId)
+-  }, [onPick, openDirectoryFlow])
++  }, [hero, PrepareLocalVm, listed, onClose, onPick, openDirectoryFlow])
+
+   return (
+     <>
+@@ -240,7 +257,13 @@ export function WorkspacePickFlow({
          anchorRef={anchorRef ?? absentAnchor}
        />
        {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === 'pending' && <div className={css.menuStatus} role="status">{t('picker.loading')}</div>}
 -      {renderDirectoryFlow(flowOwner)}
++      {pendingLocal && PrepareLocalVm && <PrepareLocalVm onDone={ready => {
++        setPendingLocal(undefined)
++        if (ready) onPick(pendingLocal)
++      }} />}
 +      {hero && WorkspaceHost
 +        ? <WorkspaceHost path={selectedPath} onClick={openDirectoryFlow}>{renderDirectoryFlow(flowOwner)}</WorkspaceHost>
 +        : renderDirectoryFlow(flowOwner)}
        <Modal
          open={errorOpen}
          onClose={closeModal}
-@@ -273,9 +284,11 @@ type PickerSurfaceProps = Pick<
+@@ -273,9 +296,11 @@ type PickerSurfaceProps = Pick<
  function surfaceFlow(
    { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
    renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
@@ -1220,7 +1242,7 @@ index 8545997459..a16b5b7a3f 100644
        t={t}
        open={open}
        anchorRef={anchorRef}
-@@ -298,7 +311,7 @@ function surfaceFlow(
+@@ -298,7 +323,7 @@ function surfaceFlow(
   */
  export function WorkspacePicker(props: WorkspacePickerProps) {
    const { renderSlot } = props
