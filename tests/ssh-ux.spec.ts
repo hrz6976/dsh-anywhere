@@ -147,7 +147,8 @@ test.describe('SSH UX (chrome-only)', () => {
       await button(page, '重新选择主机').click()
       await button(picker, 'Project A').click()
       await expect(chip).toBeVisible()
-      await page.getByRole('button', { name: /^新建会话/ }).first().click()
+      // The sidebar logo shares this accessible name, but clicking its version copies it.
+      await button(page, '新建会话').filter({ hasText: '新会话' }).click()
       await chooseSsh()
       await expect(choose).toBeVisible()
       await expect(input).not.toBeEditable()
