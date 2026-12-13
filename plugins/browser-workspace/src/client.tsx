@@ -1293,7 +1293,7 @@ function AppUpdate({ banner = false }: { banner?: boolean }) {
         {zh ? '检查更新' : 'Check for updates'}
       </Button>
   const status = <div role="status" style={note(phase === 'failed' || phase === 'saveFailed')}>{updateText[phase]}</div>
-  if (!banner) return <Row last heading={(zh ? '浏览器版本 ' : 'Browser build ') + build} description={<>
+  if (!banner) return <Row last heading={`DSH Anywhere ${build}`} description={<>
     {available && <div style={title}>{zh ? '待启用版本 ' : 'Ready to use '}{available}</div>}
     {status}
   </>}>{action}</Row>
