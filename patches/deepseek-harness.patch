@@ -1357,3 +1357,16 @@ index 13e10fe28b..81c9fa61b7 100644
    if (target === undefined) return null
    return (
      <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
+diff --git a/packages/client/ui-session-panel/src/client/ProjectRow.tsx b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
+index f548a0f237..16badce5db 100644
+--- a/packages/client/ui-session-panel/src/client/ProjectRow.tsx
++++ b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
+@@ -27,7 +27,7 @@ export function ProjectRow({
+   const home = useHost(facts => facts.home)
+   const { getTriggerProps } = useContextMenu()
+   const path = current ?? createdIn ?? workspacePath
+-  if (path === undefined) return null
++  if (path === undefined || (createdIn ?? path).startsWith('/root/.dsh/ssh-workspaces/')) return null
+   const shown = abbreviateHomePath(path, home)
+   const { directory, name } = pathPartsOf(shown)
+   const parent = ROOT.test(directory) ? directory : directory.replace(/[/\\]+$/, '')

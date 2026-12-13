@@ -14,7 +14,7 @@
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -154,7 +154,7 @@ const T = zh
       export: '导出工作区', exportDesc: '把一个工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '导出', noWorkspaces: '没有可导出的工作区',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
-      openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copiedSignIn: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
+      openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copied: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
       menuUpload: '上传文件到此处', menuDownload: '下载为 ZIP', menuUploaded: (n: number) => `已上传 ${String(n)} 个文件`, menuOutside: '只能对工作区或浏览器存储中的文件夹操作',
       network: '网络', hosts: '主机', data: '数据',
@@ -242,7 +242,7 @@ const T = zh
       export: 'Export workspace', exportDesc: 'Download a workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Export', noWorkspaces: 'No workspaces to export',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
-      openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copiedSignIn: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
+      openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copied: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
       menuUpload: 'Upload files here', menuDownload: 'Download as ZIP', menuUploaded: (n: number) => `Uploaded ${String(n)} file(s)`, menuOutside: 'Only folders in workspaces or browser storage are supported',
       network: 'Network', hosts: 'Hosts', data: 'Data',
@@ -1127,7 +1127,7 @@ function FinishSignInModal() {
                   setCopied(true)
                   setTimeout(() => { setCopied(false) }, 2000)
                 }).catch(() => {})
-              }}>{copied ? T.copiedSignIn : T.copySignIn}</Button>
+              }}>{copied ? T.copied : T.copySignIn}</Button>
             </>
           : <div style={{ ...note(false) }}>{T.preparingSignIn}</div>}
       </div>
@@ -1512,45 +1512,19 @@ interface ComposerBlocks {
   storeFor(id: string): { getSnapshot(): { reason: string } | undefined }
 }
 
-function SshWorkspace({ session, path, blank, blocks }: { session: string; path: string; blank: boolean; blocks: ComposerBlocks }) {
+function useSshBinding(path: string, open: boolean) {
   const ssh = api()!.remoteHosts!
   const [target] = useState(() => ssh.binding(path))
-  const [folder, setFolder] = useState<{ path: string[]; items: string[] } | null>(null)
-  const [terminal, setTerminal] = useState(false)
-  const [hosts, setHosts] = useState<RemoteHostConfig[]>([])
-  const [editor, setEditor] = useState<HostFormDraft | null>(null)
-  const [stale, setStale] = useState(false)
-  const [missingSecret, setMissingSecret] = useState(false)
-  const [open, setOpen] = useState(false)
-  const [output, setOutput] = useState('')
-  const [controller, setController] = useState<AbortController | null>(null)
-  const { busy, message, run } = useAction()
-  useEffect(() => () => controller?.abort(), [controller])
-  const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
-  const current = hosts.find(h => h.id === target?.id)
-  const unavailable = zh ? '主机已删除或配置已更改' : 'Host deleted or configuration changed'
-  const credentials = zh ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.'
-  const label = target ? 'SSH · ' + (current?.label ?? (zh ? '主机不可用' : 'Unavailable')) + ' · ' + target.cwd : unavailable
-  const reason = !target || stale ? unavailable : missingSecret ? credentials : undefined
-  useEffect(() => {
-    if (!reason) return
-    const block = { reason }
-    blocks.set(session, block)
-    return () => {
-      if (blocks.storeFor(session).getSnapshot() === block) blocks.set(session, undefined)
-    }
-  }, [blocks, session, reason])
+  const [state, setState] = useState({ current: undefined as RemoteHostConfig | undefined, stale: false, missingSecret: false })
   useEffect(() => {
     let active = true
     const refresh = async () => {
       const list = await ssh.list()
       const host = list.find(h => h.id === target?.id)
-      const valid = !target || await ssh.target(path).then(() => true, () => false)
+      const valid = !!host && await ssh.target(path).then(() => true, () => false)
       const missing = !!host && host.authMethod !== 'tailscale' && !await ssh.credentialScope(host.id)
       if (active) {
-        setHosts(list)
-        setStale(!valid)
-        setMissingSecret(missing)
+        setState({ current: valid ? host : undefined, stale: !valid, missingSecret: missing })
       }
     }
     void refresh()
@@ -1560,6 +1534,57 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
       window.removeEventListener('dsh-browser:hosts-changed', refresh)
     }
   }, [path, target, open])
+  return { target, ...state }
+}
+
+function SshEnvironment({ path }: { path: string }) {
+  const { target, current, stale } = useSshBinding(path, false)
+  const { copied, onCopy } = useClipboardCopy(target?.cwd ?? '')
+  const copy = copied ? T.copied : zh ? '复制远程目录' : 'Copy remote directory'
+  const name = stale || !target ? unavailableHost : current?.label ?? target.label
+  return <div data-session-panel-row="">
+    <span data-row-part="body">
+      <span data-row-part="icon" aria-hidden="true"><IconTerminalOutlineRegular size={16} /></span>
+      <span data-row-part="lines">
+        <span data-row-part="content" title={name}>SSH · {name}</span>
+        {target && <span data-row-part="detail" title={target.cwd}>{target.cwd}</span>}
+      </span>
+    </span>
+    {current && <span data-row-part="trailing">
+      <Tooltip label={copy} side="left" portal>
+        <button type="button" aria-label={copy} onClick={onCopy}
+          style={{ background: 'none', color: 'inherit', border: 0, display: 'flex', padding: 5, cursor: 'pointer' }}>
+          {copied ? <IconCheckOutlineRegular size={16} /> : <IconCopyOutlineRegular size={16} />}
+        </button>
+      </Tooltip>
+    </span>}
+  </div>
+}
+
+function SshWorkspace({ session, path, blank, blocks }: { session: string; path: string; blank: boolean; blocks: ComposerBlocks }) {
+  const ssh = api()!.remoteHosts!
+  const [folder, setFolder] = useState<{ path: string[]; items: string[] } | null>(null)
+  const [terminal, setTerminal] = useState(false)
+  const [editor, setEditor] = useState<HostFormDraft | null>(null)
+  const [open, setOpen] = useState(false)
+  const [output, setOutput] = useState('')
+  const [controller, setController] = useState<AbortController | null>(null)
+  const { busy, message, run } = useAction()
+  useEffect(() => () => controller?.abort(), [controller])
+  const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
+  const { target, current, stale, missingSecret } = useSshBinding(path, open)
+  const unavailable = zh ? '主机已删除或配置已更改' : 'Host deleted or configuration changed'
+  const credentials = zh ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.'
+  const label = target ? 'SSH · ' + (stale ? unavailableHost : current?.label ?? target.label) + ' · ' + target.cwd : unavailable
+  const reason = !target || stale ? unavailable : missingSecret ? credentials : undefined
+  useEffect(() => {
+    if (!reason) return
+    const block = { reason }
+    blocks.set(session, block)
+    return () => {
+      if (blocks.storeFor(session).getSnapshot() === block) blocks.set(session, undefined)
+    }
+  }, [blocks, session, reason])
   const edit = (host: RemoteHostConfig) => setEditor(emptyDraft({ ...host, port: String(host.port) }))
   const quote = (path: string[]) => "'./" + path.join('/').replaceAll("'", "'\\''") + "'"
   const browse = (path: string[]) => execute("cd " + quote(path) + " || exit 1\n"
@@ -1624,7 +1649,7 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
         <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '32vh', overflow: 'auto' }}>{output}</pre>
       </>}
     </Modal>
-    {editor && <HostEditor initial={editor} existing={hosts.find(h => h.id === editor.id)}
+    {editor && <HostEditor initial={editor} existing={current}
       close={() => setEditor(null)} saved={() => setEditor(null)} />}
   </>
 }
@@ -1697,6 +1722,12 @@ export function apply(ctx: Context): void {
     name: 'settings.general.group.updates.item', id: 'browser-update', order: 110,
   }, AppUpdate))
 
+  slots.inject('conversation.session.panel.environment.row', () => slots.register({
+    name: 'conversation.session.panel.environment.row', id: 'browser-ssh-target', order: 0,
+  }, ({ sessionId, useSessions }: TaskDraftProps) => {
+    const path = useSessions(s => s.byId[sessionId]?.cwd)
+    return path && isSshWorkspace(path) ? <SshEnvironment key={path} path={path} /> : null
+  }))
   slots.inject('conversation.input.left', () => slots.register({
     name: 'conversation.input.left', id: 'browser-ssh-workspace',
   }, ({ sessionId, useSessions }: TaskDraftProps) => {

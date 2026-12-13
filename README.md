@@ -57,7 +57,7 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 - **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. The VM starts only when needed. Check its status in **Settings → Hosts**.
 - **SSH** uses a saved host or one you add in the workspace picker. Manage SSH connections in **Settings → Hosts**. Check the fingerprint against a trusted record. Model commands require individual approval. They run with the remote account's permissions and can access files outside the chosen directory. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
-In the **Session panel**, select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
+In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
 
 Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
 
