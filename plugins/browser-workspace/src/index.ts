@@ -3,11 +3,13 @@ import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { execute } from '@dsh-browser/ssh-tool'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
+import type {} from '@deepseek-ai/dsh-session-projection-cache'
+import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 
 export const name = 'dsh-browser-workspace'
-export const inject = ['systemPrompt', 'tools']
+export const inject = ['systemPrompt', 'tools', 'sessionProjectionCache']
 
 function quote(text: string): string {
   if (text.includes('\0')) throw new Error('NUL is not supported by the shell')
@@ -70,6 +72,12 @@ class SshTools extends NativeToolRegistry {
 }
 
 export function apply(ctx: Context): void {
+  // A tab can close before the first periodic checkpoint. A stale blank row hides the saved conversation.
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'session/title' || (event.type === 'turn/start' && event.data.turn === 1)) {
+      void ctx.sessionProjectionCache.write(session).catch(error => ctx.logger.warn('Could not save session list entry', error))
+    }
+  })
   ctx.on('agent/created', ({ agent }) => {
     if (isSshWorkspace(agent.session.header.cwd)) agent.ctx.tools.setRoot(new SshTools())
   })

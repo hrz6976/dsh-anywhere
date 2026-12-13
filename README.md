@@ -59,6 +59,10 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 
 In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
 
+If a tab closes during a turn, **Session recovery** lets you choose which tasks to continue when you return. Continuing sends a new model request and may incur charges. Choosing **Don't continue** keeps saved history. Check any work already done before repeating it. Terminal processes are not restored, and SSH commands still require approval.
+
+New browser profiles enable this prompt by default. Existing profiles keep their plugin selection. To change it, open **Plugins → Experimental plugins → More → Session auto-resume**.
+
 Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
 
 ### 3. Install as an App (PWA)

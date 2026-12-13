@@ -26,6 +26,7 @@ interface BrowserApiWindow {
       setSecret(id: string, secret: { password: string }): Promise<unknown>
     }
     vmStatus(): Promise<{ running: boolean }>
+    flush(): Promise<unknown>
     vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
     writeFile(path: string, bytes: Uint8Array): Promise<unknown>
     exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
@@ -227,6 +228,26 @@ test('boot', async ({ page }) => {
   const status = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.storageStatus())
   expect(status.backend).toBe('opfs')
   expect(wheelRequests).toEqual([])
+})
+
+test('session recovery respects a disabled plugin after reload', async ({ page }) => {
+  await onboard(page, 'chat')
+  const recovery = page.getByRole('switch', { name: /会话续跑/ })
+  const plugins = async () => {
+    const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
+    if (await sidebar.isVisible()) await sidebar.click()
+    await page.getByText('插件', { exact: true }).first().click()
+    await page.locator('[data-plugin-group="extensions"]').getByRole('button', { name: '更多' }).click()
+  }
+  await plugins()
+  await expect(recovery).toBeChecked()
+  await recovery.click()
+  await expect(recovery).not.toBeChecked()
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  await plugins()
+  await expect(recovery).not.toBeChecked()
 })
 
 test('PWA installs updates in the background and reloads only on request', async ({ page, context, baseURL }) => {
@@ -805,6 +826,60 @@ test.describe('chrome-only', () => {
     } finally {
       server?.close()
       await relay?.close()
+    }
+  })
+
+  for (const decision of ['continue', 'dismiss']) test(`interrupted SSH task waits for a decision: ${decision}`, async ({ page }) => {
+    const server = await startMockRemoteHost()
+    const relay = await startLoopbackWispServer()
+    try {
+      const calls: string[][] = []
+      const results = await mockModel(page, [
+        [{ type: 'tool_use', id: 'before', name: 'bash', input: { command: 'ls -A' } }],
+        [{ type: 'tool_use', id: 'after', name: 'bash', input: { command: 'pwd -P' } }],
+        [{ type: 'text', text: 'resumed after approval' }],
+      ], calls)
+      await onboard(page, 'chat')
+      await selectSshDemo(page, relay.url, server.info)
+      await send(page, 'inspect the remote workspace')
+      const approval = page.getByRole('dialog', { name: '允许远程命令？' })
+      await expect(approval).toContainText('ls -A')
+      const flush = () => page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+      if (decision === 'continue') {
+        // Simulate a tab open longer than the settle interval, when upstream would auto-send.
+        const path = '/root/.dsh/storages/session_auto_resume.json'
+        const state = JSON.parse((await readText(page, path))!) as { global: { settled: boolean } }
+        state.global.settled = true
+        await page.evaluate(({ path, state }) => (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+          .writeFile(path, new TextEncoder().encode(JSON.stringify(state))), { path, state })
+      }
+      await flush()
+      await page.reload()
+      const recovery = page.getByRole('region', { name: '会话恢复' })
+      await expect(recovery).toContainText('可能产生费用')
+      await expect(approval).toHaveCount(0)
+      expect(calls).toHaveLength(1)
+      if (decision === 'dismiss') {
+        await recovery.getByRole('button', { name: '全部不继续' }).click()
+        await expect(recovery).toBeHidden()
+        await flush()
+        await page.reload()
+        await page.getByRole('treeitem', { name: /Title/ }).click()
+        await expect(page.getByText('inspect the remote workspace', { exact: true }).first()).toBeVisible()
+        await expect(recovery).toHaveCount(0)
+        expect(calls).toHaveLength(1)
+      } else {
+        await recovery.getByRole('button', { name: /继续所选/ }).click()
+        await expect(approval).toContainText('pwd')
+        await expect(approval).toContainText(`alice@127.0.0.1:${server.info.sshPort} · /srv/demo project`)
+        expect(calls).toHaveLength(2)
+        await approval.getByRole('button', { name: '允许一次' }).click()
+        await expect(page.getByText('resumed after approval', { exact: true }).first()).toBeVisible()
+        expect(results.find(r => r.id === 'after')?.text).toContain('/srv/demo project')
+      }
+    } finally {
+      server.close()
+      await relay.close()
     }
   })
 
