@@ -65,7 +65,9 @@ Saved Tailscale and EasyTier networks reconnect at launch by default. Logging ou
 - **Chrome / Edge**: Click the **Install** icon in the address bar.
 - **iOS / iPadOS Safari**: Tap **Share → Add to Home Screen**.
 
-The browser tab and installed app check for updates on launch, when you return to the app or reconnect, and every 15 minutes while visible. Updates download in the background. Once the new build is ready, choose **Reload now** to save local state and load it, or **Later** to keep working until the next reload or launch. Finish running tasks and terminal sessions before reloading.
+The browser tab and installed app check for updates on launch, when you return to the app or reconnect, and every 15 minutes while visible. Updates download in the background. Once the new build is ready, choose **Reload now** to save local state and load it, or **Later** to keep working until the next reload or launch.
+
+If any session in this tab is running or waiting for input, **Reload now** asks for confirmation. Cancel to let the work finish. Close standalone terminals yourself before reloading. They disconnect even when all sessions are idle.
 
 Open **Settings → General → Version and updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
 

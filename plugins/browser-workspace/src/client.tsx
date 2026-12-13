@@ -14,6 +14,7 @@
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
+import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
@@ -1281,14 +1282,39 @@ const updateText = zh ? {
   saveFailed: 'Couldn’t save local data. Reload canceled. Please retry.',
 }
 
-function AppUpdate({ banner = false }: { banner?: boolean }) {
+function ReloadUpdate({ useSessionStatus, saving }: { useSessionStatus: UseSessionStatus; saving: boolean }) {
+  const updates = api()!.updates
+  const busy = useSessionStatus(sessions => {
+    let count = 0
+    for (const status of sessions.values()) if (status.running || status.pendingInteraction) count++
+    return count
+  })
+  const [confirm, setConfirm] = useState(false)
+  useEffect(() => {
+    if (!busy || saving) setConfirm(false)
+  }, [busy, saving])
+  return <>
+    <Button variant="primary" disabled={saving} onClick={() => busy ? setConfirm(true) : void updates.reload()}>
+      {saving ? T.working : zh ? '立即重载' : 'Reload now'}
+    </Button>
+    <Modal open={confirm} tone="warning" title={zh ? '中断任务并重载？' : 'Interrupt tasks and reload?'}
+      closeLabel={T.close} onClose={() => setConfirm(false)}
+      description={zh
+        ? `${busy} 个会话正在运行或等待你的操作。现在重载会中断这些任务并断开终端连接。`
+        : `${busy} ${busy === 1 ? 'session is' : 'sessions are'} running or waiting for your input. Reloading interrupts these tasks and disconnects terminals.`}
+      footer={<>
+        <Button variant="outline" onClick={() => setConfirm(false)}>{T.cancel}</Button>
+        <Button variant="primary" disabled={saving} onClick={updates.reload}>{zh ? '仍要重载' : 'Reload anyway'}</Button>
+      </>} />
+  </>
+}
+
+function AppUpdate({ useSessionStatus, banner = false }: { useSessionStatus: UseSessionStatus; banner?: boolean }) {
   const updates = api()!.updates
   const { phase, build, available, dismissed } = useSyncExternalStore(updates.subscribe, updates.getSnapshot)
   const saving = phase === 'reloading'
   const action = available
-    ? <Button variant="primary" disabled={saving} onClick={updates.reload}>
-        {saving ? T.working : zh ? '立即重载' : 'Reload now'}
-      </Button>
+    ? <ReloadUpdate useSessionStatus={useSessionStatus} saving={saving} />
     : phase !== 'unsupported' && <Button variant="outline" disabled={phase === 'checking' || phase === 'installing'} onClick={updates.check}>
         {zh ? '检查更新' : 'Check for updates'}
       </Button>
@@ -1747,7 +1773,7 @@ export function apply(ctx: Context): void {
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-linux-download' }, LinuxDownloadProgress)
-    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-update' }, () => <AppUpdate banner />)
+    yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-update' }, ({ useSessionStatus }) => <AppUpdate banner useSessionStatus={useSessionStatus} />)
   })
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)

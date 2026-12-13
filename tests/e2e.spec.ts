@@ -627,6 +627,44 @@ test('persistence', async ({ page }) => {
 test.describe('chrome-only', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit does not route Worker fetches through page.route')
 
+  test('PWA asks before interrupting a turn from the banner and settings', async ({ page }) => {
+    await mockModel(page, [[{ type: 'text', text: 'finished after cancel' }]])
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<void>()
+    await page.route('https://api.deepseek.com/**/messages', async route => {
+      if (route.request().postDataJSON()?.tools?.length) {
+        started.resolve()
+        await reply.promise
+      }
+      await route.fallback()
+    })
+    await onboard(page, 'chat')
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    await send(page, 'keep this running')
+    await started.promise
+    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
+      source: navigator.serviceWorker.controller, data: { type: 'dsh:build', build: '222222222222' },
+    })))
+    const notice = page.getByRole('region', { name: '有新版本可用' })
+    const prompt = page.getByRole('dialog', { name: '中断任务并重载？' })
+    try {
+      await notice.getByRole('button', { name: '立即重载' }).click()
+      await expect(prompt).toContainText('1 个会话')
+      await prompt.getByRole('button', { name: '取消' }).click()
+      await notice.getByRole('button', { name: '稍后' }).click()
+      await page.getByText('更多').last().click()
+      await page.getByText('设置', { exact: true }).click()
+      const updates = page.getByRole('region', { name: '版本与更新' })
+      await updates.getByRole('button', { name: '立即重载' }).click()
+      await expect(prompt.getByRole('button', { name: '仍要重载' })).toBeVisible()
+    } finally {
+      reply.resolve()
+    }
+    await expect(prompt).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('finished after cancel', { exact: true }).first()).toBeVisible()
+  })
+
   test('default Chat sends two turns, restores history and opens settings without optional runtimes', async ({ context, page }) => {
     const optional: string[] = []
     context.on('request', req => {
