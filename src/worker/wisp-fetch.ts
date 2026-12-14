@@ -44,24 +44,26 @@ function raceSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined, onA
   })
 }
 
-function bindStreamAbort(res: Response, signal: AbortSignal | undefined): Response {
-  if (signal === undefined || res.body === null) return res
-  if (signal.aborted) {
+function bindStream(res: Response, signal: AbortSignal | undefined, release: (reusable: boolean) => void): Response {
+  if (res.body === null) {
+    release(true)
+    return res
+  }
+  if (signal?.aborted) {
     void res.body.cancel(abortReason(signal)).catch(() => {})
     throw abortReason(signal)
   }
   const reader = res.body.getReader()
   let onAbort: (() => void) | null = null
-  const cleanup = () => {
-    if (onAbort !== null) {
-      signal.removeEventListener('abort', onAbort)
-      onAbort = null
-    }
+  const cleanup = (reusable: boolean) => {
+    if (onAbort !== null) signal?.removeEventListener('abort', onAbort)
+    release(reusable)
   }
   const wrapped = new ReadableStream<Uint8Array>({
     start(controller) {
+      if (!signal) return
       onAbort = () => {
-        cleanup()
+        cleanup(false)
         controller.error(abortReason(signal))
         void reader.cancel(abortReason(signal)).catch(() => {})
       }
@@ -71,18 +73,18 @@ function bindStreamAbort(res: Response, signal: AbortSignal | undefined): Respon
       try {
         const { done, value } = await reader.read()
         if (done) {
-          cleanup()
+          cleanup(true)
           controller.close()
           return
         }
         controller.enqueue(value)
       } catch (err) {
-        cleanup()
+        cleanup(false)
         throw err
       }
     },
     async cancel(reason) {
-      cleanup()
+      cleanup(false)
       await reader.cancel(reason).catch(() => {})
     },
   })
@@ -107,26 +109,13 @@ function ensureEpoxyWasm(loadWasm: () => InitInput | Promise<InitInput>): Promis
   return wasmInitPromise
 }
 
-export function createWispTransport(options: WispOptions) {
-  const { loadWasm } = options
-  let currentWispUrl = options.wispUrl
-  let client: EpoxyClient | null = null
-  let wsAlive = false
+function createConnection(targetUrl: string) {
   let activeSocket: WebSocket | null = null
-
-  function resetClient(): void {
-    wsAlive = false
-    try { activeSocket?.close() } catch { /* ignore */ }
-    activeSocket = null
-    if (client !== null) {
-      try { client.free() } catch { /* ignore */ }
-      client = null
-    }
-  }
+  let disposed = false
 
   function openWispTransport(retryHandshake = true): Promise<{ read: ReadableStream<ArrayBuffer>; write: WritableStream<Uint8Array> }> {
-    const targetUrl = currentWispUrl
     return new Promise((resolve, reject) => {
+      if (disposed) throw new Error('Wisp connection closed')
       const ws = new WebSocket(targetUrl)
       ws.binaryType = 'arraybuffer'
       activeSocket = ws
@@ -145,33 +134,26 @@ export function createWispTransport(options: WispOptions) {
         failHandshake('Wisp WebSocket handshake timed out')
       }, WISP_HANDSHAKE_TIMEOUT_MS)
 
+      const close = () => {
+        try { ws.close() } catch { /* ignore */ }
+      }
       const read = new ReadableStream<ArrayBuffer>({
         start(c) { readCtrl = c },
-        cancel() {
-          if (activeSocket === ws) wsAlive = false
-          try { ws.close() } catch { /* ignore */ }
-        },
+        cancel: close,
       })
       const write = new WritableStream<Uint8Array>({
         write(chunk) {
           if (ws.readyState !== WebSocket.OPEN) throw new Error('Wisp WebSocket is not open')
           ws.send(chunk as Uint8Array<ArrayBuffer>)
         },
-        close() {
-          if (activeSocket === ws) wsAlive = false
-          try { ws.close() } catch { /* ignore */ }
-        },
-        abort() {
-          if (activeSocket === ws) wsAlive = false
-          try { ws.close() } catch { /* ignore */ }
-        },
+        close,
+        abort: close,
       })
 
       ws.addEventListener('open', () => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        wsAlive = true
         resolve({ read, write })
       })
       ws.addEventListener('message', (ev: MessageEvent) => {
@@ -181,26 +163,55 @@ export function createWispTransport(options: WispOptions) {
       })
       const handleDisconnect = (reason: string) => {
         clearTimeout(timer)
-        if (activeSocket === ws) wsAlive = false
         try { readCtrl?.close() } catch { /* already closed */ }
         failHandshake(reason)
+        if (activeSocket === ws) activeSocket = null
       }
       ws.addEventListener('close', () => { handleDisconnect('Wisp WebSocket closed during handshake') })
       ws.addEventListener('error', () => { handleDisconnect('Wisp WebSocket handshake failed') })
     })
   }
 
-  function getOrCreateClient(): EpoxyClient {
-    if (client !== null && wsAlive) return client
-    if (client !== null) {
-      try { client.free() } catch { /* ignore */ }
-      client = null
-    }
-    const clientOpts = new EpoxyClientOptions()
-    clientOpts.wisp_v2 = false
-    clientOpts.udp_extension_required = false
-    client = new EpoxyClient(() => openWispTransport(), clientOpts)
-    return client
+  const clientOpts = new EpoxyClientOptions()
+  clientOpts.wisp_v2 = false
+  clientOpts.udp_extension_required = false
+  const client = new EpoxyClient(() => openWispTransport(), clientOpts)
+  let pending = false
+  return {
+    async fetch(url: string, init: object) {
+      pending = true
+      try {
+        return await client.fetch(url, init)
+      } finally {
+        pending = false
+        if (disposed) client.free()
+      }
+    },
+    get open() { return activeSocket?.readyState === WebSocket.OPEN },
+    dispose() {
+      disposed = true
+      try { activeSocket?.close() } catch { /* ignore */ }
+      activeSocket = null
+      // A pending fetch borrows the Wasm client until the socket close reaches Epoxy.
+      if (!pending) client.free()
+    },
+  }
+}
+
+export function createWispTransport(options: WispOptions) {
+  const { loadWasm } = options
+  let currentWispUrl = options.wispUrl
+  // Concurrent TLS handshakes can stall on Epoxy's custom stream transport.
+  // Give each live response its own connection and keep one idle for sequential requests.
+  type Connection = ReturnType<typeof createConnection>
+  const active = new Set<Connection>()
+  let idle: Connection | null = null
+
+  function reset(): void {
+    idle?.dispose()
+    idle = null
+    for (const connection of active) connection.dispose()
+    active.clear()
   }
 
   async function fetchViaWisp(
@@ -249,15 +260,33 @@ export function createWispTransport(options: WispOptions) {
       ...(body !== undefined ? { body } : {}),
     }
 
-    const raw = getOrCreateClient().fetch(url.href, epoxyOpts)
-    const res = await raceSignal(raw, signal, () => {
-      void raw.then(r => r.body?.cancel()).catch(() => {})
-    })
-    if (redirect === 'error' && res.status >= 300 && res.status < 400) {
-      await res.body?.cancel()
-      throw new TypeError('Unexpected redirect')
+    if (signal?.aborted) throw abortReason(signal)
+    if (idle && !idle.open) {
+      idle.dispose()
+      idle = null
     }
-    return bindStreamAbort(res, signal)
+    const connection = idle ?? createConnection(currentWispUrl)
+    idle = null
+    active.add(connection)
+    const release = (reusable: boolean) => {
+      if (!active.delete(connection)) return
+      if (reusable && connection.open && !idle) idle = connection
+      else connection.dispose()
+    }
+    try {
+      const raw = connection.fetch(url.href, epoxyOpts)
+      const res = await raceSignal(raw, signal, () => {
+        void raw.then(r => r.body?.cancel()).catch(() => {})
+      })
+      if (redirect === 'error' && res.status >= 300 && res.status < 400) {
+        await res.body?.cancel()
+        throw new TypeError('Unexpected redirect')
+      }
+      return bindStream(res, signal, release)
+    } catch (error) {
+      release(false)
+      throw error
+    }
   }
 
   return {
@@ -265,8 +294,8 @@ export function createWispTransport(options: WispOptions) {
     setWispUrl(nextUrl: string) {
       if (nextUrl === currentWispUrl) return
       currentWispUrl = nextUrl
-      resetClient()
+      reset()
     },
-    dispose: resetClient,
+    dispose: reset,
   }
 }

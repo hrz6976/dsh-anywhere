@@ -11,6 +11,7 @@
  * - `redirect: 'manual'` (including `opaqueredirect` fallback), `redirect: 'error'`, `redirect: 'follow'`,
  *   mid-stream `AbortSignal` cancellation, and dropped WebSocket auto-reconnect all work cleanly.
  */
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -57,6 +58,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
 
   beforeAll(async () => {
     upstreamServer = createServer((req, res) => {
+      if (req.url === '/pending') return // Hold response headers until the client disconnects.
       if (req.url === '/v1/messages') {
         const chunks: Buffer[] = []
         req.on('data', (c: Buffer) => chunks.push(c))
@@ -204,6 +206,62 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
       expect(nativeAttempts).toBe(1)
       expect(fallbackFailure).toMatch(/native preflight failed/)
     } finally {
+      ctrl.dispose()
+    }
+  })
+
+  it('settles both HTTPS requests when chat and title generation start together', async () => {
+    const ctrl = createWispTransport({
+      wispUrl: `ws://127.0.0.1:${String(wispPort)}/_relay/wisp/`,
+      loadWasm: () => epoxyWasmBytes,
+    })
+    // This plain HTTP server rejects a TLS ClientHello. Both handshakes must reach it
+    // and fail promptly, without a real certificate, credentials, or external network.
+    let connections = 0
+    const count = () => { connections++ }
+    upstreamServer.on('connection', count)
+    try {
+      const signal = AbortSignal.timeout(3000)
+      const url = `https://model.example.test:${String(upstreamPort)}/v1/messages`
+      const results = await Promise.allSettled(['chat', 'title'].map(body =>
+        ctrl.fetch(url, { method: 'POST', body, signal })))
+      expect(signal.aborted).toBe(false)
+      expect(connections).toBe(2)
+      expect(results.map(r => r.status)).toEqual(['rejected', 'rejected'])
+    } finally {
+      upstreamServer.off('connection', count)
+      ctrl.dispose()
+    }
+  })
+
+  it('keeps other POSTs independent of a pending request and reuses the idle socket', async () => {
+    const ctrl = createWispTransport({
+      wispUrl: `ws://127.0.0.1:${String(wispPort)}/_relay/wisp/`,
+      loadWasm: () => epoxyWasmBytes,
+    })
+    const origin = `http://model.example.test:${String(upstreamPort)}`
+    const abort = new AbortController()
+    let upgrades = 0
+    const count = () => { upgrades++ }
+    wispHttpServer.on('upgrade', count)
+    try {
+      const signal = AbortSignal.timeout(3000)
+      const started = once(upstreamServer, 'request', { signal })
+      const pending = ctrl.fetch(`${origin}/pending`, { method: 'POST', signal: abort.signal })
+      const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      await started
+      const post = (body: string) => ctrl.fetch(`${origin}/v1/messages`, { method: 'POST', body, signal })
+      const title = await post('title')
+      expect(title.headers.get('x-seen-body')).toBe('title')
+      abort.abort()
+      await cancelled
+      expect(await title.text()).toContain('wisp')
+      const next = await post('next')
+      expect(next.headers.get('x-seen-body')).toBe('next')
+      expect(await next.text()).toContain('wisp')
+      expect(upgrades).toBe(2)
+    } finally {
+      wispHttpServer.off('upgrade', count)
       ctrl.dispose()
     }
   })
