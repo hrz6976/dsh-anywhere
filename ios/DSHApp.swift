@@ -7,7 +7,11 @@ struct DSHApp: App {
     // OPFS and IndexedDB are scoped to the origin, including the port.
     static let home: URL? = {
         guard let root = Bundle.main.url(forResource: "dist", withExtension: nil) else { return nil }
+        #if VM_PROFILE
+        let address = VMProfile.enabled ? "127.0.0.1:47322" : "127.0.0.1:47321"
+        #else
         let address = "127.0.0.1:47321"
+        #endif
         var path = Array(root.path.utf8CString)
         var host = Array(address.utf8CString)
         var secret = Array(launchSecret.utf8CString)
@@ -114,7 +118,12 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloa
         }
     }
 
-    #if DEBUG
+    #if VM_PROFILE
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard VMProfile.enabled else { return }
+        Task { await VMProfile.run(webView) }
+    }
+    #elseif DEBUG
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard CommandLine.arguments.contains("--check-runtime") else { return }
         Task {

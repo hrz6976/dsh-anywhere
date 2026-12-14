@@ -21,6 +21,7 @@
 			isa = PBXGroup;
 			children = (
 				11AD44000000000000000005 /* DSHApp.swift */,
+				11AD44000000000000000016 /* VMProfile.swift */,
 				11AD44000000000000000006 /* Assets.xcassets */,
 				11AD44000000000000000007 /* dist */,
 				11AD44000000000000000008 /* Info.plist */,
@@ -47,6 +48,8 @@
 			productType = "com.apple.product-type.application";
 		};
 		11AD44000000000000000005 /* DSHApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSHApp.swift; sourceTree = "<group>"; };
+		11AD44000000000000000016 /* VMProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VMProfile.swift; sourceTree = "<group>"; };
+		11AD44000000000000000017 /* VMProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000016; };
 		11AD44000000000000000006 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		11AD44000000000000000007 /* dist */ = {isa = PBXFileReference; lastKnownFileType = folder; path = dist; sourceTree = "<group>"; };
 		11AD44000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -57,7 +60,7 @@
 		11AD4400000000000000000D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (11AD4400000000000000000A);
+			files = (11AD4400000000000000000A, 11AD44000000000000000017);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		11AD4400000000000000000E /* Resources */ = {

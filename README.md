@@ -159,6 +159,8 @@ To check a Debug build, add `--check-runtime` to the scheme’s launch arguments
 
 For layout checks, open **Settings → Hosts** on an iPhone with a Dynamic Island. Check that the title and close button sit below the status bar. Rotate with the keyboard open in both **Add host** and the chat composer. The form should scroll to its actions and the send button should stay visible. Dismiss the keyboard and check that the page fills the safe area again.
 
+See [Profiling the iPhone app](ios/Profiling.md) to measure CPU, wakeups, memory, VM startup, hashing cost and frame timing on a physical device.
+
 ---
 
 <details>
