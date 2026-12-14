@@ -1,5 +1,6 @@
 /** Harness always runs in this browser. Optional SSH sessions only carry remote work. */
 import '../shared/polyfills.ts'
+import { INSTANCE_KEY } from '../shared/dsh-instances.ts'
 import {
   chooseWorkerHostSource,
   connectWorkerHost,
@@ -285,6 +286,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     onEvent: ctrl.onEvent,
     resetStorage: async () => {
       await (await getRemoteHostStore()).clearAll()
+      localStorage.removeItem(INSTANCE_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
       setMeshStopped('tailscale', false)
       setMeshStopped('easytier', false)

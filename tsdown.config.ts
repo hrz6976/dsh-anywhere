@@ -267,15 +267,16 @@ export default defineConfig([
     fixedExtension: false,
     dts: false,
     clean: false,
-    deps: { neverBundle: pluginExternal },
+    deps: { neverBundle: pluginExternal, alwaysBundle: ['qr/dom.js'] },
     outputOptions: { codeSplitting: false },
     onSuccess() {
       const cjsPath = join(PLUGIN_LIB, 'client.cjs')
       const clientCjs = readFileSync(cjsPath, 'utf8').replace(/\n?\/\/# sourceMappingURL=.*$/, '')
+      const qrLicense = readFileSync(join(PROJECT_ROOT, 'node_modules/qr/LICENSE-MIT'), 'utf8')
       rmSync(cjsPath)
       writeFileSync(
         join(PLUGIN_LIB, 'client.js'),
-        `window.__ModuleLoader__.load({id:${JSON.stringify(pluginManifest.name)},factory:require=>{var module={exports:{}};var exports=module.exports;${clientCjs}\nreturn module.exports}});\n`,
+        `/*! qr\n${qrLicense}*/\nwindow.__ModuleLoader__.load({id:${JSON.stringify(pluginManifest.name)},factory:require=>{var module={exports:{}};var exports=module.exports;${clientCjs}\nreturn module.exports}});\n`,
       )
     },
   },

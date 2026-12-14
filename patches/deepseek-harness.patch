@@ -1483,3 +1483,23 @@ index fa2d6d5ae5..c76cb76e20 100644
        return result.ok
      },
      openSession: (sessionId) => { ctx.uiWorkspace.openSession(sessionId) },
+diff --git a/packages/client/ui-settings-account/src/client/SignInDialog.tsx b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
+--- a/packages/client/ui-settings-account/src/client/SignInDialog.tsx
++++ b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
+@@ -61,6 +61,9 @@
+   }
+   const startSignIn = useCallback((): void => { void run(retry) }, [retry, run])
+   const title = error ? t('failureTitle') : active ? t('browserTitle') : expired ? t('timeoutTitle') : t('loginTitle')
++  const ConnectInstance = (globalThis as { __DSH_BROWSER__?: {
++    ConnectInstance?: import('react').ComponentType
++  } }).__DSH_BROWSER__?.ConnectInstance
+   return <Modal open headless title={title} onClose={dismiss} className={css.dialog as string}>
+     <div className={css.content}>
+       <div className={css.header}>
+@@ -86,5 +89,6 @@
+         {waiting ? <IconLoadingOutlineRegular className={css.spinner} /> : t(expired || error ? 'retry' : 'signIn')}
+       </Button>
+     </div>
++    {!active && ConnectInstance && <ConnectInstance />}
+   </Modal>
+ }

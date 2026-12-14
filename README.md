@@ -46,7 +46,16 @@ The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
 
 ## Quick Start
 
-### 1. Sign In or Add an API Key
+### 1. Connect to an existing instance or sign in locally
+
+Already running `dsh web`? Choose **Connect to a DSH instance** on the welcome screen. You can also open **DSH instances** in the sidebar or **Settings → Hosts → Manage instances**. The server has its own sessions, models and workspaces. You can keep your Anywhere draft open and skip local sign-in.
+
+- Paste the server address and request pairing. On a signed-in device, open **Settings → Remote connection** on that server, match the code and approve. Approval grants full access to the instance. You can revoke a device there later.
+- Alternatively, paste a sign-in link or choose **QR image** to read a single-use login QR code locally. Check the destination before connecting. Prefer HTTPS and keep sign-in links private.
+- For another site, choose **Copy address** or **Copy sign-in link** and paste into a new tab’s address bar. Direct links from another site can return 403 or show a sign-in screen despite an existing login. **Connect** and **Open** launch a new tab directly where supported.
+- Your browser must be able to reach the server directly. Anywhere’s Wisp, Tailscale, EasyTier and SSH settings apply to the local runtime. Only the name and clean address are saved in this browser. Removing an instance just removes the bookmark.
+
+For a local Anywhere workspace, choose either sign-in method below.
 - **API Key**: Open **Settings** and paste your DeepSeek API key (`api.deepseek.com` works directly with no proxy needed).
 - **DeepSeek Account Sign-In**: Click Sign In → approve in the DeepSeek login tab → when it redirects to a `http://127.0.0.1:…/oauth/callback` page, copy that URL from the address bar and paste it into the **"Finish DeepSeek sign-in"** dialog.
 

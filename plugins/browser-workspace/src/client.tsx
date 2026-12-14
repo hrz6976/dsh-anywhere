@@ -12,6 +12,7 @@
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
+import { ConnectInstance } from './instances.tsx'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -1419,6 +1420,12 @@ function HostsSection() {
   return (
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.hosts}</h2>
+      <Group id="dsh-instances" label={zh ? 'DSH 实例' : 'DSH instances'}>
+        <Row last heading={zh ? '连接已有的 dsh web' : 'Connect to an existing dsh web server'}
+          description={zh ? '在新标签页使用目标实例的模型、会话和工作区。' : 'Use its models, sessions and workspaces in a new tab.'}>
+          <ConnectInstance placement="settings" />
+        </Row>
+      </Group>
       <Group id="remote-hosts" label={T.remoteGroup}><RemoteHostsGroup ts={ts} /></Group>
       <Group id="sandbox" label={T.sandboxGroup}><SandboxRow /></Group>
     </div>
@@ -1846,9 +1853,13 @@ export function apply(ctx: Context): void {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)
     yield slots.register({ name: 'shell.overlay', id: 'browser-activity-styles' }, BrowserActivityStyles)
   })
-  for (const name of ['sidebar.footer.action', 'conversation.input.dock']) {
-    slots.inject(name, () => slots.register({ name, id: 'browser-activity' }, BrowserActivity))
-  }
+  slots.inject('conversation.input.dock', () => slots.register({ name: 'conversation.input.dock', id: 'browser-activity' }, BrowserActivity))
+  slots.inject('sidebar.footer.action', () => slots.register({ name: 'sidebar.footer.action', id: 'browser-activity' },
+    ({ wide, useSessionStatus }: { wide: boolean; useSessionStatus: UseSessionStatus }) =>
+      <div style={{ width: '100%', minWidth: 0 }}>
+        <BrowserActivity useSessionStatus={useSessionStatus} />
+        <ConnectInstance placement={wide ? 'sidebar' : 'rail'} />
+      </div>))
   slots.inject('contextMenu.icon', function* () {
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.upload' }, IconUploadOutlineRegular)
     yield slots.register({ name: 'contextMenu.icon', key: 'dsh-browser.download' }, IconDownloadOutlineRegular)
@@ -1888,7 +1899,7 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser === undefined) return
-  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm })
+  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm, ConnectInstance })
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
     if (event.event === 'vm-asset') vmAssets.update(assets => { assets[event.asset] = event })
