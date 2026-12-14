@@ -720,26 +720,18 @@ test.describe('chrome-only', () => {
     expect(optional).toEqual([])
   })
 
-  test('a started Chat creates an unsent Standard draft without moving its history', async ({ page }) => {
-    await mockModel(page, [[{ type: 'text', text: 'context-for-task' }]])
+  test('a started Chat has no Agent task shortcut and a new session still offers Standard', async ({ page }) => {
+    await mockModel(page, [[{ type: 'text', text: 'chat response' }]])
     await onboard(page, 'chat')
     const permissions = page.getByRole('button', { name: /工作区内修改|仅可查看|完全权限/ })
     await expect(permissions).toHaveCount(0)
-    await send(page, 'chat-to-task')
-    await expect(page.getByText('context-for-task', { exact: true }).first()).toBeVisible()
-    const action = page.getByRole('button', { name: '新建 Agent 任务' })
-    await action.click()
-    const dialog = page.getByRole('dialog', { name: '新建 Agent 任务' })
-    await expect(dialog.getByLabel('执行环境')).toHaveCount(0)
-    await dialog.getByRole('button', { name: '取消' }).click()
-    await expect(action).toBeVisible()
-    await action.click()
-    await dialog.getByRole('textbox').fill('implement this in the selected project')
-    await dialog.getByRole('button', { name: '创建草稿' }).click()
-    await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+    await send(page, 'hello')
+    await expect(page.getByText('chat response', { exact: true }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: '新建 Agent 任务', exact: true })).toHaveCount(0)
+    await page.getByText('新会话', { exact: true }).first().click()
+    await selectStandard(page)
     await expect(permissions.first()).toBeVisible()
-    await expect(page.locator('[data-composer-input]')).toContainText('implement this in the selected project')
-    await expect(page.getByText('context-for-task', { exact: true })).toHaveCount(0)
+    await expect(page.locator('[data-composer-input]')).toBeEmpty()
   })
 
   test('turn', async ({ page }) => {
@@ -1054,27 +1046,24 @@ test.describe('chrome-only', () => {
     }
   })
 
-  test('Chat can draft an SSH task, verify a new host and cancel a running tool', async ({ page }) => {
+  test('a new Standard session after Chat preserves its draft when switching to SSH and can cancel a running tool', async ({ page }) => {
     const server = await startMockRemoteHost()
     const relay = await startLoopbackWispServer()
     try {
       const tools: string[][] = []
       await mockModel(page, [
-        [{ type: 'text', text: 'chat draft source' }],
+        [{ type: 'text', text: 'chat before SSH' }],
         [{ type: 'tool_use', name: 'bash', id: 'remote-wait', input: { command: 'wait-for-close' } }],
         [{ type: 'text', text: 'unexpected completion' }],
       ], tools)
       await onboard(page, 'chat')
       await send(page, 'initial chat')
-      await expect(page.getByText('chat draft source').first()).toBeVisible()
+      await expect(page.getByText('chat before SSH').first()).toBeVisible()
       expect(tools[0]).not.toContain('ssh_exec')
       expect(tools[0]).not.toContain('bash')
-      await page.getByRole('button', { name: '新建 Agent 任务' }).click()
-      const dialog = page.getByRole('dialog', { name: '新建 Agent 任务' })
-      await expect(dialog.getByLabel('执行环境')).toHaveCount(0)
-      await dialog.getByRole('textbox').fill('wait at the remote host')
-      await dialog.getByRole('button', { name: '创建草稿' }).click()
-      await expect(page.locator('[data-composer-input]')).toContainText('wait at the remote host')
+      await page.getByText('新会话', { exact: true }).first().click()
+      await selectStandard(page)
+      await page.locator('[data-composer-input]').fill('wait at the remote host')
       await page.evaluate(async ({ port, url }) => {
         const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
         await api.setPreferences({ wispUrl: url })
