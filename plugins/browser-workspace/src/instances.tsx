@@ -251,7 +251,7 @@ export function ConnectInstance({ placement = 'welcome' }: { placement?: 'welcom
     {placement === 'rail' ? <Tooltip label={title} side="right" portal>
       <Button aria-label={title} icon={icon} onClick={show} />
     </Tooltip> : placement === 'sidebar' ? <Button style={{ width: '100%', justifyContent: 'flex-start' }} icon={icon} onClick={show}>{title}</Button>
-    : placement === 'settings' ? <Button variant="outline" size="sm" onClick={show}>{zh ? '管理实例' : 'Manage instances'}</Button>
+    : placement === 'settings' ? <Button variant="outline" onClick={show}>{zh ? '管理实例' : 'Manage instances'}</Button>
     : <Button style={{ margin: '-6px 24px 0', flexShrink: 0 }} icon={icon} onClick={show}>{zh ? '连接 DSH 实例' : 'Connect to a DSH instance'}</Button>}
     {open && <Manager close={() => setOpen(false)} />}
   </>

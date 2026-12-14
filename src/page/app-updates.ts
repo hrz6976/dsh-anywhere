@@ -1,3 +1,5 @@
+import { IOS_APP } from '../shared/protocol.ts'
+
 type Phase = 'unsupported' | 'checking' | 'installing' | 'current' | 'failed' | 'ready' | 'reloading' | 'saveFailed'
 interface UpdateState {
   phase: Phase
@@ -8,7 +10,7 @@ interface UpdateState {
 
 /** The installed shell serves the next navigation. Each open tab decides when it can reload. */
 export function createAppUpdates(build: string, flush: () => Promise<unknown>) {
-  const workers = navigator.serviceWorker
+  const workers = IOS_APP ? undefined : navigator.serviceWorker
   let state: UpdateState = { phase: workers ? 'checking' : 'unsupported', build, available: null, dismissed: false }
   const listeners = new Set<() => void>()
   function publish(patch: Partial<UpdateState>) {
@@ -18,7 +20,7 @@ export function createAppUpdates(build: string, flush: () => Promise<unknown>) {
 
   // A controller can change while the runtime is still mounting, or while this page is frozen.
   // Compare actual build ids, including on first claim, instead of counting controller changes.
-  const identify = () => workers.controller?.postMessage('dsh:get-build')
+  const identify = () => workers?.controller?.postMessage('dsh:get-build')
   let registration: ServiceWorkerRegistration | undefined
   let checking = false
   function observeInstall() {

@@ -7,6 +7,8 @@
  * - Immediately calls `worker.terminate()` when a caller's `AbortSignal` aborts mid-call.
  */
 
+import { IOS_APP } from '../../shared/protocol.ts'
+
 export interface WorkerWireRequest<Req> {
   readonly id: number
   readonly req: Req
@@ -66,7 +68,8 @@ export interface EphemeralWorkerPool<Req, Res> {
 export function createEphemeralWorkerPool<Req, Res>(
   poolOpts: EphemeralWorkerPoolOptions<Req>,
 ): EphemeralWorkerPool<Req, Res> {
-  const defaultIdleMs = poolOpts.defaultIdleMs ?? 5_000
+  // On iPhone, release idle Wasm memory as soon as the current queue drains.
+  const defaultIdleMs = IOS_APP ? 0 : poolOpts.defaultIdleMs ?? 5_000
   let current: ActiveWorker<Req, Res> | null = null
   let spawning: Promise<ActiveWorker<Req, Res>> | null = null
   let idleTimer: ReturnType<typeof setTimeout> | null = null

@@ -12,13 +12,15 @@
 import {
   type BrowserHostConfig,
   DEFAULT_LOOPBACK_CALLBACK_ORIGIN,
+  IOS_APP,
   isLoopbackHttpOrigin,
   OAUTH_CALLBACK_CHANNEL,
 } from '../shared/protocol.ts'
 
 /** Host config derived from where the page is served. */
 export function resolveHostConfig(): BrowserHostConfig {
-  return { loopbackCallbackOrigin: isLoopbackHttpOrigin(location.origin) ? null : DEFAULT_LOOPBACK_CALLBACK_ORIGIN }
+  // Safari and the native app do not share a BroadcastChannel. Use the existing paste flow.
+  return { loopbackCallbackOrigin: !IOS_APP && isLoopbackHttpOrigin(location.origin) ? null : DEFAULT_LOOPBACK_CALLBACK_ORIGIN }
 }
 
 const isIOS = (): boolean =>

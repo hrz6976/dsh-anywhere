@@ -11,6 +11,7 @@
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
+import { IOS_APP } from '../../../src/shared/protocol.ts'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
@@ -1302,7 +1303,7 @@ function BrowserActivityStyles() {
 
 const updateTitle = zh ? '有新版本可用' : 'Update ready'
 const updateText = zh ? {
-  unsupported: '此浏览器环境不支持自动更新。',
+  unsupported: IOS_APP ? '请通过 Xcode 安装新版本。' : '此浏览器环境不支持自动更新。',
   checking: '正在检查更新…',
   installing: '正在后台下载更新…',
   current: '已是最新版本',
@@ -1311,7 +1312,7 @@ const updateText = zh ? {
   reloading: '正在保存本地数据并重载…',
   saveFailed: '未能保存本地数据，已取消重载。请重试。',
 } : {
-  unsupported: 'Automatic updates are unavailable in this browser.',
+  unsupported: IOS_APP ? 'Install updates through Xcode.' : 'Automatic updates are unavailable in this browser.',
   checking: 'Checking for updates…',
   installing: 'Downloading the update in the background…',
   current: 'Up to date',
@@ -1403,9 +1404,14 @@ function NetworkSection() {
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.network}</h2>
       <Group id="egress" label={T.egressGroup}>
-        <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
-        {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
-        <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
+        {IOS_APP ? <Row last heading={zh ? '本机直连' : 'On this iPhone'}
+          description={zh ? '公网请求由这台 iPhone 发出。沙箱、账号服务和公网 SSH 使用 App 内置的 Wisp，不会转到公共代理。'
+            : 'Public connections originate on this iPhone. The sandbox, account services and public SSH use the built-in Wisp server.'} />
+          : <>
+            <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
+            {prefs?.networkBackend === 'tailscale' ? <TailscaleExitNodeRow ts={ts} setTs={setTs} /> : null}
+            <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
+          </>}
       </Group>
       <Group id="private-networks" label={T.meshGroup}>
         <TailscaleRow ts={ts} setTs={setTs} />
@@ -1852,7 +1858,9 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser === undefined) return
-  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm, ConnectInstance })
+  Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm })
+  // On iPhone, keep instance management in the sidebar and Hosts settings.
+  if (!IOS_APP) Object.assign(browser, { ConnectInstance })
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
     if (event.event === 'vm-asset') vmAssets.update(assets => { assets[event.asset] = event })

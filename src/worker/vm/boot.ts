@@ -19,7 +19,7 @@ import {
 } from 'unkernel/web'
 import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
-import { resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
+import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
@@ -238,6 +238,7 @@ function bootAssets(manifest: DistroManifest) {
 }
 
 export async function vmDownloadSize(): Promise<number> {
+  if (IOS_APP) return 0
   if (assetLoad) {
     await assetLoad
     return 0
@@ -337,6 +338,7 @@ async function bootOnce(): Promise<RunningVm> {
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
   const assets = await prepareVmAssets()
+  if (IOS_APP) assetLoad = undefined // The next boot can read the local bundle again.
   const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
   let lastRevision = disk.hostRevision

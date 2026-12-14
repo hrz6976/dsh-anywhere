@@ -85,11 +85,15 @@ const workerPlugins = [
   },
 ]
 
-const RELAY = (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
+const ios = process.env.DSH_IOS === '1'
+const dist = ios ? 'ios/dist' : 'dist'
+const browserDir = join(dist, 'dsh-browser')
+const RELAY = ios ? '/_relay' : (process.env.DSH_RELAY ?? '/_relay').replace(/\/+$/, '')
 const DISTROS_ORIGIN = /^https?:\/\//i.test(process.env.DSH_DISTROS_BASE ?? '')
   ? new URL(process.env.DSH_DISTROS_BASE!).origin
   : ''
 const define = {
+  __DSH_IOS__: JSON.stringify(ios),
   __DSH_RELAY__: JSON.stringify(RELAY),
 }
 const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
@@ -99,7 +103,7 @@ export default defineConfig([
   // 1. Dedicated Host Worker (Cordis host + OPFS metadata mirror + unkernel Linux VM)
   {
     entry: { worker: 'src/worker/main.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -116,7 +120,7 @@ export default defineConfig([
   // 1a. Dedicated unkernel Linux VM Worker (zero-patch tailscale-port NetBackend extension)
   {
     entry: { 'unkernel-worker': 'src/worker/vm/unkernel-worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -132,7 +136,7 @@ export default defineConfig([
   // 1b. Ephemeral FFmpeg WASM sub-Worker (spawned lazily on first `ffmpeg` / `ffprobe` call)
   {
     entry: { 'ffmpeg-worker': 'src/worker/modules/ffmpeg/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -147,7 +151,7 @@ export default defineConfig([
   // 1c. Ephemeral Office WASM / reamkit sub-Worker (spawned lazily on first `dsoffice` / `soffice` / `ctx.officeKit` call)
   {
     entry: { 'office-worker': 'src/worker/modules/office/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -162,7 +166,7 @@ export default defineConfig([
   // 1d. Ephemeral ONNX Runtime Web sub-Worker (spawned lazily on first `onnx-run` / Python `onnxruntime` call)
   {
     entry: { 'onnx-worker': 'src/worker/modules/onnx/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -177,7 +181,7 @@ export default defineConfig([
   // 1e. Dedicated Tailscale WASM Worker (single shared Tailscale node for fetch & VM overlay)
   {
     entry: { 'tailscale-worker': 'src/worker/tailscale/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -192,7 +196,7 @@ export default defineConfig([
   // 1e2. Dedicated EasyTier WASI WASM Worker (single shared EasyTier mesh node for VM overlay/egress)
   {
     entry: { 'easytier-worker': 'src/worker/easytier/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -208,7 +212,7 @@ export default defineConfig([
   // 1f. Dedicated Remote SSH WASM Worker (transport-neutral SSH + pinned loopback HTTP/WS)
   {
     entry: { 'remote-worker': 'src/worker/remote/worker.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -225,7 +229,7 @@ export default defineConfig([
   // 2. Pre-Cordis page bootstrap
   {
     entry: { bootstrap: 'src/page/bootstrap.ts' },
-    outDir: 'dist/dsh-browser',
+    outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
     target: 'es2022',
@@ -242,7 +246,7 @@ export default defineConfig([
   // 3. Service Worker template (Workbox injects `self.__WB_MANIFEST` in scripts/pack-dist.ts)
   {
     entry: { sw: 'src/sw/sw.ts' },
-    outDir: 'dist',
+    outDir: dist,
     format: ['iife'],
     platform: 'browser',
     target: 'es2022',
@@ -267,6 +271,7 @@ export default defineConfig([
     fixedExtension: false,
     dts: false,
     clean: false,
+    define,
     deps: { neverBundle: pluginExternal, alwaysBundle: ['qr/dom.js'] },
     outputOptions: { codeSplitting: false },
     onSuccess() {

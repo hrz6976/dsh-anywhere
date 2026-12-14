@@ -20,7 +20,8 @@ import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_REPO = resolve(process.env.DSH_REPO_ROOT ?? join(PROJECT_ROOT, 'vendor/deepseek-harness'))
-const DIST_DIR = join(PROJECT_ROOT, 'dist')
+const ios = process.env.DSH_IOS === '1'
+const DIST_DIR = join(PROJECT_ROOT, ios ? 'ios/dist' : 'dist')
 const WEB_DIST = join(DSH_REPO, 'apps/web/dist')
 const PACKER_DIR = join(DSH_REPO, 'packages/experimental/webworker-packer')
 const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
@@ -368,6 +369,10 @@ const { renderToStaticMarkup } = requireFromPrimitives('react-dom/server') as { 
 Object.assign(globalThis, { React }) // tsx compiles the vendored TSX with the classic `React.createElement` runtime.
 const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWordmark.tsx'))
 const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'utf8')
+if (ios) {
+  const css = readFileSync(join(PROJECT_ROOT, 'ios/App.css'), 'utf8')
+  html = html.replace('</head>', `<style>\n${css}</style>\n  </head>`)
+}
 html = html.replace('<body>', '<body>' + appShell + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))
   .replace('IMAGE_URL', `./${imageName}`)

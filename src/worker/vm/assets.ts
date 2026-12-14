@@ -1,7 +1,7 @@
 import { fetchAsset } from './fetch-asset.ts'
 // The kernel and the base distro are immutable. Cache complete responses across app builds,
 // then let unkernel read the local distro Blob (including its HTTP-style Range probes).
-import { VM_ASSET_CACHE, type ControlEvent } from '../../shared/protocol.ts'
+import { IOS_APP, VM_ASSET_CACHE, type ControlEvent } from '../../shared/protocol.ts'
 
 export type VmAssetProgress = Extract<ControlEvent, { event: 'vm-asset' }>
 
@@ -16,6 +16,15 @@ export async function cachedVmAsset(url: string, size: number): Promise<Blob | u
 export async function loadVmAsset(
   url: string, asset: VmAssetProgress['asset'], size: number, report: (event: VmAssetProgress) => void,
 ): Promise<Blob> {
+  // The signed bundle already holds the full image. Avoid a second copy in WebKit storage.
+  if (IOS_APP) {
+    const response = await fetchAsset(url)
+    if (!response.ok) throw new Error(`Failed to load ${asset}: HTTP ${response.status}`)
+    const blob = await response.blob()
+    if (blob.size !== size) throw new Error(`Incomplete bundled ${asset}`)
+    report({ event: 'vm-asset', asset, state: 'ready', loaded: size, total: size })
+    return blob
+  }
   const cached = await cachedVmAsset(url, size)
   if (cached) {
     report({ event: 'vm-asset', asset, state: 'cached', loaded: size, total: size })

@@ -118,6 +118,9 @@ export interface DistroManifest {
   }
 }
 
+declare const __DSH_IOS__: boolean | undefined
+export const IOS_APP = typeof __DSH_IOS__ !== 'undefined' && __DSH_IOS__
+
 declare const __DSH_RELAY__: string | undefined
 
 /**

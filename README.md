@@ -93,7 +93,9 @@ Open **Settings → General → Version and updates** to see the current build, 
 - **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.
 
-### 5. Custom Wisp Proxy (Optional)
+### 5. Custom Wisp Proxy (Web App Only)
+The [native iPhone app](#run-on-an-iphone-with-xcode) runs its own Wisp server automatically.
+
 If you want all sandbox network traffic to exit through your own machine, open **Settings → Network → Internet egress → Wisp proxy server**, choose **Local**, and run:
 
 ```bash
@@ -134,6 +136,29 @@ npm run test             # Playwright E2E suite (Chrome + WebKit iPhone 13)
 npm run deploy           # upload R2 artifacts + deploy Cloudflare Worker
 ```
 
+### Run on an iPhone with Xcode
+
+On an Apple silicon Mac with Xcode 27, Go 1.27.4 or newer and the web build dependencies above, run these commands after building the patched Harness and installing the root npm dependencies.
+
+```bash
+npm run build:ios
+open ios/DSH.xcodeproj
+```
+
+Select the DSH target, choose your team under **Signing & Capabilities**, then select an iPhone running iOS 27 or later with Developer Mode enabled and press **Run**. For an iPhone simulator, select it and press **Run** without a team. Rerun `npm run build:ios` after changing the web app, `ios/App.css` or the Go server.
+
+The app bundles the UI, Linux image and tools in `ios/dist`. WKWebView loads them from `http://127.0.0.1:47321`. Keep the port and bundle ID stable so the app can reopen its workspaces. Install updates through Xcode. Safari has separate storage, so use the PWA’s pasted callback flow for DeepSeek sign-in.
+
+**Network.** Linux, the host HTTP bridge and public SSH use the app’s [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md) TCP server at `ws://127.0.0.1:47321/_relay/wisp/`. It checks the origin and a per-launch session cookie. The iPhone opens outbound sockets itself. The app ignores saved external exits and has no public Wisp fallback. Direct WebKit requests also use the phone’s network. Online models and remote services still require connectivity.
+
+- **Permissions** — The relay accepts public TCP destinations only. It blocks private and reserved addresses, local names and SMTP ports. It does not request [local network access](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Optional Tailscale and EasyTier routes remain separate.
+- **Background execution** — When leaving the foreground, the app requests [time to save the workspace](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time). Keep the app in the foreground for long jobs and active SSH sessions. iOS can suspend them or reclaim the web content process. If that happens, the app reloads the UI when active.
+- **Memory and storage** — The app releases idle Office, FFmpeg and ONNX workers and skips a second cache of the bundled Linux image. WebKit still applies [storage quotas and eviction policies](https://webkit.org/blog/14403/updates-to-storage-policy/). Export important workspaces as ZIP files from **Settings → Data → Workspaces and storage**.
+
+To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. The Xcode console reports the storage backend, JSPI support, the relay URL and the result of running `uname -sm` in Linux. Add `--check-network` alongside it to run a Linux HTTPS request to `https://example.com/`. Look for `DSH check`, a loopback relay URL, exit code 0 and HTTP 200. Run the relay tests with `(cd ios && go test -race ./...)`.
+
+For layout checks, open **Settings → Hosts** on an iPhone with a Dynamic Island. Check that the title and close button sit below the status bar. Rotate with the keyboard open in both **Add host** and the chat composer. The form should scroll to its actions and the send button should stay visible. Dismiss the keyboard and check that the page fills the safe area again.
+
 ---
 
 <details>
@@ -149,6 +174,7 @@ src/worker/modules/          ephemeral sub-Workers for LibreOffice, FFmpeg, and 
 src/page/                    pre-Cordis bootstrap, control client, account bridge, ZIP helpers, iOS helpers
 src/sw/sw.ts                 PWA Service Worker (Workbox precache manifest)
 src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 server
+ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp v1 TCP relay
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers

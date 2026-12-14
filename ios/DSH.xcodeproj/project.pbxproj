@@ -1,0 +1,110 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		11AD44000000000000000001 /* Project */ = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = YES; };
+			buildConfigurationList = 11AD44000000000000000010;
+			developmentRegion = en;
+			knownRegions = (en, Base, "zh-Hans");
+			mainGroup = 11AD44000000000000000002;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 11AD44000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (11AD44000000000000000004 /* DSH */);
+		};
+		11AD44000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				11AD44000000000000000005 /* DSHApp.swift */,
+				11AD44000000000000000006 /* Assets.xcassets */,
+				11AD44000000000000000007 /* dist */,
+				11AD44000000000000000008 /* Info.plist */,
+				11AD4400000000000000000F /* App.xcconfig */,
+				11AD44000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		11AD44000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (11AD44000000000000000009 /* DSH.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		11AD44000000000000000004 /* DSH */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 11AD44000000000000000011;
+			buildPhases = (11AD4400000000000000000D /* Sources */, 11AD4400000000000000000E /* Resources */);
+			buildRules = ();
+			dependencies = ();
+			name = DSH;
+			productName = DSH;
+			productReference = 11AD44000000000000000009;
+			productType = "com.apple.product-type.application";
+		};
+		11AD44000000000000000005 /* DSHApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSHApp.swift; sourceTree = "<group>"; };
+		11AD44000000000000000006 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		11AD44000000000000000007 /* dist */ = {isa = PBXFileReference; lastKnownFileType = folder; path = dist; sourceTree = "<group>"; };
+		11AD44000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		11AD44000000000000000009 /* DSH.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = DSH.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		11AD4400000000000000000A /* DSHApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000005; };
+		11AD4400000000000000000B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000006; };
+		11AD4400000000000000000C /* dist in Resources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000007; };
+		11AD4400000000000000000D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (11AD4400000000000000000A);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		11AD4400000000000000000E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (11AD4400000000000000000B, 11AD4400000000000000000C);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		11AD4400000000000000000F /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = SOURCE_ROOT; };
+		11AD44000000000000000010 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (11AD44000000000000000012, 11AD44000000000000000013);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		11AD44000000000000000011 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (11AD44000000000000000014, 11AD44000000000000000015);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		11AD44000000000000000012 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		11AD44000000000000000013 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { SWIFT_COMPILATION_MODE = wholemodule; };
+			name = Release;
+		};
+		11AD44000000000000000014 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 11AD4400000000000000000F;
+			buildSettings = {};
+			name = Debug;
+		};
+		11AD44000000000000000015 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 11AD4400000000000000000F;
+			buildSettings = {};
+			name = Release;
+		};
+	};
+	rootObject = 11AD44000000000000000001;
+}

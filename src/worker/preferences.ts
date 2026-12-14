@@ -1,4 +1,5 @@
 import {
+  IOS_APP,
   normalizeCustomWispUrl,
   resolveWispUrl,
   type HostPreferences,
@@ -75,6 +76,8 @@ export function getHostPreferencesStatus(): HostPreferencesStatus {
 
 export function loadHostPreferences(vfs: PreferencesVfs): void {
   resetHostPreferences()
+  // Never apply a saved external exit or custom Wisp address in the iPhone app.
+  if (IOS_APP) return
   try {
     const text = readText(vfs, HOST_PREFERENCES_FILE)
     if (text !== null) preferences = parsePreferences(text)
@@ -98,6 +101,7 @@ export function saveHostPreferences(vfs: PreferencesVfs, patch: HostPreferencesP
 }
 
 async function persist(vfs: PreferencesVfs, patch: HostPreferencesPatch, flush: () => Promise<void>): Promise<HostPreferencesChange> {
+  if (IOS_APP) throw new Error('The iPhone app uses its built-in network connection')
   if (networkError && patch.networkBackend === undefined && patch.wispUrl === undefined) throw new Error(networkError)
   let networkBackend = preferences.networkBackend
   if (patch.networkBackend !== undefined) {
