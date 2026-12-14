@@ -50,7 +50,12 @@ private struct Browser: UIViewControllerRepresentable {
 }
 
 final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloadDelegate {
-    private let web = WKWebView()
+    private lazy var native = NativeBridge(host: self)
+    private lazy var web: WKWebView = {
+        let config = WKWebViewConfiguration()
+        native.install(in: config.userContentController)
+        return WKWebView(frame: .zero, configuration: config)
+    }()
     private var downloads: [WKDownload: URL] = [:]
     private var phase: ScenePhase = .inactive
     private var needsReload = false
@@ -72,6 +77,7 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloa
     func transition(to next: ScenePhase) {
         let previous = phase
         phase = next
+        if next == .background { native.cancelScan() }
         if next == .active, needsReload, let home = DSHApp.home {
             needsReload = false
             open(home)
@@ -109,7 +115,12 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloa
         return .cancel
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        native.cancelScan()
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        native.cancelScan()
         endSave()
         if phase == .active, let home = DSHApp.home {
             open(home)

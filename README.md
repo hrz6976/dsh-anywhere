@@ -149,6 +149,10 @@ Select the DSH target, choose your team under **Signing & Capabilities**, then s
 
 The app bundles the UI, Linux image and tools in `ios/dist`. WKWebView loads them from `http://127.0.0.1:47321`. Keep the port and bundle ID stable so the app can reopen its workspaces. Install updates through Xcode. Safari has separate storage, so use the PWA’s pasted callback flow for DeepSeek sign-in.
 
+To sign in to another DSH server, open **Settings → Hosts → Manage instances**, choose **Add instance** if you already have bookmarks, then tap **Scan QR code**. Tap the code in the camera view, verify the address and tap **Connect** to open it in your default browser. You can also choose a QR image or paste a link. Bookmarks only store the address and name.
+
+**Settings → General → Haptic feedback** controls taps for new approval requests in the current conversation, recognized sign-in codes and workspace ZIP import results. See [iPhone native capabilities](ios/NativeCapabilities.md) for the plugin design and test coverage.
+
 **Network.** Linux, the host HTTP bridge and public SSH use the app’s [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md) TCP server at `ws://127.0.0.1:47321/_relay/wisp/`. It checks the origin and a per-launch session cookie. The iPhone opens outbound sockets itself. The app ignores saved external exits and has no public Wisp fallback. Direct WebKit requests also use the phone’s network. Online models and remote services still require connectivity.
 
 - **Permissions** — The relay accepts public TCP destinations only. It blocks private and reserved addresses, local names and SMTP ports. It does not request [local network access](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Optional Tailscale and EasyTier routes remain separate.

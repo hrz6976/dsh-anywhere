@@ -14,11 +14,13 @@
 import { IOS_APP } from '../../../src/shared/protocol.ts'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
+import { feedback, hapticsEnabled, hasNative, setHaptics } from './native.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -413,8 +415,12 @@ function ImportRow() {
         void pickFiles({ accept: '.zip,application/zip' }).then(([zip]) => {
           if (zip === undefined) return
           run(async () => {
-            const workspace = await uploadWorkspace(zip)
+            const workspace = await uploadWorkspace(zip).catch(error => {
+              void feedback('error')
+              throw error
+            })
             window.dispatchEvent(new Event(STORAGE_CHANGED))
+            void feedback('success')
             return T.imported(workspace.title)
           })
         })
@@ -1764,6 +1770,33 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
   </>
 }
 
+function HapticsRow() {
+  const [enabled, setEnabled] = useState(hapticsEnabled)
+  const label = zh ? '触觉反馈' : 'Haptic feedback'
+  return <Row last heading={label} description={zh
+    ? '审批请求、扫码确认和工作区导入结果'
+    : 'Feel taps for approval requests, recognized sign-in codes and workspace import results.'}>
+    <Switch label={label} checked={enabled} onChange={next => {
+      setHaptics(next)
+      setEnabled(next)
+    }} />
+  </Row>
+}
+
+function ApprovalFeedback({ sessionId, useSessionStatus }: { sessionId: SessionId; useSessionStatus: UseSessionStatus }) {
+  const key = useSessionStatus(sessions => {
+    const pending = sessions.get(sessionId)?.pendingInteraction
+    return pending?.kind === 'approval' ? pending.key : undefined
+  })
+  // Seed from the mounted session so revisiting an open request stays quiet.
+  const last = useRef({ sessionId, key })
+  useEffect(() => {
+    if (key && last.current.sessionId === sessionId && key !== last.current.key) void feedback('approval')
+    if (key || last.current.sessionId !== sessionId) last.current = { sessionId, key }
+  }, [sessionId, key])
+  return null
+}
+
 export function apply(ctx: Context): void {
   const slots = (ctx as unknown as { slots: {
     inject(name: string, register: () => (() => void) | Generator<() => void>): void
@@ -1793,6 +1826,14 @@ export function apply(ctx: Context): void {
   slots.inject('settings.general.group.updates.item', () => slots.register({
     name: 'settings.general.group.updates.item', id: 'browser-update', order: 110,
   }, AppUpdate))
+  if (hasNative) {
+    slots.inject('settings.general.group.interaction.item', () => slots.register({
+      name: 'settings.general.group.interaction.item', id: 'ios-haptics', order: 100,
+    }, HapticsRow))
+    slots.inject('conversation.input.dock', () => slots.register({
+      name: 'conversation.input.dock', id: 'ios-approval-feedback',
+    }, ApprovalFeedback))
+  }
 
   slots.inject('conversation.session.panel.environment.row', () => slots.register({
     name: 'conversation.session.panel.environment.row', id: 'browser-ssh-target', order: 0,

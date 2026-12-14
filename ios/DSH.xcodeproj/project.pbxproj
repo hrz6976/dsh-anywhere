@@ -21,6 +21,10 @@
 			isa = PBXGroup;
 			children = (
 				11AD44000000000000000005 /* DSHApp.swift */,
+				11AD44000000000000000018 /* NativeBridge.swift */,
+				11AD44000000000000000020 /* InstanceScanner.swift */,
+				11AD44000000000000000022 /* InfoPlist.xcstrings */,
+				11AD44000000000000000024 /* Localizable.xcstrings */,
 				11AD44000000000000000016 /* VMProfile.swift */,
 				11AD44000000000000000006 /* Assets.xcassets */,
 				11AD44000000000000000007 /* dist */,
@@ -48,6 +52,14 @@
 			productType = "com.apple.product-type.application";
 		};
 		11AD44000000000000000005 /* DSHApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSHApp.swift; sourceTree = "<group>"; };
+		11AD44000000000000000018 /* NativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBridge.swift; sourceTree = "<group>"; };
+		11AD44000000000000000019 /* NativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000018; };
+		11AD44000000000000000020 /* InstanceScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstanceScanner.swift; sourceTree = "<group>"; };
+		11AD44000000000000000021 /* InstanceScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000020; };
+		11AD44000000000000000022 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
+		11AD44000000000000000023 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000022; };
+		11AD44000000000000000024 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		11AD44000000000000000025 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000024; };
 		11AD44000000000000000016 /* VMProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VMProfile.swift; sourceTree = "<group>"; };
 		11AD44000000000000000017 /* VMProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11AD44000000000000000016; };
 		11AD44000000000000000006 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -60,13 +72,13 @@
 		11AD4400000000000000000D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (11AD4400000000000000000A, 11AD44000000000000000017);
+			files = (11AD4400000000000000000A, 11AD44000000000000000021, 11AD44000000000000000019, 11AD44000000000000000017);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		11AD4400000000000000000E /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (11AD4400000000000000000B, 11AD4400000000000000000C);
+			files = (11AD4400000000000000000B, 11AD44000000000000000025, 11AD44000000000000000023, 11AD4400000000000000000C);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		11AD4400000000000000000F /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = SOURCE_ROOT; };

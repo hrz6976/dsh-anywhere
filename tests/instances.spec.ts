@@ -80,6 +80,7 @@ test('previews a QR image locally, requires a click and can open without saving'
   await onboarding(page)
   await button(page, '连接 DSH 实例').click()
   const dialog = manager(page)
+  await expect(dialog.locator('#dsh-scan-instance')).toHaveCount(0)
   const qr = host + '?login=qr#' + token
   const image = (text: string) => ({
     name: 'invite.gif', mimeType: 'image/gif', buffer: Buffer.from(encodeQR(text, 'gif', { scale: 5 })),

@@ -1,0 +1,23 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSCameraUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan a DSH sign-in QR code. You can check the address before connecting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于扫描 DSH 登录二维码。你可以核对地址后再确认连接。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

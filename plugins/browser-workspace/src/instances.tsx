@@ -4,7 +4,8 @@ import {
   IconPlusOutlineRegular, IconRightUpOutlineRegular, IconUploadOutlineRegular, Input, Modal, Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { QRCanvas } from 'qr/dom.js'
-import { INSTANCE_KEY, parseInstance, readInstances, type SavedInstance } from '../../../src/shared/dsh-instances.ts'
+import { INSTANCE_KEY, invitation, parseInstance, readInstances, type SavedInstance } from '../../../src/shared/dsh-instances.ts'
+import { feedback, hasNative, scanInstance } from './native.ts'
 
 const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const title = zh ? 'DSH 实例' : 'DSH instances'
@@ -25,6 +26,7 @@ const pasteHint = zh
 // dsh web rejects Sec-Fetch-Site: cross-site and uses SameSite=Strict
 // cookies. Prefer address-bar navigation unless only the port changes.
 function preferPaste(address: string) {
+  if (hasNative) return false // iOS hands the verified URL to the default browser.
   const url = new URL(address)
   return url.hostname !== location.hostname || url.protocol !== location.protocol
 }
@@ -39,14 +41,12 @@ function load() {
   catch { return [] }
 }
 
-async function readInvitation(file: File) {
+async function decodeImage(file: File) {
   const image = await createImageBitmap(file)
   try {
     const scale = Math.min(1, 1600 / Math.max(image.width, image.height))
     const scanner = new QRCanvas({}, { cropToSquare: false, async: true })
-    const value = await scanner.drawImage(image, Math.round(image.height * scale), Math.round(image.width * scale))
-    if (typeof value === 'string' && parseInstance(value, location.origin)?.kind === 'qr') return value
-    throw new Error('Invalid invitation')
+    return await scanner.drawImage(image, Math.round(image.height * scale), Math.round(image.width * scale))
   } finally {
     image.close()
   }
@@ -67,7 +67,7 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
   const [remember, setRemember] = useState(true)
   const picker = useRef<HTMLInputElement>(null)
   const [reading, setReading] = useState(false)
-  const [invalidImage, setInvalidImage] = useState(false)
+  const [scanError, setScanError] = useState('')
   const target = parseInstance(value, location.origin)
   const login = target && target.kind !== 'address'
   const paste = !existing && target && preferPaste(target.address)
@@ -80,12 +80,26 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
     ? zh ? '这个实例已保存。' : 'This instance is already saved.'
     : null
   const disabled = !target || !!invalid || reading
-  const importImage = async (file: File) => {
+  const readCode = async (file?: File) => {
     setReading(true)
-    setInvalidImage(false)
-    setValue('')
-    try { setValue(await readInvitation(file)) }
-    catch { setInvalidImage(true) }
+    setScanError('')
+    try {
+      const code = file ? await decodeImage(file) : await scanInstance()
+      if (!picker.current || (!file && code == null)) return
+      setValue(invitation(code, location.origin))
+      void feedback('selection')
+    }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      if (!file && /denied$/i.test(reason)) {
+        setScanError(zh ? '请在 iPhone 设置中允许 DSH 使用相机，或选择二维码图片。' : 'Allow camera access for DSH in Settings or choose a QR image.')
+      } else if (!file && !/invalid$/i.test(reason)) {
+        setScanError(zh ? '相机暂不可用，请选择二维码图片或粘贴登录链接。' : 'Camera unavailable. Choose a QR image or paste a sign-in link.')
+      } else {
+        setValue('')
+        setScanError(zh ? '未识别到 DSH 登录二维码，请重试。' : 'Could not read a DSH sign-in QR code. Try again.')
+      }
+    }
     finally { setReading(false) }
   }
   const submit = async (viaClipboard: boolean) => {
@@ -101,10 +115,27 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
       if (!remember) close()
     }
   }
+  const imageButton = <Button size={hasNative ? 'md' : 'sm'} variant={hasNative ? 'outline' : undefined}
+    style={hasNative ? { minHeight: 44 } : undefined} disabled={reading}
+    icon={<IconUploadOutlineRegular size={hasNative ? 16 : 14} />} onClick={() => picker.current?.click()}>
+    {zh ? '二维码图片' : 'QR image'}
+  </Button>
   return <form style={stack} onSubmit={event => { event.preventDefault(); if (!paste) void submit(false) }} autoComplete="off">
-    {!existing && <div style={hint}>{zh
+    {!existing && <div style={hint}>{hasNative
+      ? zh ? '扫描 DSH 登录二维码或输入地址。核对后点「连接」，在默认浏览器中打开。'
+        : 'Scan a DSH sign-in code or enter an address. Check the address, then tap Connect to open it in your default browser.'
+      : zh
       ? '在新标签页使用目标实例的会话、模型和工作区。浏览器需能直接访问该 dsh web 地址。'
       : 'Open the server’s sessions, models and workspaces in a new tab. Your browser needs direct access to dsh web.'}</div>}
+    {!existing && hasNative && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+      <Button id="dsh-scan-instance" data-modal-autofocus variant="outline" disabled={reading} style={{ minHeight: 44 }}
+        icon={<svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M2 7V4q0-2 2-2h3m6 0h3q2 0 2 2v3m0 6v3q0 2-2 2h-3M7 18H4q-2 0-2-2v-3M3 10h14"/>
+        </svg>} onClick={() => void readCode()}>
+        {zh ? '扫一扫' : 'Scan QR code'}
+      </Button>
+      {imageButton}
+    </div>}
     <div style={field}>
       <div style={{ ...line, justifyContent: 'space-between' }}>
         <label htmlFor="instance-address">{zh ? existing ? '实例地址' : '实例地址或登录链接' : existing ? 'Instance address' : 'Address or sign-in link'}</label>
@@ -112,18 +143,16 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
           <input ref={picker} type="file" accept="image/*" hidden onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
-            if (file) void importImage(file)
+            if (file) void readCode(file)
           }} />
-          <Button size="sm" disabled={reading} icon={<IconUploadOutlineRegular size={14} />} onClick={() => picker.current?.click()}>
-            {zh ? '二维码图片' : 'QR image'}
-          </Button>
+          {!hasNative && imageButton}
         </>}
       </div>
-      <Input id="instance-address" data-modal-autofocus inputMode="url" autoCapitalize="none" spellCheck={false} disabled={reading}
+      <Input id="instance-address" data-modal-autofocus={hasNative && !existing ? undefined : true} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={reading}
         icon={<IconLinkOutlineRegular size={16} />} placeholder="https://dsh.example.com/"
         value={login ? target.address : value}
-        onChange={event => { setInvalidImage(false); setValue(event.target.value) }} />
-      {invalidImage && <div role="alert" style={errorStyle}>{zh ? '未识别到 DSH 登录二维码，请换一张清晰的图片。' : 'Could not read a DSH sign-in QR code. Try a clearer image.'}</div>}
+        onChange={event => { setScanError(''); setValue(event.target.value) }} />
+      {scanError && <div role="alert" style={errorStyle}>{scanError}</div>}
       {invalid && <div role="alert" style={errorStyle}>{invalid}</div>}
       {login && !existing && <div role="status" style={hint}>
         {target.kind === 'qr' ? zh ? '已识别一次性二维码。' : 'Single-use QR code detected. ' : zh ? '登录链接已识别。' : 'Sign-in link detected. '}
@@ -134,7 +163,8 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
     <div style={field}>
       {!existing && <label style={line}>
         <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
-        {zh ? '在此浏览器中保存实例' : 'Save this instance in this browser'}
+        {hasNative ? zh ? '在此 iPhone 上保存实例' : 'Save this instance on this iPhone'
+          : zh ? '在此浏览器中保存实例' : 'Save this instance in this browser'}
       </label>}
       {remember && <Input aria-label={zh ? '实例名称' : 'Instance name'} maxLength={60} value={name}
         placeholder={(!existing && match?.name) || (zh ? '实例名称（选填）' : 'Instance name (optional)')} onChange={event => setName(event.target.value)} />}

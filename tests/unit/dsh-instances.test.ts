@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseInstance, readInstances } from '../../src/shared/dsh-instances.ts'
+import { invitation, parseInstance, readInstances } from '../../src/shared/dsh-instances.ts'
 
 const here = 'https://web.dpsk.dev'
 const key = 'a-_'.repeat(14) + 'A'
@@ -14,6 +14,14 @@ describe('dsh web destinations', () => {
   it('separates both upstream login formats from the saved address', () => {
     for (const [kind, suffix] of [['token', '?token=' + key], ['qr', '?login=qr#' + key]]) {
       expect(parseInstance(address + suffix, here)).toEqual({ address, href: address + suffix, kind })
+    }
+  })
+
+  it('accepts only single-use invitations from both QR readers', () => {
+    const suffix = '?login=qr#' + key
+    expect(invitation('https://LAB.example/dsh' + suffix, here)).toBe(address + suffix)
+    for (const code of [undefined, null, {}, address, address + '?token=' + key, address + suffix + 'x', here + suffix]) {
+      expect(() => invitation(code, here)).toThrow('invalid')
     }
   })
 

@@ -29,6 +29,13 @@ export function parseInstance(input: string, origin: string): InstanceTarget | n
   return null
 }
 
+/** A camera scan or uploaded image must carry a single-use invitation. */
+export function invitation(value: unknown, origin: string): string {
+  const target = typeof value === 'string' && parseInstance(value, origin)
+  if (!target || target.kind !== 'qr') throw new Error('invalid')
+  return target.href
+}
+
 export function readInstances(raw: string | null, origin: string): SavedInstance[] {
   if (!raw) return []
   let data: unknown
