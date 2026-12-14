@@ -1,6 +1,16 @@
 # DSH Anywhere 的 iPhone 原生能力调研
 
-2026-12-14 · Build 6 · iOS 27.2 SDK
+2026-12-14 · Build 7 · iOS 27.2 SDK
+
+## 语音输入与麦克风权限
+
+语音输入插件通过 WebKit 的 `getUserMedia` 获取麦克风音频，再调用已配置的转写服务。Build 6 缺少 [NSMicrophoneUsageDescription](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmicrophoneusagedescription)，iOS 在首次访问时终止了进程。Build 7 在 `Info.plist` 提供默认用途说明，在 `InfoPlist.xcstrings` 提供中英文提示。继续由系统在使用时询问用户，启动时不预申请权限。
+
+构建后对实际的 App 包执行 `bash ios/check-permissions.sh /path/to/DSH.app`。脚本检查最终的 `Info.plist` 和两种语言的 `InfoPlist.strings`，确保麦克风、相机的用途说明均为非空字符串。
+
+真机复测时，首次打开语音输入应能看到授权提示。拒绝后应仍可打字，允许后应能启动并取消语音输入。取消后确认麦克风已释放。无需发送语音或重装应用。
+
+## 原生交互
 
 **Build 6 已接入实例扫码和触觉反馈。** 两项能力共用现有工作区插件和一个原生消息入口。正常聊天时相机保持关闭，扫码与触感都无需启动 Linux。
 

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>DSH uses the microphone for voice input and microphone tests. Your configured transcription service converts voice input into text.</string>
     <key>NSCameraUsageDescription</key>
     <string>Scan a DSH sign-in QR code. You can check the address before connecting.</string>
     <key>NSAppTransportSecurity</key>
