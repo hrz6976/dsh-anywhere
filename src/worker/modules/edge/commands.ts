@@ -30,6 +30,7 @@ export function createNodeCommands(dropCaches: () => Promise<void>): CommandsOpt
     // Edge.js mounts the shared volumes, not Linux's private data disk.
     if (env.TMPDIR === linuxEnv.TMPDIR) env.TMPDIR = HOST_TMP
     if (env.XDG_CACHE_HOME === linuxEnv.XDG_CACHE_HOME) delete env.XDG_CACHE_HOME
+    if (env.PIP_NO_CACHE_DIR === linuxEnv.PIP_NO_CACHE_DIR) delete env.PIP_NO_CACHE_DIR
     // Workspace grants allow temporary files but keep the shared home read-only.
     if ((name === 'npm' || name === 'npx') && !mounts.some(m => m.path === USER_HOME && m.writable)
       && mounts.some(m => m.path === HOST_TMP && m.writable) && !env.NPM_CONFIG_CACHE) {

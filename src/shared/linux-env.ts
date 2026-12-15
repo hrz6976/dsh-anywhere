@@ -5,4 +5,5 @@ const TMPDIR = '/data/dsh-tmp'
 export const linuxEnv = {
   TMPDIR,
   XDG_CACHE_HOME: TMPDIR + '/cache',
+  PIP_NO_CACHE_DIR: '1',
 } as const

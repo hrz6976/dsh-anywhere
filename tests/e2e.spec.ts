@@ -386,7 +386,7 @@ test('kwbox shares files, streams and exit codes between Linux and Node', async 
     cat > script.cjs <<'JS'
 const fs = require('node:fs')
 if (require('node:os').tmpdir() !== '/tmp') throw new Error('Expected a shared Node temporary directory')
-if (process.env.XDG_CACHE_HOME) throw new Error('Unexpected Linux cache defaults in Node')
+if (process.env.XDG_CACHE_HOME || process.env.PIP_NO_CACHE_DIR) throw new Error('Unexpected Linux cache defaults in Node')
 let text = ''
 process.stdin.on('data', chunk => text += chunk)
 process.stdin.on('end', () => {
@@ -1734,8 +1734,11 @@ for directory in [None, os.environ["XDG_CACHE_HOME"]]:
             assert data[:] == b"download"
 print("mmap-ok")
 PY`,
+      'test "$XDG_CACHE_HOME" = "$TMPDIR/cache" && ! pip cache dir >/dev/null 2>&1 && echo cache-disabled',
+      '(unset PIP_NO_CACHE_DIR; test "$(pip cache dir)" = "$XDG_CACHE_HOME/pip") && echo cache-opt-in',
       // tabulate ships with the Python image. Force a real HTTP download through pip's default configuration.
       'pip install --ignore-installed --no-deps --target /tmp/pip-check tabulate && (cd /tmp/pip-check && python3 -c "import tabulate; assert tabulate.__file__.startswith(\'/tmp/pip-check/\'); print(\'tab-ok\')")',
+      'test ! -e "$XDG_CACHE_HOME/pip" && echo no-pip-cache',
     ].join('\n')
     const results = await mockModel(page, [
       [{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script, timeoutMs } }],
@@ -1760,7 +1763,10 @@ PY`,
     expect(results[0]!.text).toContain('requests-ok')
     expect(results[0]!.text).toContain('xlsx-ok docx-ok 1 True')
     expect(results[0]!.text).toContain('mmap-ok')
+    expect(results[0]!.text).toContain('cache-disabled')
+    expect(results[0]!.text).toContain('cache-opt-in')
     expect(results[0]!.text).toContain('tab-ok')
+    expect(results[0]!.text).toContain('no-pip-cache')
     const byId = new Map(results.map(r => [r.id, r]))
     expect(byId.get('par-1')!.error).toBe(false)
     expect(byId.get('par-1')!.text).toContain('"k": "v1"')
