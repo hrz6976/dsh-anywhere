@@ -19,7 +19,7 @@ import { Buffer } from 'buffer'
 import { execaModule } from './execa.ts'
 import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
-import { HOST_TMP } from './opfs-vfs.ts'
+import { HOST_TMP, USER_HOME } from './opfs-vfs.ts'
 import { sshToolModule } from './ssh-tool.ts'
 import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
@@ -101,7 +101,7 @@ function extendModule(table: Record<string, StaticModuleFactory>, name: string, 
 
 /** The Worker's single user; `shell` points at the Alpine VM's interactive shell. */
 function userInfo(): { uid: number; gid: number; username: string; homedir: string; shell: string } {
-  return { uid: 0, gid: 0, username: 'root', homedir: workerOs.homedir(), shell: '/bin/bash' }
+  return { uid: 0, gid: 0, username: 'root', homedir: USER_HOME, shell: '/bin/bash' }
 }
 
 const ripgrepModule = Object.freeze({
@@ -122,6 +122,7 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
   extendModule(table, 'os', workerOs as unknown as ModuleFace, {
     userInfo,
+    homedir: () => USER_HOME,
     tmpdir: () => HOST_TMP,
   })
   Object.assign(workerFs.realpathSync, { native: workerFs.realpathSync })

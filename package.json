@@ -7,10 +7,11 @@
   "config": {
     "cdnOrigin": "https://cdn.web.dpsk.dev",
     "r2Bucket": "dsh-browser-distros",
-    "unpackableBundles": [
+    "unpackablePackages": [
       "@deepseek-ai/dsh-tencent-meeting",
       "@deepseek-ai/dsh-dingtalk",
-      "@deepseek-ai/dsh-cua-bundle",
+      "@deepseek-ai/dsh-cua-macos",
+      "@deepseek-ai/dsh-cua-windows",
       "@deepseek-ai/dsh-cua-mcp",
       "@deepseek-ai/dsh-office-frame-forwarding-bundle"
     ],

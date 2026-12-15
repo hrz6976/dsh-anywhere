@@ -39,11 +39,11 @@ const { bundlePatchPaths, composeEntries, loadOverlayPatches, resolveBundleDir }
 const { PROFILE_TEMPLATES, OPTIONAL_BUNDLES, CONNECTOR_BUNDLES } = await import(join(DSH_REPO, 'packages/util/official-bundles/lib/index.js'))
 
 const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
-  config: { unpackableBundles: string[] }
+  config: { unpackablePackages: string[] }
 }
-const UNPACKABLE_BUNDLES = new Set(pkg.config.unpackableBundles)
+const UNPACKABLE_PACKAGES = new Set(pkg.config.unpackablePackages)
 const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]
-  .filter((bundle: string) => !UNPACKABLE_BUNDLES.has(bundle))
+  .filter((bundle: string) => !UNPACKABLE_PACKAGES.has(bundle))
 
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   'agent-preset-registry': { default: 'chat' },
@@ -131,10 +131,10 @@ const installationPkg = JSON.parse(readFileSync(baseInstallation.manifest, 'utf8
 }
 const filteredDeps: Record<string, string> = {}
 for (const [dep, ver] of Object.entries(installationPkg.dependencies ?? {})) {
-  if (!UNPACKABLE_BUNDLES.has(dep)) filteredDeps[dep] = ver
+  if (!UNPACKABLE_PACKAGES.has(dep)) filteredDeps[dep] = ver
 }
 for (const bundle of CONNECTOR_BUNDLES as readonly string[]) {
-  if (UNPACKABLE_BUNDLES.has(bundle)) continue
+  if (UNPACKABLE_PACKAGES.has(bundle)) continue
   const dir = workspaces.get(bundle)
   if (dir === undefined) continue
   const version = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }).version
@@ -153,7 +153,8 @@ try {
   packResult = packVfsImage({
     root: '/opt/dsh',
     profile: 'web',
-    roster: [...rosterSet],
+    // Web patches also name native Computer Use providers disabled on the Linux worker.
+    roster: [...rosterSet].filter(name => !UNPACKABLE_PACKAGES.has(name)),
     emitPageAsset(packageName: string, assetPath: string, bytes: Uint8Array) {
       const target = join(DIST_DIR, 'plugins', packageName, 'assets', assetPath)
       mkdirSync(dirname(target), { recursive: true })
