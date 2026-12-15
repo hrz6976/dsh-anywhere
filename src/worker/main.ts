@@ -10,6 +10,7 @@ import { isSshWorkspace, sshRoot } from '../shared/ssh-workspace.ts'
  * 4. The DeepSeek Account bridge (relay + loopback callback rewrite), see `account-bridge.ts`.
  */
 import '../shared/polyfills.ts'
+import { configureEdge } from './modules/edge/index.ts'
 import { attachSshTools } from './ssh-tool.ts'
 import { createWorkerHost, type WorkerHost } from '#dsh-runtime/worker-host.ts'
 import '#dsh-runtime/node/builtin_modules/implemented/buffer.ts'
@@ -272,6 +273,7 @@ function startHost(image: string, overlays: string[]): void {
   reportBoot('storage')
   // Requests that arrive while the storage backend is probed queue in `pending`.
   void Promise.all([diskReady(), getBootManifest()]).then(([disk, manifest]) => {
+    configureEdge(disk, manifest)
     setVmAssetReporter(event => controlPort?.postMessage(event))
     imageUrl = new URL(resolveVfsImageUrl(image, manifest.distrosBase), self.location.href)
     let bytes = 0

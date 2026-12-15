@@ -49,6 +49,7 @@
     "fflate": "0.8.3",
     "qr": "0.7.2",
     "reamkit": "^1.36.1",
+    "ts-blank-space": "0.10.1",
     "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {

@@ -1,4 +1,4 @@
-/** A separate Worker owns each WASIX process. */
+/** A separate Worker owns each WASIX process. A retained PTC session reuses that process. */
 import type { Process, Sandbox } from '@wasmer/sdk/browser'
 import type initWasmer from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
 import type { WasmerCore } from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
@@ -6,6 +6,22 @@ import { installHostFileSystemWorkerBridge } from '../../../../node_modules/@was
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 installHostFileSystemWorkerBridge()
+
+// The upstream child speaks its private RPC protocol over FD 7. Keep raw program
+// output off the protocol stream and pass it through the diagnostic pipe.
+const relay = `
+const child = require('node:child_process').spawn('/bin/node', process.argv.slice(1), {
+  env: { DSH_SUBPROCESS_CONTROL: 'pipe' },
+  stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'ignore', 'ignore', 'ignore', 'pipe']
+})
+const control = child.stdio[7]
+child.stdout.pipe(process.stderr)
+child.stderr.pipe(process.stderr)
+process.stdin.pipe(control, { end: false })
+control.pipe(process.stdout, { end: false })
+process.stdin.on('end', () => control.destroy())
+child.on('exit', code => process.exit(code ?? 1))
+`
 
 const send = (message: EdgeResponse) => self.postMessage(message)
 
@@ -47,6 +63,10 @@ async function createSandbox(launch: EdgeLaunch, client: Sandbox['wasmer'], sdk:
   const builder = core.sandbox()
   builder.package(await core.loadPackageBytes(await read(launch.archive, true)))
   launch.mounts.forEach((path, index) => builder.mountHost(path, index + 1, false))
+  if (launch.command === 'ptc') {
+    const url = new URL('./ptc.mjs' + self.location.search, self.location.href)
+    builder.file('ptc.mjs', await read(url.href))
+  }
   builder.network('disabled')
   return new sdk.Sandbox(client, await builder.start())
 }
@@ -56,7 +76,9 @@ let input = Promise.resolve()
 const ready = Promise.withResolvers<Process>()
 
 async function run(sandbox: Sandbox, req: EdgeLaunch) {
-  const cmd = sandbox.command(req.command, req.args, { cwd: req.cwd, env: req.env })
+  const args = req.command === 'ptc' ? ['-e', relay, '--', ...req.args] : req.args
+  const env = { ...req.env }
+  const cmd = sandbox.command(req.command === 'ptc' ? 'node' : req.command, args, { cwd: req.cwd, env })
   proc = await cmd.spawn({ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
   ready.resolve(proc)
   const drain = async (type: 'stdout' | 'stderr', stream: Process['stdout']) => {

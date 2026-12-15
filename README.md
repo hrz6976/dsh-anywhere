@@ -24,6 +24,7 @@
 
 - **Zero Setup, Works Everywhere** — Open the URL and start working immediately. Install it as a standalone app (PWA) on macOS, Windows, Linux, iOS, or Android.
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
+- **PTC** — Run TypeScript in a persistent Edge.js session.
 - **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally. OpenCV ships in the same on-demand package as NumPy and pandas.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
 - **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or use a folder’s menu in the Files panel.
@@ -172,7 +173,7 @@ See [Profiling the iPhone app](ios/Profiling.md) to measure CPU, wakeups, memory
 
 DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated Worker (via `@deepseek-ai/dsh-experimental-webworker-runtime`), pairs it with the stock `dsh web` UI, and mounts shared host volumes (`/workspaces`, `/root`, `/tmp`, and read-only `/opt/dsh`) into an in-browser Alpine Linux VM (`unkernel`) over 9p.
 
-Node commands use [Edge.js with QuickJS](https://wasmer.io/wasmer/edgejs-quickjs) through the [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk). Each process runs in a dedicated Worker and accesses workspace files through the host. The web app downloads the guest on first use and caches it for offline use. The iOS app bundles it. Self-hosting requires a secure context, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+PTC uses [Edge.js with QuickJS](https://wasmer.io/wasmer/edgejs-quickjs) through the [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk). Each process runs in a dedicated Worker and accesses workspace files through the host. PTC retains the process across calls in the same environment. The web app downloads the guest on first use and caches it for offline use. The iOS app bundles it. Self-hosting requires a secure context, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
 
 ```text
 src/shared/                  core-js polyfills, page↔Worker control protocol, distros/relay URL resolution

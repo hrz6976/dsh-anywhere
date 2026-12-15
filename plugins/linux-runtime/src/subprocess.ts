@@ -8,6 +8,7 @@
  *   smoothness: 64 KiB pre-open input buffer, always-drain output loop yielding every 16 ms or
  *   256 KiB, and direct `resize()` / `SIGWINCH` forwarding.
  */
+import { launchPtc, ptcExecutable } from './ptc.ts'
 import { Buffer } from 'node:buffer'
 import { appendFile, mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -173,6 +174,7 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     signal?: AbortSignal,
   ): Promise<string> {
     if (signal?.aborted) throw new SubprocessError('resolveExecutable aborted', 'SUBPROCESS_SPAWN_FAILED')
+    if (command === ptcExecutable) return command
     if (command.length === 0) throw new SubprocessExecutableNotFoundError(command, 'command is empty')
     if (!isAbsolute(command) && command.includes('/')) {
       throw new SubprocessExecutableNotFoundError(command, 'relative paths with "/" are not accepted')
@@ -196,6 +198,13 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
   override spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
     if (!Array.isArray(spec.argv) || spec.argv.length === 0 || spec.argv[0]!.length === 0) {
       throw new SubprocessError('argv must be a non-empty string array', 'SUBPROCESS_INVALID_ARGV')
+    }
+    const ptc = launchPtc(spec)
+    if (ptc) {
+      this.liveProcs.add(ptc)
+      const release = () => this.liveProcs.delete(ptc)
+      void ptc.done.then(release, release)
+      return ptc
     }
     const stdoutStream = spec.stdio.stdout === 'pipe' ? new PassThrough() : undefined
     const stderrStream = spec.stdio.stderr === 'pipe' ? new PassThrough() : undefined

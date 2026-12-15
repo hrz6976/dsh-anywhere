@@ -4,7 +4,7 @@ export interface EdgeLaunch {
   type: 'launch'
   archive: string
   mounts: string[]
-  command: NodeCommand
+  command: 'ptc' | NodeCommand
   args: string[]
   cwd: string
   env: Record<string, string>

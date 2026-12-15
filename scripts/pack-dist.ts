@@ -48,6 +48,7 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   'agent-preset-registry': { default: 'chat' },
   'session-persistence-jsonl': { compression: 'none' },
+  'ptc-runtime': { launch: { kind: 'node-script', executable: '/opt/dsh/bin/edge-ptc', bootstrapPath: '/workspace/ptc.mjs' } },
   'sandbox-policy': { workspaceRoot: '/workspaces/default' },
   'fs-sandbox': { cwd: '/workspaces/default' },
   'office-kit': { outputDirectory: '/root/.dsh/cache/office-kit' },
@@ -225,6 +226,8 @@ async function packLinuxVmAssets() {
       recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.d.ts'),
     })
   }
+  // The VFS packer lowers ESM for the Host. Edge.js needs the unmodified Node bootstrap.
+  copyFileSync(join(DSH_REPO, 'packages/ptc-runtime/ptc-runtime-node/lib/process.js'), join(edgeDir, 'ptc.mjs'))
   const edgeFile = join(PROJECT_ROOT, 'prebuilds/edge.webc.gz')
   const edge = publish(edgeFile, 'edge.webc.gz', createHash('sha256').update(readFileSync(edgeFile)).digest('hex'))
 
@@ -401,6 +404,7 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(DIST_DIR, 'vm/epoxy.wasm')))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
   .update(readFileSync(join(outAssetDir, 'edge-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'ptc.mjs')))
   .update(readFileSync(join(outAssetDir, 'wasmer/pkg/wasmer_sdk_js_bg.wasm')))
   .update(readFileSync(join(outAssetDir, 'unkernel-worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))

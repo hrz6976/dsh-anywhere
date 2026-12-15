@@ -9,6 +9,7 @@
  *
  * - The Worker `node:os` module lacks `userInfo()`; the terminal panel resolves its default shell
  *   with it and failed with `(0, …userInfo) is not a function`.
+ * - The PTC runtime calls `node:module.stripTypeScriptTypes` before starting the guest.
  * - The VFS only parses string open flags (`'wx'`), and `fs.constants` lacks `O_EXCL`. The attachment
  *   store opens staging files with `O_CREAT | O_EXCL | O_WRONLY`, so every composer upload failed
  *   with `ATTACHMENT_WRITE_FAILED` (`flags.slice is not a function`).
@@ -16,6 +17,8 @@
  * All are patched here instead of in the upstream checkout so the fixes travel with this repo.
  */
 import { Buffer } from 'buffer'
+import { stripTypeScriptTypes } from './modules/edge/typescript.ts'
+import * as workerModule from '#dsh-runtime/node/builtin_modules/implemented/module.ts'
 import { execaModule } from './execa.ts'
 import * as workerOfficeKit from './modules/office/kit.ts'
 import { sharpModule } from './sharp.ts'
@@ -119,6 +122,7 @@ const undiciModule = Object.freeze({
 
 /** Extend the Worker's builtin module table with `node:crypto`/`node:os` gaps, and native shims. */
 export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): Record<string, StaticModuleFactory> {
+  extendModule(table, 'module', workerModule as unknown as ModuleFace, { stripTypeScriptTypes })
   extendModule(table, 'crypto', workerCrypto as unknown as ModuleFace, { timingSafeEqual })
   extendModule(table, 'os', workerOs as unknown as ModuleFace, {
     userInfo,

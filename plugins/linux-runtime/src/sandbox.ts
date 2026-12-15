@@ -4,6 +4,7 @@
  * Uses Linux user/mount/PID namespaces (`CONFIG_USER_NS=y`, `CONFIG_NAMESPACES=y` in `unkernel`)
  * and resolves writable roots against the shared filesystem.
  */
+import { confinePtc, ptcExecutable } from './ptc.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { SandboxProvider, SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
 import type { ConfinedArgv, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
@@ -40,6 +41,7 @@ export class LinuxSandboxProvider extends SandboxProvider {
     signal?: AbortSignal,
   ): Promise<ConfinedArgv> {
     if (signal?.aborted) throw new SandboxUnavailableError('sandbox confine aborted')
+    if (argv[0] === ptcExecutable) return confinePtc(argv, policy)
     const bwrap = await this.resolveBwrap()
     const baseArgs: string[] = [
       bwrap,

@@ -1667,6 +1667,40 @@ test.describe('chrome-only', () => {
     await page.getByText(/[0-9a-f]{7} .*first/).waitFor({ timeout: 15_000 })
   })
 
+  test('Edge.js PTC retains TypeScript state, writes to the workspace and respects a read-only session', async ({ page }) => {
+    test.setTimeout(100_000)
+    const results = await mockModel(page, [
+      [{ type: 'tool_use', id: 'first', name: 'run_code', input: {
+        description: 'Start a counter', code: 'const n: number = 41; inspect(n)',
+      } }],
+      [{ type: 'tool_use', id: 'second', name: 'run_code', input: {
+        description: 'Save counter',
+        code: 'const fs = await import("node:fs/promises"); await fs.writeFile("ptc-result.txt", String(n+1)); inspect(await fs.readFile("ptc-result.txt", "utf8"))',
+      } }],
+      [{ type: 'text', text: 'Saved counter' }],
+      [{ type: 'tool_use', id: 'readonly', name: 'run_code', input: {
+        description: 'Attempt a write', code: 'await (await import("node:fs/promises")).writeFile("ptc-result.txt", "oops")',
+      } }],
+      [{ type: 'text', text: 'Checked permissions' }],
+    ])
+    await onboard(page, 'chat')
+    await page.getByRole('button', { name: '聊天模式' }).first().click()
+    await page.getByRole('menuitem', { name: /PTC 模式/ }).click()
+    await selectDefaultWorkspace(page)
+    await send(page, 'Run a program')
+    await expect(page.getByText('Saved counter', { exact: true }).first()).toBeVisible({ timeout: 30_000 })
+    expect(results).toEqual([
+      { id: 'first', error: false, text: '41\n' },
+      { id: 'second', error: false, text: '42\n' },
+    ])
+    expect(await readText(page, '/workspaces/default/ptc-result.txt')).toBe('42')
+    await choosePermission(page, '仅可查看')
+    await send(page, 'Try to overwrite the file')
+    await expect.poll(() => results.length, { timeout: 30_000 }).toBe(3)
+    expect(results[2]!.text).toMatch(/EPERM|EACCES|permission denied|read-only file system/i)
+    expect(await readText(page, '/workspaces/default/ptc-result.txt')).toBe('42')
+  })
+
   test('signIn', { tag: '@network' }, async ({ page, context }) => {
     await page.goto('/')
     await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
