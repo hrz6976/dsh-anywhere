@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkerModuleLoader } from '#dsh-runtime/module-system/module-loader.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
+import type { DistroManifest } from '../../src/shared/protocol.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs } from '../../src/worker/opfs-vfs.ts'
+import { configureEdge, edgeKernel } from '../../src/worker/modules/edge/index.ts'
 import { prepareProfilePnpm, restoreProfilePlugins, watchProfilePlugins } from '../../src/worker/modules/edge/plugins.ts'
 import { FakeOpfs } from './fixtures/fake-opfs.ts'
 
@@ -54,7 +56,55 @@ async function evictHandles() {
   for (let i = 0; i < 135; i++) await disk.promises.writeFile('/workspaces/f' + i, '')
 }
 
+function mockEdge() {
+  const workers: Worker[] = []
+  vi.stubGlobal('self', { crossOriginIsolated: true, location: new URL('https://example.test/dsh-browser/worker.js') })
+  vi.stubGlobal('Worker', class {
+    constructor() { workers.push(this as unknown as Worker) }
+    postMessage = vi.fn()
+    terminate = vi.fn()
+  })
+  configureEdge(disk, { edge: 'edge.webc.gz' } as DistroManifest)
+  const lookup = () => edgeKernel.spawn('pnpm', ['config', 'get', 'registry'], { cwd: profile })
+  const exit = (worker: Worker, code = 0) => worker.onmessage!(new MessageEvent('message', { data: { type: 'exit', code } }))
+  return { workers, lookup, exit }
+}
+
 describe('Edge profile plugins', () => {
+  it('bounds the libuv thread pool for profile pnpm', async () => {
+    const { workers, lookup, exit } = mockEdge()
+    const first = await lookup()
+    await first.stdin.close()
+    expect(workers).toHaveLength(1)
+    const worker = workers[0]
+    expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'launch', env: expect.objectContaining({ UV_THREADPOOL_SIZE: '1' }),
+    }))
+    exit(worker, 1)
+    expect(await first.ended).toMatchObject({ code: 1 })
+  })
+
+  it('releases the profile queue after cancellation and crashes', async () => {
+    const { workers, lookup, exit } = mockEdge()
+    const first = await lookup()
+    await first.stdin.close()
+    const cancelled = await lookup()
+    const next = await lookup()
+    const closing = cancelled.stdin.close()
+    cancelled.kill('SIGTERM')
+    await closing
+    expect(await cancelled.ended).toMatchObject({ type: 'signal', signal: 15 })
+    expect(workers).toHaveLength(1)
+    const failed = expect(first.ended).rejects.toThrow('Out of memory')
+    workers[0].onerror!({ message: 'Out of memory', preventDefault() {} } as ErrorEvent)
+    await failed
+    await next.stdin.close()
+    expect(workers[0].terminate).toHaveBeenCalledOnce()
+    expect(workers).toHaveLength(2)
+    exit(workers[1])
+    expect(await next.ended).toEqual({ type: 'exit', code: 0 })
+  })
+
   it('materializes local links, exposes the host dependency graph and restores large client files across boots', async () => {
     await add()
     expect(disk.realpathSync(link)).toBe(project)
