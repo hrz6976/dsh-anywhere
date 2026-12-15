@@ -1,3 +1,55 @@
+diff --git a/packages/boot/plugin-manager/src/index.ts b/packages/boot/plugin-manager/src/index.ts
+index 331ccb0ea1..d319cc0910 100644
+--- a/packages/boot/plugin-manager/src/index.ts
++++ b/packages/boot/plugin-manager/src/index.ts
+@@ -669,4 +669,10 @@ export class PluginManager extends TypertRemoteService {
+   }
+
++  // Local directories resolve from disk. Avoid starting a WASIX process
++  // just to read pnpm's registry before inspecting or linking one.
++  private async planForSpec(spec: ParsedInstallSpec, requested?: Registry): Promise<Registry[]> {
++    return registryPlan(requested, spec.kind === 'path' ? { ...this.configuredRegistries, resolved: null } : await this.registries())
++  }
++
+   /** Read what a spec names before installing it.
+    * @param spec One package spec: a registry name, an absolute path, a git address, or a tarball.
+@@ -690,5 +696,5 @@ export class PluginManager extends TypertRemoteService {
+       ...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {}), ...Object.keys(installation.dependencies ?? {}),
+     ])
+-    const plan = registryPlan(options?.registry, await this.registries())
++    const plan = await this.planForSpec(parsed, options?.registry)
+     const registry = plan[0] as Registry
+     switch (parsed.kind) {
+@@ -1105,5 +1111,5 @@ export class PluginManager extends TypertRemoteService {
+         if (stopped()) throw new InstallCancelledError()
+         // The last run is the result's; the registries asked stay listed whatever the outcome.
+-        const plan = registryPlan(options?.registry, await this.registries())
++        const plan = await this.planForSpec(parsed, options?.registry)
+         let run: PackageResult | undefined
+         let used: Registry = null
+diff --git a/packages/boot/plugin-manager/tests/manager.spec.ts b/packages/boot/plugin-manager/tests/manager.spec.ts
+index 3ee84f0d0d..6aaffd30ef 100644
+--- a/packages/boot/plugin-manager/tests/manager.spec.ts
++++ b/packages/boot/plugin-manager/tests/manager.spec.ts
+@@ -1211,4 +1211,6 @@ it('recognizes a repeated installation without HMR that leaves the saved depende
+   expect(await manager.installBundle(`link:${join(dir, 'node_modules', 'extra')}`, { enabled: false }))
+     .toMatchObject({ changed: false, application: 'restart-required', bundle: 'extra', enabled: false })
++  expect(install).toHaveBeenCalledOnce()
++  expect(operations.readProfileRegistry).not.toHaveBeenCalled()
+ })
+
+@@ -1406,4 +1408,5 @@ it('reads what a spec names before installing it', async () => {
+   expect(await manager.inspect('https://cdn.example.com/x/y/z/dsh-x-1.0.0.tgz')).toEqual({ status: 'accepted', kind: 'tarball', bundle: null, registry: null, host: 'cdn.example.com' })
+   // A directory answers from its own manifest.
++  vi.mocked(operations.readProfileRegistry).mockClear()
+   const local = join(profile.home, 'dev', 'dsh-local')
+   mkdirSync(local, { recursive: true })
+@@ -1422,4 +1425,5 @@ it('reads what a spec names before installing it', async () => {
+   writeFileSync(profile.installAnchor, '{}')
+   expect(await manager.inspect(local)).toEqual({ status: 'accepted', kind: 'path', name: 'core', bundle: true, registry: null })
++  expect(operations.readProfileRegistry).not.toHaveBeenCalled()
+   expect(view).toHaveBeenCalledTimes(13)
+ })
 diff --git a/packages/boot/plugin-market/src/parse-thread.ts b/packages/boot/plugin-market/src/parse-thread.ts
 index 68a2ccd7ee..9be5a2b3ad 100644
 --- a/packages/boot/plugin-market/src/parse-thread.ts
