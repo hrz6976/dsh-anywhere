@@ -217,6 +217,17 @@ async function packLinuxVmAssets() {
     .filter(([name]) => name !== 'index.json')
     .map(([name, digest]) => [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
 
+  // Keep Wasmer's relative import graph intact, including its nested Worker and WASM URLs.
+  const sdk = join(PROJECT_ROOT, 'node_modules/@wasmer/sdk')
+  const edgeDir = join(DIST_DIR, 'dsh-browser')
+  for (const name of ['dist', 'pkg', 'LICENSE']) {
+    cpSync(join(sdk, name), join(edgeDir, 'wasmer', name), {
+      recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.d.ts'),
+    })
+  }
+  const edgeFile = join(PROJECT_ROOT, 'prebuilds/edge.webc.gz')
+  const edge = publish(edgeFile, 'edge.webc.gz', createHash('sha256').update(readFileSync(edgeFile)).digest('hex'))
+
   const connectorsPath = await ensureConnectorsPrebuild(PROJECT_ROOT, DSH_REPO)
   const connectorsBytes = readFileSync(connectorsPath)
   const connectorsDigest = createHash('sha256').update(connectorsBytes).digest('hex')
@@ -321,6 +332,7 @@ async function packLinuxVmAssets() {
     `${JSON.stringify({
       kernel: `../vm/${kernelName}`,
       kernelBytes: upKernel.byteLength,
+      edge,
       coreBytes,
       core: coreFileName,
       index: keys['index.json'],
@@ -388,6 +400,8 @@ const buildDigest = createHash('sha256')
   .update(readFileSync(join(DIST_DIR, 'vm/distro-manifest.json')))
   .update(readFileSync(join(DIST_DIR, 'vm/epoxy.wasm')))
   .update(readFileSync(join(outAssetDir, 'worker.js')))
+  .update(readFileSync(join(outAssetDir, 'edge-worker.js')))
+  .update(readFileSync(join(outAssetDir, 'wasmer/pkg/wasmer_sdk_js_bg.wasm')))
   .update(readFileSync(join(outAssetDir, 'unkernel-worker.js')))
   .update(readFileSync(join(outAssetDir, 'ffmpeg-worker.js')))
   .update(readFileSync(join(outAssetDir, 'office-worker.js')))

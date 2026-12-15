@@ -322,6 +322,16 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     expect(cdnCounts.get(alpineKey!)).toBe(1)
     expect(cdnCounts.get(indexKey!)).toBe(1)
 
+    // Edge.js stays optional at install. Bypass the HTTP cache to exercise the SW's R2 cache.
+    const edgeKey = JSON.parse(readFileSync(join(process.cwd(), 'dist/vm/distro-manifest.json'), 'utf8')).edge as string
+    const loadEdge = () => page.evaluate(async url => {
+      const response = await fetch(url, { cache: 'no-store' })
+      return response.ok ? (await response.arrayBuffer()).byteLength : 0
+    }, `${cdnOrigin}/${edgeKey}`)
+    expect(cdnCounts.has(edgeKey)).toBe(false)
+    const edgeBytes = await loadEdge()
+    expect(edgeBytes).toBeGreaterThan(0)
+
     // Online reload + offline reload both succeed using SW + Cache Storage against the cross-origin CDN URLs.
     await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
     await page.reload()
@@ -330,6 +340,8 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     await page.reload()
     await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
     expect((await exec()).stdout.trim()).toBe('Linux')
+    expect(await loadEdge()).toBe(edgeBytes)
+    expect(cdnCounts.get(edgeKey)).toBe(1)
     expect(cdnCounts.get(vfsKey!)).toBe(1)
     expect(cdnCounts.get(alpineKey!)).toBe(1)
     expect(cdnCounts.get(indexKey!)).toBe(1)

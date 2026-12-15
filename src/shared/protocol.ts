@@ -88,6 +88,7 @@ export type ToolPackages = Record<string, PackagePaths & { url: string; bytes: n
 
 export interface DistroManifest {
   readonly distrosBase?: string
+  readonly edge: string
   readonly kernel: string
   readonly kernelBytes: number
   readonly coreBytes: number

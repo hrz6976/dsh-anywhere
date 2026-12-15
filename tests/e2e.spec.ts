@@ -7,6 +7,7 @@
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { sshCommand } from '../src/shared/ssh-workspace.ts'
+import type { EdgeLaunch, EdgeResponse } from '../src/worker/modules/edge/protocol.ts'
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
@@ -327,6 +328,43 @@ test('published chat artwork is available offline after installation', async ({ 
     return image.naturalWidth
   }, `./${dir}/${encodeURIComponent(artwork!)}`)
   expect(width).toBeGreaterThan(0)
+})
+
+test('Edge.js starts on demand and runs again offline after releasing each process', async ({ page, context }) => {
+  test.setTimeout(100_000)
+  await page.goto('/')
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  const run = () => page.evaluate(async () => {
+    const version = new URL(document.querySelector<HTMLScriptElement>('script[src*="dsh-browser/bootstrap.js"]')!.src).search
+    const manifest = await (await fetch('/vm/distro-manifest.json' + version)).json()
+    const worker = new Worker('/dsh-browser/edge-worker.js' + version, { type: 'module' })
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        let output = ''
+        worker.onerror = event => reject(new Error(event.message))
+        worker.onmessage = ({ data }: MessageEvent<EdgeResponse>) => {
+          if (data.type === 'error') reject(new Error(data.message))
+          else if (data.type === 'exit') data.code === 0 ? resolve(output.trim()) : reject(new Error(output))
+          else output += new TextDecoder().decode(data.bytes)
+        }
+        worker.postMessage({
+          type: 'launch', command: 'node', args: ['-e', 'console.log(6 * 7)'], cwd: '/workspace',
+          archive: new URL(manifest.edge, location.href).href, env: {}, mounts: [],
+        } satisfies EdgeLaunch)
+        worker.postMessage({ type: 'eof' })
+      })
+    } finally {
+      worker.terminate()
+    }
+  })
+  await page.locator('[data-composer-input]').waitFor()
+  expect(await run()).toBe('42')
+  await context.setOffline(true)
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  // Repeat to exercise WebKit's shared Wasm memory budget.
+  expect(await run()).toBe('42')
+  expect(await run()).toBe('42')
 })
 
 test('upload', async ({ page }) => {

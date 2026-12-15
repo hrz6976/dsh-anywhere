@@ -25,6 +25,7 @@
     "prebuilds:check": "tsx scripts/guest-prebuilds.ts check",
     "prebuilds:update": "tsx scripts/guest-prebuilds.ts update",
     "prebuilds:connectors": "tsx scripts/pack-connectors.ts",
+    "prebuilds:edge": "bash scripts/build-edge.sh",
     "prebuilds:opencv": "tsx scripts/pack-opencv.ts",
     "prebuilds:tailscale": "tsx scripts/build-tailscale-wasm.ts",
     "prebuilds:easytier": "tsx scripts/build-easytier-wasm.ts",
@@ -43,6 +44,7 @@
   },
   "dependencies": {
     "@mercuryworkshop/wisp-js": "^0.5.4",
+    "@wasmer/sdk": "0.19.1",
     "core-js": "3.51.0",
     "fflate": "0.8.3",
     "qr": "0.7.2",

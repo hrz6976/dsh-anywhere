@@ -137,6 +137,8 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
       APP_ORIGIN + '/',
       APP_ORIGIN + '/sw.js',
       APP_ORIGIN + '/dsh-browser/worker.js?v=test',
+      APP_ORIGIN + '/dsh-browser/edge-worker.js?v=test',
+      APP_ORIGIN + '/dsh-browser/wasmer/dist/browser-worker.js',
       'http://127.0.0.1:4319/oauth/callback?code=abc&state=xyz',
     ]) {
       const res = await SELF.fetch(url)
@@ -157,12 +159,13 @@ describe('Cloudflare Worker static assets and /oauth/callback', () => {
     expect(prodAssets.status).toBe(200)
     expect(await prodAssets.text()).toContain('DeepSeek Harness')
 
-    const manifest = await (await SELF.fetch(`${APP_ORIGIN}/vm/distro-manifest.json`)).json() as { core: string; index: string }
+    const manifest = await (await SELF.fetch(`${APP_ORIGIN}/vm/distro-manifest.json`)).json() as { core: string; index: string; edge: string }
     expect(manifest.core).toMatch(/^alpine-core\.[a-f0-9]{16}\.erofs$/)
     expect(manifest.index).toMatch(/^index\.[a-f0-9]{16}\.json$/)
+    expect(manifest.edge).toMatch(/^edge\.[a-f0-9]{16}\.webc\.gz$/)
 
     // R2 objects are served directly from the R2 custom domain and excluded from Workers Static Assets / Worker proxying.
-    for (const r2Key of [manifest.core, manifest.index, 'lazy/0000000000000000000000000000000000000000000000000000000000000000.tar.gz']) {
+    for (const r2Key of [manifest.core, manifest.index, manifest.edge, 'lazy/0000000000000000000000000000000000000000000000000000000000000000.tar.gz']) {
       expect((await SELF.fetch(`${APP_ORIGIN}/${r2Key}`)).status, r2Key).toBe(404)
     }
   })

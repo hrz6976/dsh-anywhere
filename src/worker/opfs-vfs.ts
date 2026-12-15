@@ -42,6 +42,13 @@ interface Metadata {
   ino: number
   mode: number
   time: number
+  atime?: number
+}
+
+/** OPFS manifest timestamps use integer microseconds. */
+interface FileTimes {
+  atime?: number
+  mtime?: number
 }
 
 interface Directory extends Metadata {
@@ -99,6 +106,7 @@ function timestamp(previous = 0): number {
 function stats(node: Node, bigint?: boolean): VfsStats | VfsBigIntStats {
   const dir = isDirectory(node)
   const time = new Date(node.time / 1000)
+  const atime = node.atime ?? node.time
   const link = isLink(node)
   const mode = (dir ? 0o040000 : link ? 0o120000 : 0o100000) | node.mode
   const size = dir ? 0 : link ? encoder.encode(node.target).length : node.size
@@ -109,15 +117,16 @@ function stats(node: Node, bigint?: boolean): VfsStats | VfsBigIntStats {
   if (!bigint) {
     const ms = node.time / 1000
     return {
-      size, mode, ino: node.ino, mtime: time, mtimeMs: ms, ctimeMs: ms, atimeMs: ms, birthtimeMs: ms, ...methods,
+      size, mode, ino: node.ino, mtime: time, mtimeMs: ms, ctimeMs: ms, atimeMs: atime / 1000, birthtimeMs: ms, ...methods,
     }
   }
   const ms = BigInt(Math.trunc(node.time / 1000))
   const ns = BigInt(node.time) * 1000n
   return {
     size: BigInt(size), mode: BigInt(mode), dev: 2n, ino: BigInt(node.ino), nlink: BigInt(isFile(node) ? node.paths.size : 1),
-    mtime: time, ctime: time, atime: time, birthtime: time,
-    mtimeMs: ms, ctimeMs: ms, atimeMs: ms, birthtimeMs: ms, mtimeNs: ns, ctimeNs: ns, atimeNs: ns, birthtimeNs: ns, ...methods,
+    mtime: time, ctime: time, atime: new Date(atime / 1000), birthtime: time,
+    mtimeMs: ms, ctimeMs: ms, atimeMs: BigInt(Math.trunc(atime / 1000)), birthtimeMs: ms,
+    mtimeNs: ns, ctimeNs: ns, atimeNs: BigInt(atime) * 1000n, birthtimeNs: ns, ...methods,
   }
 }
 
@@ -525,7 +534,7 @@ export class OpfsVfs implements Vfs {
     for (const path of node.paths) this.publish({ kind: 'write', path, mode: node.mode, entryChanged: false })
   }
 
-  openFileSync(path: string, flags: string | number = 'r', mode?: number): VfsOpenFile {
+  openFileSync(path: string, flags: string | number = 'r', mode?: number): VfsOpenFile & { setTimes(times: FileTimes): void } {
     path = this.resolvePath(path, followOpenPath(flags)).path
     const access = openMode(flags)
     let node = this.pathFile(path, access.create, access.exclusive)
@@ -554,6 +563,7 @@ export class OpfsVfs implements Vfs {
       },
       truncate: size => { check(access.writable); this.resize(file, size, path) },
       chmod: permissions => { check(); this.chmod(file, permissions) },
+      setTimes: times => { check(access.writable); this.setTimes(file, times) },
       stat: () => { check(); return stats(file) as VfsStats },
       statBigInt: () => { check(); return stats(file, true) as VfsBigIntStats },
       close: () => {
@@ -651,6 +661,23 @@ export class OpfsVfs implements Vfs {
   private chmod(node: Node, mode: number, path?: string): void {
     node.mode = mode & 0o7777
     node.time = timestamp(node.time)
+    this.metadataChanged(node, path)
+  }
+
+  private setTimes(node: Node, times: FileTimes, path?: string): void {
+    if (times.atime === undefined && times.mtime === undefined) return
+    node.atime = times.atime ?? node.atime ?? node.time
+    node.time = times.mtime ?? node.time
+    this.metadataChanged(node, path)
+  }
+
+  setTimesSync(path: string, times: FileTimes): void {
+    path = this.resolvePath(path).path
+    this.setTimes(this.get(path), times, path)
+  }
+
+  private metadataChanged(node: Node, path?: string): void {
+    // The VFS mutation interface uses chmod for metadata-only changes.
     for (const name of isFile(node) ? node.paths : [path!]) this.publish({ kind: 'chmod', path: name, mode: node.mode })
   }
 
@@ -765,7 +792,7 @@ export class OpfsVfs implements Vfs {
       if (!isFile(node)) directories.set(node, path)
     }
     return Array.from(nodes, node => ({
-      ino: node.ino, mode: node.mode, time: node.time,
+      ino: node.ino, mode: node.mode, time: node.time, atime: node.atime,
       ...(isFile(node) ? { paths: [...node.paths], size: node.size } : { paths: [directories.get(node)!] }),
       ...(isLink(node) ? { target: node.target } : {}),
     }))

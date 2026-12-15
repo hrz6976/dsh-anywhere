@@ -172,11 +172,14 @@ See [Profiling the iPhone app](ios/Profiling.md) to measure CPU, wakeups, memory
 
 DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated Worker (via `@deepseek-ai/dsh-experimental-webworker-runtime`), pairs it with the stock `dsh web` UI, and mounts shared host volumes (`/workspaces`, `/root`, `/tmp`, and read-only `/opt/dsh`) into an in-browser Alpine Linux VM (`unkernel`) over 9p.
 
+Node commands use [Edge.js with QuickJS](https://wasmer.io/wasmer/edgejs-quickjs) through the [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk). Each process runs in a dedicated Worker and accesses workspace files through the host. The web app downloads the guest on first use and caches it for offline use. The iOS app bundles it. Self-hosting requires a secure context, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+
 ```text
 src/shared/                  core-js polyfills, page↔Worker control protocol, distros/relay URL resolution
 src/worker/                  host Worker: OPFS mirror, Node-shim fixes, account bridge, workspace ops, pty
 src/worker/vm/               unkernel Linux VM boot, 9p shared mounts, on-demand package installer
 src/worker/modules/          ephemeral sub-Workers for LibreOffice, FFmpeg, and ONNX Runtime Web
+src/worker/modules/edge/     Edge.js process lifecycle and workspace mounts
 src/page/                    pre-Cordis bootstrap, control client, account bridge, ZIP helpers, iOS helpers
 src/sw/sw.ts                 PWA Service Worker (Workbox precache manifest)
 src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 server
@@ -219,6 +222,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - The Python packages archive includes headless OpenCV. When the build cache is empty, refreshing the guest packages cross-compiles it using Zig, CMake, Ninja and Python 3. Normal app builds use the checked-in archives.
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 - **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
+- **Edge.js prebuild** — `npm run prebuilds:edge` verifies the pinned packages and uses Wasmer CLI 7.6.0 to bundle `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19` for offline use. Normal builds use `prebuilds/edge.webc.gz` (~27 MiB).
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `5cbf6b8d6` (`0.3.0-rc.2`), applied via `npm run patch:upstream`.
 

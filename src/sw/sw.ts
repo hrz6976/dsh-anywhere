@@ -23,7 +23,7 @@ sw.addEventListener('message', event => {
 const REVISION_KEY = MANIFEST.map(e => typeof e === 'string' ? e : `${e.url}:${e.revision ?? ''}`).join('|')
 const DISTROS_ORIGIN = typeof __DSH_DISTROS_ORIGIN__ === 'string' ? __DSH_DISTROS_ORIGIN__ : ''
 const R2_PRECACHE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json)$/
-const R2_OFFLINE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json|lazy\/[a-f0-9]{64}\.tar\.gz)$/
+const R2_OFFLINE_PATH = /^\/(?:vfs-image\.[a-f0-9]{16}\.tar\.gz|index\.[a-f0-9]{16}\.json|lazy\/[a-f0-9]{64}\.tar\.gz|edge\.[a-f0-9]{16}\.webc\.gz)$/
 
 function isDistrosOrigin(origin: string): boolean {
   if (DISTROS_ORIGIN !== '' && origin === DISTROS_ORIGIN) return true

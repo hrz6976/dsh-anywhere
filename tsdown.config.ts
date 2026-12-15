@@ -117,6 +117,19 @@ export default defineConfig([
     define,
     outputOptions: { codeSplitting: false },
   },
+  // Edge.js owns its WASIX workers and mounts only the directories granted by the Host.
+  {
+    entry: { 'edge-worker': 'src/worker/modules/edge/worker.ts' },
+    outDir: browserDir,
+    format: ['esm'],
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle: [/.*/], onlyBundle: false },
+  },
   // 1a. Dedicated unkernel Linux VM Worker (zero-patch tailscale-port NetBackend extension)
   {
     entry: { 'unkernel-worker': 'src/worker/vm/unkernel-worker.ts' },
