@@ -185,7 +185,7 @@ plugins/browser-workspace/   native UI plugin (General → Data, Files transfer 
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
 vendor/deepseek-harness/     git submodule at 5cbf6b8d6 (0.3.0-rc.2, patched via patches/)
-vendor/unkernel/             git submodule pinned to v0.3.0-261211-8c60aa6, matching the npm package
+vendor/unkernel/             browser VM host and guest tools at 294f213, kernel WASM from unkernel@0.3.0-261211-8c60aa6
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
 
