@@ -82,6 +82,14 @@ export function apply(ctx: Context): void {
     if (isSshWorkspace(agent.session.header.cwd)) agent.ctx.tools.setRoot(new SshTools())
   })
   ctx.systemPrompt.section({
+    name: 'browser:linux-packages',
+    order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
+    text: ({ agent }) => !agent || isSshWorkspace(agent.session.header.cwd) || !ctx.tools.get('bash', agent) ? ''
+      : 'The local VM runs Alpine Linux. Install system packages with `apk add <package>`. '
+        + 'If workspace-write denies this command, request one-time approval to retry that exact command with '
+        + 'sandbox_permissions="danger-full-access" and a justification. Python packages can use `pip install --user` outside a virtual environment.',
+  })
+  ctx.systemPrompt.section({
     name: 'browser:attachments',
     order: ctx.systemPrompt.getSectionOrder('DELIVERABLE_FILE_REFERENCES'),
     text: ({ agent }) => isSshWorkspace(agent?.session.header.cwd)
