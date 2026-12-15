@@ -20,7 +20,7 @@ function pipe() {
 }
 
 /** One worker per authority and process lifetime. Only the Host ever opens OPFS. */
-export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: string, env: Record<string, string>, roots: Grant[]) {
+export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: string, env: Record<string, string>, roots: Grant[], kwbox = false) {
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
     throw Error('Edge.js requires cross-origin isolation (COOP and COEP)')
   }
@@ -60,8 +60,8 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
     }
   }
   const start = (async () => {
-    if (command === 'pnpm') finish = await prepareProfilePnpm(disk, cwd, args)
-    if (!stopped) send({ type: 'launch', archive, mounts: edgeMounts(roots), command, cwd, args, env })
+    if (!kwbox && command === 'pnpm') finish = await prepareProfilePnpm(disk, cwd, args)
+    if (!stopped) send({ type: 'launch', archive, mounts: edgeMounts(roots), command, cwd, args, env, kwbox })
   })().catch(fail)
   const stdin = new WritableStream<string | Uint8Array>({
     async write(bytes) { await start; if (!stopped) send({ type: 'stdin', bytes }) },

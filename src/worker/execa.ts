@@ -13,7 +13,7 @@ import { appendFile, writeFile } from 'node:fs/promises'
 import { PassThrough, type Readable } from 'node:stream'
 import type { Subprocess as UnkernelSubprocess } from 'unkernel/web'
 import { edgeKernel } from './modules/edge/index.ts'
-import { getLinuxVm } from './vm/boot.ts'
+import { getLinuxLauncher } from './vm/boot.ts'
 
 const DEFAULT_PATH = '/run/kw/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 const DEFAULT_MAX_BUFFER = 100 * 1024 * 1024
@@ -154,7 +154,7 @@ function isNotFoundError(error: unknown): boolean {
 let nextSyntheticPid = 1000
 
 export function createExeca(getVm: VmProvider = async file => ({
-  kernel: ['node', 'npm', 'pnpm', 'npx'].includes(file) ? edgeKernel : (await getLinuxVm()).kernel,
+  kernel: ['node', 'npm', 'pnpm', 'npx'].includes(file) ? edgeKernel : await getLinuxLauncher(),
 })) {
   function execa(
     file: string,

@@ -4,6 +4,7 @@ export interface EdgeLaunch {
   type: 'launch'
   archive: string
   mounts: string[]
+  kwbox?: boolean
   command: 'ptc' | NodeCommand
   args: string[]
   cwd: string

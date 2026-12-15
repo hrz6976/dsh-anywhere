@@ -175,6 +175,8 @@ DSH Anywhere runs the upstream DeepSeek Harness `web` profile inside a Dedicated
 
 PTC and the local plugin manager use [Edge.js with QuickJS](https://wasmer.io/wasmer/edgejs-quickjs) through the [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk). Each process runs in a dedicated Worker and accesses workspace files through the host. PTC retains the process across calls in the same environment. The web app downloads the guest on first use and caches it for offline use. The iOS app bundles it. Self-hosting requires a secure context, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
 
+Alpine exposes `node`, `npm`, `pnpm` and `npx` through kwbox. Run them under `/workspaces`, `/root` or `/tmp` to share files with Linux. The first two persist across restarts. In workspace-write mode, npm and npx default to a temporary cache under `/tmp`. Package scripts run in Edge.js with its bundled shell and coreutils. Native Node add-ons, arbitrary Alpine executables and Linux's private root filesystem are unavailable.
+
 Only install trusted plugins, because their code runs in the Harness host and client.
 
 ```text

@@ -40,6 +40,7 @@ export class EdgeStorage {
   private readonly roots: Root[]
   private readonly mounts: string[]
   private readonly files = new Map<number, { mount: number; file: OpenFile }>()
+  private readonly paths = new Map<number, Uint8Array>()
   private next = 1
   private closed = false
 
@@ -52,6 +53,7 @@ export class EdgeStorage {
     this.closed = true
     for (const { file } of this.files.values()) file.close?.()
     this.files.clear()
+    this.paths.clear()
   }
 
   async respond(message: unknown): Promise<void> {
@@ -136,6 +138,7 @@ export class EdgeStorage {
 
   private dispatch({ mount, method, args }: HostFileSystemRequest) {
     if (this.closed) fail('EBADF', method)
+    if (mount === 0) return this.metadataOperation(method, args)
     const base = this.mounts[mount - 1]
     if (!Number.isInteger(mount) || !base) fail('EACCES', method)
     const path = (name: unknown) => {
@@ -178,5 +181,51 @@ export class EdgeStorage {
       case 'close': file.close?.(); this.files.delete(key); return null
       default: fail('ENOTSUP', method)
     }
+  }
+
+  // The SDK only forwards ordinary file and directory operations. This
+  // virtual mount exposes realpath reads and single-operation metadata writes.
+  private metadataOperation(method: string, [key, position, bytes]: unknown[]) {
+    if (method === 'flush') return null
+    if (method === 'stat' && key === '') return { kind: 'directory', size: 0 }
+    if (typeof key === 'string' && key.startsWith('realpath-') && (method === 'stat' || method === 'open')) {
+      const name = decodeURIComponent(key.slice('realpath-'.length))
+      if (vfsPath(name) !== name) fail('EINVAL', name)
+      const path = new TextEncoder().encode(this.disk.realpathSync(this.resolve(name).path))
+      if (method === 'stat') return { kind: 'file', size: path.length }
+      const id = this.next++
+      this.paths.set(id, path)
+      return id
+    }
+    if (typeof key === 'number' && this.paths.has(key)) {
+      const path = this.paths.get(key)!
+      if (method === 'fileStat') return { kind: 'file', size: path.length }
+      if (method === 'read') {
+        const start = offset(position)
+        return path.slice(start, start + offset(bytes))
+      }
+      if (method === 'close') this.paths.delete(key)
+      else fail('EINVAL', method)
+      return null
+    }
+    if ((method === 'stat' && key === 'metadata') || (method === 'fileStat' && key === 0)) return { kind: 'file', size: 0 }
+    if (method === 'open' && key === 'metadata') return 0
+    if (method === 'close' || method === 'setLen') return null
+    if (method !== 'write' || key !== 0 || position !== 0 || !(bytes instanceof Uint8Array) || bytes.length > CHUNK_BYTES) fail('EINVAL', method)
+    const [op, name, value] = JSON.parse(new TextDecoder().decode(bytes))
+    if (typeof name !== 'string' || vfsPath(name) !== name) fail('EINVAL', method)
+    const dest = this.resolve(name, op === 'chmod')
+    if (!dest.writable) fail('EACCES', name)
+    if (op === 'chmod' && Number.isInteger(value) && value >= 0) {
+      // WASIX stat supplies only the file type bits when permissions are unknown.
+      if (value < 0o10000) this.disk.chmodSync(dest.path, value & 0o777)
+    } else if (op === 'symlink' && typeof value === 'string') {
+      this.disk.symlinkSync(value, dest.path)
+    } else if (op === 'link' && typeof value === 'string' && vfsPath(value) === value) {
+      const source = this.resolve(value, false)
+      if (!source.writable) fail('EACCES', value)
+      this.disk.linkSync(source.path, dest.path)
+    } else fail('EINVAL', method)
+    return bytes.length
   }
 }

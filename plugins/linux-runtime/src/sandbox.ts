@@ -12,6 +12,13 @@ import { mkdir, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { execInVm } from '@dsh-browser/vm-bridge'
 
+// Preserve the host's resolved roots across subprocess.spawn. The command
+// bridge runs outside bwrap and cannot infer these from the Linux mount table.
+const nodeRoots = new WeakMap<readonly string[], readonly string[]>()
+export function nodeWriteRoots(argv: readonly string[]): readonly string[] | undefined {
+  return nodeRoots.get(argv) ?? (argv[0]?.endsWith('/bwrap') ? [] : undefined)
+}
+
 export class LinuxSandboxProvider extends SandboxProvider {
   private bwrapPath: string | null | undefined = undefined
 
@@ -53,6 +60,7 @@ export class LinuxSandboxProvider extends SandboxProvider {
       '--setenv', 'DSH_SANDBOX_MODE', policy.mode,
     ]
 
+    let writable: string[] = []
     if (policy.mode === 'workspace-write') {
       const uniqueRoots = new Set<string>(['/tmp'])
       for (const requiredRoot of [policy.workspaceRoot, tmpdir()]) {
@@ -67,11 +75,14 @@ export class LinuxSandboxProvider extends SandboxProvider {
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }
-      baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', [...uniqueRoots].join(':'))
+      writable = [...uniqueRoots]
+      baseArgs.push('--setenv', 'DSH_SANDBOX_ROOTS', writable.join(':'))
     }
 
+    const confined = [...baseArgs, '--', ...argv]
+    nodeRoots.set(confined, writable)
     return {
-      argv: [...baseArgs, '--', ...argv],
+      argv: confined,
       enforcement: 'full',
       denialSignatures: ['read-only file system', 'permission denied'],
       runnerFailureRules: [{ fatalSignatures: ['bwrap: '] }],

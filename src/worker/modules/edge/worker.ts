@@ -7,6 +7,40 @@ import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 installHostFileSystemWorkerBridge()
 
+// WASIX keeps links in a per-process overlay and does not forward chmod to
+// native mounts. Issue these operations synchronously on a dedicated mount,
+// including in Node children launched by npm scripts.
+const kwboxFs = `
+const fs = require('node:fs')
+const { resolve } = require('node:path')
+const { callbackify } = require('node:util')
+const shared = path => /^\\/(workspaces|root|tmp)(\\/|$)/.test(path)
+// WASIX stat follows host symlinks, hiding their targets from Node's
+// module loader. Resolve the entrypoint before looking up relative imports.
+const originalRealpath = fs.realpathSync
+fs.realpathSync = function (name, options) {
+  const path = resolve(String(name))
+  if (!shared(path)) return originalRealpath(name, options)
+  const encoding = typeof options === 'string' ? options : options?.encoding
+  const bytes = fs.readFileSync('/.kwbox/realpath-' + encodeURIComponent(path))
+  return encoding === 'buffer' ? bytes : bytes.toString(encoding || 'utf8')
+}
+fs.realpathSync.native = fs.realpathSync
+for (const op of ['link', 'symlink', 'chmod']) {
+  const original = fs[op + 'Sync']
+  const sync = fs[op + 'Sync'] = function (a, b, ...rest) {
+    const path = resolve(String(op === 'chmod' ? a : b))
+    if (!shared(path)) return original(a, b, ...rest)
+    const value = op === 'chmod' ? (typeof b === 'string' ? parseInt(b, 8) : b)
+      : op === 'link' ? resolve(String(a)) : String(a)
+    fs.writeFileSync('/.kwbox/metadata', JSON.stringify([op, path, value]))
+  }
+  fs.promises[op] = async (...args) => sync(...args)
+  fs[op] = callbackify(fs.promises[op])
+}
+require('node:module').syncBuiltinESMExports()
+`
+
 // The upstream child speaks its private RPC protocol over FD 7. Keep raw program
 // output off the protocol stream and pass it through the diagnostic pipe.
 const relay = `
@@ -63,6 +97,10 @@ async function createSandbox(launch: EdgeLaunch, client: Sandbox['wasmer'], sdk:
   const builder = core.sandbox()
   builder.package(await core.loadPackageBytes(await read(launch.archive, true)))
   launch.mounts.forEach((path, index) => builder.mountHost(path, index + 1, false))
+  if (launch.kwbox) {
+    builder.mountHost('/.kwbox', 0, false)
+    builder.file('kwbox.cjs', new TextEncoder().encode(kwboxFs))
+  }
   if (launch.command === 'ptc') {
     const url = new URL('./ptc.mjs' + self.location.search, self.location.href)
     builder.file('ptc.mjs', await read(url.href))
@@ -78,6 +116,14 @@ const ready = Promise.withResolvers<Process>()
 async function run(sandbox: Sandbox, req: EdgeLaunch) {
   const args = req.command === 'ptc' ? ['-e', relay, '--', ...req.args] : req.args
   const env = { ...req.env }
+  if (req.kwbox) {
+    env.NODE_OPTIONS = ['--require=/workspace/kwbox.cjs', env.NODE_OPTIONS].filter(Boolean).join(' ')
+  }
+  if (req.command === 'npm' || req.command === 'npx') {
+    // Bound concurrent tarball extraction and cache writes on OPFS.
+    env.npm_config_maxsockets ??= '4'
+    env.npm_config_progress ??= 'false'
+  }
   const cmd = sandbox.command(req.command === 'ptc' ? 'node' : req.command, args, { cwd: req.cwd, env })
   proc = await cmd.spawn({ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
   ready.resolve(proc)

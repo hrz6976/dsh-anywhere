@@ -14,6 +14,8 @@ import {
   resetDataDisk,
   type ExecResult,
   type NetSpec,
+  type PipeOptions,
+  type PtyOptions,
   type SupportReport,
   type WorkerKernel,
 } from 'unkernel/web'
@@ -21,6 +23,7 @@ import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
+import { createNodeCommands, grantNodeWrites } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
@@ -376,6 +379,7 @@ async function bootOnce(): Promise<RunningVm> {
             [DSH_ROOT]: { fs: mountReadOnlyVfs(image, DSH_ROOT), readOnly: true },
           },
           commands: {
+            ...createNodeCommands(dropCaches),
             ...packageCommands(
               manifest.packages,
               path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase),
@@ -457,11 +461,33 @@ async function bootOnce(): Promise<RunningVm> {
 }
 
 /** Prepare the mounted volumes before starting a host-requested subprocess. */
-export async function getLinuxVm(): Promise<RunningVm> {
+async function getLinuxVm(): Promise<RunningVm> {
   if (active === null) booting ??= bootOnce().finally(() => { booting = null })
   const vm = active ?? await booting!
   await vm.dropCaches()
   return vm
+}
+
+/** Terminals, subprocesses and execa shells can all run kwbox commands. */
+export async function getLinuxLauncher(writeRoots?: readonly string[]) {
+  const { kernel } = await getLinuxVm()
+  async function launch<T extends { ended: Promise<unknown> }>(start: (env: Record<string, string>) => Promise<T>) {
+    const grant = grantNodeWrites(writeRoots)
+    try {
+      const proc = await start(grant.env)
+      void proc.ended.then(grant.release, grant.release)
+      return proc
+    } catch (error) {
+      grant.release()
+      throw error
+    }
+  }
+  return {
+    spawn: (file: string, args: readonly string[], opts: PipeOptions) =>
+      launch(env => kernel.spawn(file, args, { ...opts, env: { ...opts.env, ...env } })),
+    spawnTerminal: (file: string, args: readonly string[], opts: PtyOptions) =>
+      launch(env => kernel.spawn(file, args, { ...opts, env: { ...opts.env, ...env } })),
+  }
 }
 
 /** Run one command inside the Linux VM over vsock (`kwtty`). */
@@ -471,11 +497,12 @@ export async function execInVm(
   opts: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean } = {},
 ): Promise<VmExecOutput> {
   const { kernel } = await getLinuxVm()
+  const grant = grantNodeWrites()
   const res: ExecResult<string> = await kernel.exec(file, args, {
     cwd: opts.cwd,
-    env: { HOME: '/root', TMPDIR: '/tmp', ...opts.env },
+    env: { HOME: '/root', TMPDIR: '/tmp', ...opts.env, ...grant.env },
     user: 'root',
-  })
+  }).finally(grant.release)
   if (opts.syncAfter) await Promise.all([kernel.sync(), store?.flush()])
   return {
     exitCode: res.exitCode,

@@ -9,6 +9,7 @@
  *   256 KiB, and direct `resize()` / `SIGWINCH` forwarding.
  */
 import { launchPtc, ptcExecutable } from './ptc.ts'
+import { nodeWriteRoots } from './sandbox.ts'
 import { Buffer } from 'node:buffer'
 import { appendFile, mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,7 @@ import type {
   SubprocessTerminalHandle,
   SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import { execInVm, getLinuxVm } from '@dsh-browser/vm-bridge'
+import { execInVm, getLinuxLauncher } from '@dsh-browser/vm-bridge'
 import type { Pty, Subprocess as UnkernelSubprocess } from 'unkernel/web'
 
 const SIGNAL_BY_NUM: Readonly<Record<number, NodeJS.Signals>> = {
@@ -270,14 +271,14 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
 
     const done: Promise<SubprocessOutcome> = (async () => {
       try {
-        const { kernel } = await getLinuxVm()
+        const launcher = await getLinuxLauncher(nodeWriteRoots(spec.argv))
         if (terminated) return { exitCode: null, signal: 'SIGTERM' }
         const ignoreStdin = spec.stdio.stdin === 'ignore'
         const spawnFile = ignoreStdin ? '/bin/sh' : spec.argv[0]!
         const spawnArgs = ignoreStdin
           ? ['-c', 'exec "$@" </dev/null', 'sh', ...spec.argv]
           : spec.argv.slice(1)
-        const proc = await kernel.spawn(spawnFile, spawnArgs, {
+        const proc = await launcher.spawn(spawnFile, spawnArgs, {
           pty: false,
           cwd: spec.cwd,
           env: buildGuestEnv(spec.env),
@@ -374,8 +375,8 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     if (!Array.isArray(spec.argv) || spec.argv.length === 0) {
       throw new SubprocessError('spawnTerminal requires non-empty argv', 'SUBPROCESS_INVALID_ARGV')
     }
-    const { kernel } = await getLinuxVm()
-    const pty = await kernel.spawn(spec.argv[0], spec.argv.slice(1), {
+    const launcher = await getLinuxLauncher(nodeWriteRoots(spec.argv))
+    const pty = await launcher.spawnTerminal(spec.argv[0], spec.argv.slice(1), {
       pty: true,
       cols: Math.max(2, spec.cols),
       rows: Math.max(2, spec.rows),

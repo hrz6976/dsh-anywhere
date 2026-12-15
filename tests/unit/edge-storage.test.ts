@@ -73,6 +73,7 @@ describe('Edge.js host filesystem', () => {
     expect(await rpc(1, 'readDir', 'default')).toMatchObject([{ name: 'locked' }, { name: 'plugin' }])
     await expect(rpc(1, 'stat', 'default/loop')).rejects.toMatchObject({ code: 'ELOOP' })
     await expect(rpc(1, 'open', 'default/outside', ...read)).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(rpc(0, 'open', 'realpath-' + encodeURIComponent(work + '/outside'))).rejects.toMatchObject({ code: 'EACCES' })
     await expect(rpc(1, 'open', 'default/parent/new', ...create)).rejects.toMatchObject({ code: 'EACCES' })
     await expect(rpc(1, 'open', 'default/plugin/index.js', ...create)).rejects.toMatchObject({ code: 'EACCES' })
     await expect(rpc(2, 'open', '.dsh/profiles/web/work/new', ...create)).rejects.toMatchObject({ code: 'EACCES' })
@@ -85,6 +86,30 @@ describe('Edge.js host filesystem', () => {
     await expect(rpc(1, 'setFileTimes', fd, null, '0')).rejects.toMatchObject({ code: 'EBADF' })
     await rpc(1, 'remove', 'default/outside')
     expect(await disk.promises.readFile('/workspaces/secret', 'utf8')).toBe('private')
+  })
+
+  it('shares links and executable modes without allowing writes to read-only targets', async () => {
+    const operation = (...args: unknown[]) => rpc(0, 'write', 0, 0, bytes(JSON.stringify(args)))
+    const cli = work + '/cli'
+    const locked = work + '/locked/secret'
+    await disk.promises.writeFile(cli, 'ok')
+    await disk.promises.writeFile(locked, 'secret')
+    await operation('link', work + '/bin', cli)
+    await operation('symlink', work + '/alias', 'bin')
+    await operation('chmod', work + '/alias', 0o755)
+    expect(disk.readlinkSync(work + '/alias')).toBe('bin')
+    const fd = await rpc(0, 'open', 'realpath-' + encodeURIComponent(work + '/alias'))
+    expect(await rpc(0, 'read', fd, 0, 4096)).toEqual(bytes(work + '/bin'))
+    await rpc(0, 'flush', fd)
+    await rpc(0, 'close', fd)
+    expect(Number(disk.statSync(cli).mode) & 0o777).toBe(0o755)
+    expect(await disk.promises.readFile(work + '/alias', 'utf8')).toBe('ok')
+    await operation('symlink', work + '/alias2', locked)
+    await expect(operation('chmod', work + '/alias2', 0o777)).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(operation('link', work + '/copy', locked)).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(operation('symlink', locked + '-alias', cli)).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(operation('link', work + '/../copy', cli)).rejects.toMatchObject({ code: 'EINVAL' })
+    await expect(operation('unlink', cli)).rejects.toMatchObject({ code: 'EINVAL' })
   })
 
   it('keeps descriptor identity across rename, unlink, and replacement, then releases it at teardown', async () => {

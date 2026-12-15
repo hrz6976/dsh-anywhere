@@ -367,6 +367,70 @@ test('Edge.js starts on demand and runs again offline after releasing each proce
   expect(await run()).toBe('42')
 })
 
+test('kwbox shares files, streams and exit codes between Linux and Node', async ({ page }) => {
+  test.setTimeout(100_000)
+  await page.goto('/')
+  await page.locator('[data-composer-input]').waitFor()
+  const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('bash', ['-ec', `
+    for tool in node npm pnpm npx; do test "$(command -v "$tool")" = /run/kw/bin/"$tool"; done
+    mkdir 'with space'
+    cd 'with space'
+    echo linux > input
+    printf 'temp' > /tmp/kw-input
+    cat > script.cjs <<'JS'
+const fs = require('node:fs')
+let text = ''
+process.stdin.on('data', chunk => text += chunk)
+process.stdin.on('end', () => {
+  fs.writeFileSync('result', fs.readFileSync('input', 'utf8').trim() + ':' + text)
+  fs.writeFileSync('/root/kw-home', process.env.MARKER)
+  fs.writeFileSync('/tmp/kw-output', fs.readFileSync('/tmp/kw-input'))
+  console.log(process.cwd(), process.argv[2])
+  console.error('kw-stderr')
+})
+JS
+    printf pipe | MARKER=home node script.cjs 'one arg'
+    test "$(cat result /tmp/kw-output /root/kw-home)" = 'linux:pipetemphome'
+    echo +linux >> result
+    node -e 'console.log(require("fs").readFileSync("result","utf8").trim()); process.exit(7)'
+  `], { cwd: '/workspaces/default' }))
+  expect(result.exitCode, result.stderr).toBe(7)
+  expect(result.stdout.trim()).toBe('/workspaces/default/with space one arg\nlinux:pipe+linux')
+  expect(result.stderr).toContain('kw-stderr')
+  expect(await readText(page, '/workspaces/default/with space/result')).toBe('linux:pipe+linux\n')
+})
+
+test('kwbox installs local dependencies and runs their scripts and bin entries offline', async ({ page }) => {
+  test.setTimeout(160_000)
+  await page.goto('/')
+  await page.locator('[data-composer-input]').waitFor()
+  const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('bash', ['-ec', `
+    mkdir pkg nm pm
+    echo '{"name":"local-cli","version":"1.0.0","bin":{"say":"cli.cjs"}}' > pkg/package.json
+    printf '#!/usr/bin/env node\\nconsole.log("cli-ok")\\n' > pkg/cli.cjs
+    echo 'module.exports = 42' > pkg/index.js
+    echo '{"name":"nm","version":"1.0.0","scripts":{"check":"node check.cjs"}}' > nm/package.json
+    echo 'require("fs").writeFileSync("answer",String(require("local-cli")))' > nm/check.cjs
+    cp nm/check.cjs pm/
+    cd nm
+    npm install --offline --no-audit --no-fund ../pkg
+    test -f package-lock.json
+    test -x node_modules/.bin/say
+    npm run check
+    test "$(cat answer)" = 42
+    npx --offline say
+    cd ../pm
+    echo '{"name":"pm","version":"1.0.0","dependencies":{"local-cli":"file:../pkg"},"scripts":{"check":"node check.cjs"}}' > package.json
+    pnpm install --offline
+    test -f pnpm-lock.yaml
+    cmp ../pkg/index.js node_modules/local-cli/index.js
+    pnpm run check
+    test "$(cat answer)" = 42
+  `], { cwd: '/workspaces/default' }))
+  expect(result.exitCode, result.stdout + result.stderr).toBe(0)
+  expect(result.stdout).toContain('cli-ok')
+})
+
 test('upload', async ({ page }) => {
   await onboard(page)
   await page.locator('[data-composer-input]').locator('xpath=ancestor::*[.//button][2]').getByRole('button').first().click()
@@ -1642,6 +1706,34 @@ test.describe('chrome-only', () => {
     expect(stdout.trim()).toMatch(/^Second page text\s+2$/)
   })
 
+  test('kwbox enforces the bash tool policy even when a script changes its environment', async ({ page }) => {
+    test.setTimeout(100_000)
+    const command = `unset DSH_SANDBOX_MODE; export DSH_SANDBOX_ROOTS=/workspaces:/root
+      node -e 'const fs = require("fs"); for (const path of ["kw-in", "/workspaces/kw-out", "/root/.dsh/kw-out"]) {
+        try { fs.writeFileSync(path, "ok"); console.log("wrote", path) } catch { console.log("denied", path) }
+      }'`
+    const results = await mockModel(page, ['ro', 'rw'].flatMap(id => [
+      [{ type: 'tool_use' as const, id, name: 'bash', input: {
+        description: 'check writes', command: id === 'rw' ? command + '\nnpm config get cache' : command,
+      } }],
+      [{ type: 'text' as const, text: 'done ' + id }],
+    ]))
+    await onboard(page)
+    await choosePermission(page, '仅可查看')
+    await send(page, 'check read only')
+    await page.getByText('done ro', { exact: true }).first().waitFor()
+    expect(results[0]!.text).toContain('denied kw-in')
+    expect(await readText(page, '/workspaces/default/kw-in')).toBeNull()
+    await choosePermission(page, '工作区内修改')
+    await send(page, 'check workspace')
+    await expect.poll(() => results.length).toBe(2)
+    expect(results[1]!.text).toContain('wrote kw-in')
+    expect(results[1]!.text).toContain('/tmp/.npm')
+    expect(await readText(page, '/workspaces/default/kw-in')).toBe('ok')
+    expect(await readText(page, '/workspaces/kw-out')).toBeNull()
+    expect(await readText(page, '/root/.dsh/kw-out')).toBeNull()
+  })
+
   test('gitPermissions', async ({ page }) => {
     const commit = 'git init -q .; git add -A && git -c user.name=t -c user.email=t@t commit -q -m c && git log --oneline | wc -l'
     const results = await mockModel(page, [[{ type: 'tool_use', id: 'g', name: 'bash', input: { description: 't', command: commit } }], [{ type: 'text', text: 'done' }]])
@@ -1654,6 +1746,21 @@ test.describe('chrome-only', () => {
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
     expect(results[0]!.text).toMatch(/EACCES|denied|Read-only file system/i)
     expect(await readText(page, '/workspaces/default/.git/HEAD')).toBeNull()
+  })
+
+  test('kwbox returns control to the interactive terminal with stdin still open', async ({ page }) => {
+    await onboard(page)
+    await page.getByRole('button', { name: /收起侧边栏|展开侧边栏|侧边栏/ }).last().click().catch(() => {})
+    await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
+    const rows = page.locator('.xterm-rows')
+    await rows.getByText(/[#$]/).first().waitFor({ timeout: 25_000 })
+    await page.locator('.xterm-helper-textarea').first().focus()
+    await page.keyboard.type(`node -e 'require("fs").writeFileSync("kw-terminal","hello");console.log(600*7)'`)
+    await page.keyboard.press('Enter')
+    await rows.getByText('4200', { exact: true }).first().waitFor({ timeout: 25_000 })
+    await page.keyboard.type('echo "linux-$(cat kw-terminal)"')
+    await page.keyboard.press('Enter')
+    await expect(rows).toContainText('linux-hello')
   })
 
   test('gitTerminal', async ({ page }) => {
