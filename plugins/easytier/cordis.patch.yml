@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-browser-easytier
+      name: '@dsh-browser/easytier'

@@ -48,3 +48,17 @@ export function setMeshStopped(mesh: Mesh, stopped: boolean): void {
     else localStorage.removeItem(key(mesh))
   } catch { /* Storage may be unavailable in a restricted browser. */ }
 }
+
+// Reserve a DHCP subnet while disconnected without turning the lease into a static IP.
+const subnetKey = 'dsh-browser:easytier-subnet'
+export function lastSubnet() {
+  try { return localStorage.getItem(subnetKey) }
+  catch { return null }
+}
+
+export function rememberSubnet(cidr: string | null) {
+  try {
+    if (cidr) localStorage.setItem(subnetKey, cidr)
+    else localStorage.removeItem(subnetKey)
+  } catch { /* Storage may be unavailable in a restricted browser. */ }
+}

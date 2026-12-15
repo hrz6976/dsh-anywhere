@@ -1,3 +1,4 @@
+import { openPlugins, toggleMesh } from './network-plugins.ts'
 import { expect, test, type Page } from '@playwright/test'
 import type { EasyTierNodeConfig, EasyTierStatus } from '../src/worker/easytier/protocol.ts'
 
@@ -31,13 +32,13 @@ function run(page: Page, ...args: string[]) {
 test('EasyTier DHCP and bidirectional VM traffic over the shared relay (chrome-only)', { tag: '@network' }, async ({ browser, page, baseURL }) => {
   test.skip(process.env.DSH_TEST_EASYTIER !== '1', 'Set DSH_TEST_EASYTIER=1 to exercise the live relay')
   test.setTimeout(120_000)
-  const peer = await browser.newPage({ baseURL })
+  const peer = await browser.newPage({ baseURL, locale: 'zh-CN' })
   const networkName = `test-${crypto.randomUUID()}`
   const networkSecret = crypto.randomUUID()
   try {
     await Promise.all([page, peer].map(async p => {
-      await p.goto('/')
-      await p.locator('[data-composer-input]').waitFor()
+      await openPlugins(p)
+      await toggleMesh(p, 'EasyTier', true)
     }))
     // One VM exists before joining. The other boots after the lease is acquired.
     expect((await run(page, 'echo', 'ready')).exitCode).toBe(0)

@@ -1,15 +1,45 @@
+import { openPlugins, toggleMesh } from './network-plugins.ts'
 import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
 import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
 test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
+  test('EasyTier is opt-in and disabling it releases the worker but keeps the saved network', async ({ page }) => {
+    await openPlugins(page)
+    expect(await page.evaluate(() => Boolean((window as any).__DSH_BROWSER__.easytier))).toBe(false)
+    await toggleMesh(page, 'EasyTier', true)
+    const worker = page.waitForEvent('worker', w => w.url().includes('easytier-worker.js'))
+    await page.evaluate(async () => {
+      const api = (window as any).__DSH_BROWSER__.easytier
+      ;(window as any).oldNode = api
+      await api.start({ networkName: 'persist', peers: ['ws://127.0.0.1:1/'], ipv4: '10.42.0.1/24' })
+    })
+    const started = await worker
+    const closed = new Promise<void>(resolve => started.once('close', () => resolve()))
+    await toggleMesh(page, 'EasyTier', false)
+    await closed
+    const offline = await page.evaluate(async () => {
+      const hosts = (window as any).__DSH_BROWSER__.remoteHosts
+      await hosts.save({ id: 'offline', label: 'peer', host: '10.42.0.2', port: 22,
+        username: 'alice', transport: 'auto', authMethod: 'password' })
+      return hosts.check('offline').catch(String)
+    })
+    expect(offline).toContain('EasyTier route unavailable')
+    expect(await page.evaluate(() => (window as any).oldNode.start().then(() => false, () => true))).toBe(true)
+    await openPlugins(page)
+    expect(page.workers().some(w => w.url().includes('easytier-worker.js'))).toBe(false)
+    await toggleMesh(page, 'EasyTier', true)
+    await expect.poll(() => page.evaluate(async () => {
+      const status = await (window as any).__DSH_BROWSER__.easytier.getStatus()
+      return status.running && status.config.networkName
+    })).toBe('persist')
+  })
+
   test('saved meshes start by default, manual stop survives reload and reconnect restores startup', async ({ page }) => {
-    await page.goto('/')
-    const ready = () => page.waitForFunction(() => '__DSH_BROWSER__' in window)
-    await ready()
-    // Client scripts can run while the browser is still reading IndexedDB.
-    await page.waitForFunction(() => '__ModuleLoader__' in window)
+    await openPlugins(page)
+    await toggleMesh(page, 'EasyTier', true)
+    const ready = () => page.waitForFunction(() => Boolean((window as any).__DSH_BROWSER__?.easytier))
     const workers: string[] = []
     page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
     // Count node creation without contacting Tailscale's control plane.
@@ -134,8 +164,8 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const workers: string[] = []
     page.on('worker', worker => workers.push(worker.url()))
     try {
-      await page.goto('/')
-      await page.waitForFunction(() => '__ModuleLoader__' in window)
+      await openPlugins(page)
+      await toggleMesh(page, 'EasyTier', true)
       const failures = await page.evaluate(async wispUrl => {
         const api = (window as unknown as { __DSH_BROWSER__: {
           setPreferences(prefs: { wispUrl: string }): Promise<unknown>
@@ -220,21 +250,11 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
   })
 
   test('shows on-demand Linux status and switches the internet egress cleanly', async ({ page }) => {
-    await page.addLocatorHandler(page.getByRole('dialog', { name: '预览版说明' }), async (dialog) => {
-      await dialog.getByRole('button', { name: '继续' }).click()
-    })
-    await page.goto('/')
-    await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})
-    const addKey = page.getByRole('button', { name: '添加 API Key' })
-    if (await addKey.waitFor({ timeout: 10_000 }).then(() => true, () => false)) {
-      await addKey.click()
-      await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
-      await page.getByRole('button', { name: '保存并继续' }).click()
-    }
-    await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+    await openPlugins(page)
+    await toggleMesh(page, 'EasyTier', true)
 
     // Network and host controls have separate settings pages.
-    await page.getByText('更多').last().click()
+    await page.getByRole('button', { name: '账号菜单' }).click()
     await page.getByText('设置', { exact: true }).click()
     await expect(page.getByRole('heading', { name: '通用设置' })).toBeVisible()
     for (const name of ['远程主机', 'Linux 沙箱', '公网出口', '组网']) {
@@ -324,11 +344,11 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const requestedUrls: string[] = []
     page.on('request', (req) => { requestedUrls.push(req.url()) })
 
-    await page.goto('/')
-    await page.waitForFunction(() => '__ModuleLoader__' in window)
+    await openPlugins(page)
+    await toggleMesh(page, 'EasyTier', true)
 
     // EasyTier WASM must not be fetched eagerly on page load.
-    expect(requestedUrls.some(u => u.includes('easytier'))).toBe(false)
+    expect(requestedUrls.some(u => /easytier-worker|easytier.*wasm/.test(u))).toBe(false)
 
     // Boot the real EasyTier WASM worker in Chrome via the page API and stop it cleanly.
     const started = await page.evaluate(async () => {

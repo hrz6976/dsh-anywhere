@@ -23,22 +23,14 @@ import type {
   TailscaleStatus,
   TailscaleWorkerEvent,
 } from '../worker/tailscale/protocol.ts'
-import { attachToEasyTierWorker, createAttachedEasyTierPort, type EasyTierWorkerClient } from '../worker/easytier/client.ts'
-import type {
-  EasyTierNodeConfig,
-  EasyTierStartOptions,
-  EasyTierStatus,
-  EasyTierWorkerEvent,
-} from '../worker/easytier/protocol.ts'
-
-import { meshStopped, savedNode, setMeshStopped } from './mesh-startup.ts'
+import { createMeshPlugins } from './mesh-plugins.ts'
+import { lastSubnet, meshStopped, savedNode, setMeshStopped } from './mesh-startup.ts'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
-const easytierWorkerUrl = new URL(`./easytier-worker.js${buildQuery}`, import.meta.url)
 const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
@@ -95,70 +87,6 @@ function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
   }
 }
 
-let easytierWorker: Worker | null = null
-let easytierClient: EasyTierWorkerClient | null = null
-const easytierListeners = new Set<(evt: EasyTierWorkerEvent) => void>()
-
-function browserSupportsJspi(): boolean {
-  const wa = WebAssembly as unknown as { Suspending?: unknown; promising?: unknown }
-  return typeof wa.Suspending === 'function' && typeof wa.promising === 'function'
-}
-
-function ensureEasyTierWorker(): { worker: Worker; client: EasyTierWorkerClient } {
-  if (easytierWorker !== null && easytierClient !== null) {
-    return { worker: easytierWorker, client: easytierClient }
-  }
-  const etWorker = new Worker(easytierWorkerUrl, { type: 'module', name: 'dsh-easytier' })
-  const etClient = attachToEasyTierWorker(etWorker)
-  etClient.onEvent((evt) => {
-    for (const listener of easytierListeners) listener(evt)
-  })
-  easytierWorker = etWorker
-  easytierClient = etClient
-  return { worker: etWorker, client: etClient }
-}
-
-function idleEasyTierStatus(): EasyTierStatus {
-  return browserSupportsJspi()
-    ? { phase: 'idle', running: false, connections: 0, peerCount: 0, ipv4: null, config: {}, error: null }
-    : {
-        phase: 'unsupported',
-        running: false,
-        connections: 0,
-        peerCount: 0,
-        ipv4: null,
-        config: {},
-        error: 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).',
-      }
-}
-
-/** Page API for the shared EasyTier node. Lazily spawns the Worker on first start/config write. */
-function createEasyTierApi(attach: () => Promise<void> = async () => {}) {
-  const ready = async (): Promise<EasyTierWorkerClient> => {
-    const { client } = ensureEasyTierWorker()
-    await attach()
-    return client
-  }
-  return {
-    getStatus: async (): Promise<EasyTierStatus> => await easytierClient?.getStatus() ?? { ...idleEasyTierStatus(), config: await savedNode('easytier') ?? {} },
-    start: async (cfg?: EasyTierStartOptions): Promise<EasyTierStatus> => {
-      const next = await (await ready()).start(cfg)
-      if (next.running) setMeshStopped('easytier', false)
-      return next
-    },
-    stop: async (): Promise<EasyTierStatus> => {
-      setMeshStopped('easytier', true)
-      return await easytierClient?.stop() ?? idleEasyTierStatus()
-    },
-    setConfig: async (patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus> =>
-      await (await ready()).setConfig(patch),
-    onEvent: (listener: (evt: EasyTierWorkerEvent) => void): (() => void) => {
-      easytierListeners.add(listener)
-      return () => { easytierListeners.delete(listener) }
-    },
-  }
-}
-
 let remoteHostStorePromise: Promise<RemoteHostStore> | null = null
 function getRemoteHostStore(): Promise<RemoteHostStore> {
   return (remoteHostStorePromise ??= RemoteHostStore.open())
@@ -198,10 +126,9 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     overlays = (await chooseWorkerHostSource({ image })).overlays
   }
 
-  const [savedTailscale, savedEasyTier] = await Promise.all([savedNode('tailscale'), savedNode('easytier')])
+  const savedTailscale = await savedNode('tailscale')
   const autoStartTailscale = savedTailscale !== null && !meshStopped('tailscale')
-  const autoStartEasyTier = savedEasyTier !== null && !meshStopped('easytier') && browserSupportsJspi()
-  const config = { ...resolveHostConfig(), easyTierCidr: savedEasyTier?.ipv4 }
+  const config = { ...resolveHostConfig(), easyTierCidr: (await savedNode('easytier'))?.ipv4 || lastSubnet() || undefined }
   let tailscaleAttachedToHost = autoStartTailscale
   const initialTailscalePort = autoStartTailscale
     ? (() => {
@@ -211,19 +138,12 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
       })()
     : undefined
 
-  let easytierAttachedToHost = autoStartEasyTier
-  const initialEasyTierPort = autoStartEasyTier
-    ? (() => {
-        const { worker: etW, client: etC } = ensureEasyTierWorker()
-        void etC.start().catch(() => {})
-        return createAttachedEasyTierPort(etW)
-      })()
-    : undefined
-
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
-  const ctrl = createControlClient(worker, config, initialTailscalePort, initialEasyTierPort)
+  const ctrl = createControlClient(worker, config, initialTailscalePort)
   const api = createBrowserApi(ctrl)
-  const save = () => Promise.all([api.flush(), tailscaleClient?.flush(), easytierClient?.flush()])
+  const networks = createMeshPlugins(new URL(import.meta.url), api)
+  const easytier = () => networks.getSnapshot().easytier
+  const save = () => Promise.all([api.flush(), tailscaleClient?.flush(), easytier()?.client?.flush()])
   const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, save)
   // Existing clients can check immediately. Avoid a second cold VFS download during first boot.
   const controlled = !!navigator.serviceWorker?.controller
@@ -249,18 +169,14 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     tailscaleAttachedToHost = true
     await api.setTailscalePort(createAttachedTailscalePort(ensureTailscaleWorker().worker))
   })
-  const easytierApi = createEasyTierApi(async () => {
-    if (easytierAttachedToHost) return
-    easytierAttachedToHost = true
-    await api.setEasyTierPort(createAttachedEasyTierPort(ensureEasyTierWorker().worker))
-  })
 
   const ssh = sshWorkspaces(getRemoteHostStore, {
     preferences: api.getPreferences,
     tailscale: tailscaleApi.getStatus,
-    easytier: easytierApi.getStatus,
+    easytier: async () => easytier()?.api.getStatus() ?? { running: false, ipv4: null, config: await savedNode('easytier') ?? {} },
+    easytierSignal: () => easytier()?.signal,
     tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
-    easytierPort: () => createAttachedEasyTierPort(ensureEasyTierWorker().worker),
+    easytierPort: () => easytier()!.port(),
   }, remoteWorkerUrl, path => ctrl.call<void>('ensureSshWorkspace', { path }))
   ctrl.onEvent(event => {
     if (event.event !== 'ssh-command') return
@@ -277,7 +193,8 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     updates,
     config,
     tailscale: tailscaleApi,
-    easytier: easytierApi,
+    networks,
+    get easytier() { return easytier()?.api },
     remoteHosts: {
       ...createRemoteHostsApi(),
       ...ssh,
@@ -289,9 +206,8 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
       localStorage.removeItem(INSTANCE_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
       setMeshStopped('tailscale', false)
-      setMeshStopped('easytier', false)
       if (tailscaleClient || await savedNode('tailscale')) await ensureTailscaleWorker().client.resetState()
-      if (easytierClient || await savedNode('easytier')) await ensureEasyTierWorker().client.resetState()
+      await networks.reset()
       return await api.resetStorage()
     },
     storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),

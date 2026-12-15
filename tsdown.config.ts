@@ -2,14 +2,11 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'tsdown'
+import { defineConfig, type UserConfig } from 'tsdown'
 
 const PROJECT_ROOT = dirname(fileURLToPath(import.meta.url))
 const DSH_REPO = resolve(process.env.DSH_REPO_ROOT ?? join(PROJECT_ROOT, 'vendor/deepseek-harness'))
 const RUNTIME_DIR = join(DSH_REPO, 'packages/experimental/webworker-runtime')
-const PLUGIN_DIR = join(PROJECT_ROOT, 'plugins/browser-workspace')
-const PLUGIN_LIB = join(PLUGIN_DIR, 'lib')
-
 const requireFromRuntime = createRequire(join(RUNTIME_DIR, 'package.json'))
 const { MODULE_PROXIES, MODULE_PROXY_PREFIXES } = await import(join(RUNTIME_DIR, 'src/module-proxies.ts')) as {
   MODULE_PROXIES: Record<string, string>
@@ -96,7 +93,6 @@ const define = {
   __DSH_IOS__: JSON.stringify(ios),
   __DSH_RELAY__: JSON.stringify(RELAY),
 }
-const pluginManifest = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8')) as { name: string }
 const pluginExternal = [/^react(?:\/|$)/, /^react-dom(?:\/|$)/, /^@deepseek-ai\//]
 
 export default defineConfig([
@@ -276,9 +272,9 @@ export default defineConfig([
     outputOptions: { codeSplitting: false, entryFileNames: 'sw.js' },
   },
   // 4. Native UI plugin client face (wrapped into upstream `__ModuleLoader__.load`)
-  {
-    entry: { client: 'plugins/browser-workspace/src/client.tsx' },
-    outDir: 'plugins/browser-workspace/lib',
+  ...['browser-workspace', 'easytier'].map((plugin): UserConfig => ({
+    entry: { client: `plugins/${plugin}/src/client.tsx` },
+    outDir: `plugins/${plugin}/lib`,
     format: ['cjs'],
     platform: 'browser',
     target: 'es2022',
@@ -291,16 +287,19 @@ export default defineConfig([
     deps: { neverBundle: pluginExternal, alwaysBundle: ['qr/dom.js'] },
     outputOptions: { codeSplitting: false },
     onSuccess() {
-      const cjsPath = join(PLUGIN_LIB, 'client.cjs')
+      const dir = join(PROJECT_ROOT, 'plugins', plugin)
+      const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string }
+      const cjsPath = join(dir, 'lib/client.cjs')
       const clientCjs = readFileSync(cjsPath, 'utf8').replace(/\n?\/\/# sourceMappingURL=.*$/, '')
-      const qrLicense = readFileSync(join(PROJECT_ROOT, 'node_modules/qr/LICENSE-MIT'), 'utf8')
+      const license = plugin === 'browser-workspace'
+        ? `/*! qr\n${readFileSync(join(PROJECT_ROOT, 'node_modules/qr/LICENSE-MIT'), 'utf8')}*/\n` : ''
       rmSync(cjsPath)
       writeFileSync(
-        join(PLUGIN_LIB, 'client.js'),
-        `/*! qr\n${qrLicense}*/\nwindow.__ModuleLoader__.load({id:${JSON.stringify(pluginManifest.name)},factory:require=>{var module={exports:{}};var exports=module.exports;${clientCjs}\nreturn module.exports}});\n`,
+        join(dir, 'lib/client.js'),
+        `${license}window.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},factory:require=>{var module={exports:{}};var exports=module.exports;${clientCjs}\nreturn module.exports}});\n`,
       )
     },
-  },
+  })),
   // 5. Native UI plugin host entry
   {
     entry: { index: 'plugins/browser-workspace/src/index.ts' },

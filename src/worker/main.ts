@@ -57,7 +57,7 @@ const wisp = createWispTransport({
 let tailscale: TailscaleWorkerClient | null = null
 let easytier: EasyTierWorkerClient | null = null
 let savedCidr: string | null = null
-const easyTierCidr = () => easytier?.status ? easytier.status.config.ipv4 || easytier.status.ipv4 : savedCidr
+const easyTierCidr = () => easytier?.status?.config.ipv4 || easytier?.status?.ipv4 || savedCidr
 let imageUrl: URL | undefined
 const http = createHttpRouter({
   nativeFetch, wispFetch: wisp.fetch, pageOrigin: self.location.origin,
@@ -98,8 +98,15 @@ function attachTailscale(port: MessagePort): void {
   setVmTailscaleClient(client)
 }
 
-function attachEasyTier(port: MessagePort): void {
-  const client = new EasyTierWorkerClient(port)
+function attachEasyTier(port: MessagePort | null): void {
+  const client = port && new EasyTierWorkerClient(port)
+  client?.onEvent(evt => {
+    if (evt.event !== 'status' || client !== easytier) return
+    const cidr = easyTierCidr()
+    if (cidr === savedCidr) return
+    savedCidr = cidr
+    setVmNetworkBackend(getHostPreferencesStatus().networkBackend, savedCidr)
+  })
   easytier?.close()
   easytier = client
   setVmEasyTierClient(client)
@@ -189,10 +196,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { attached: true }
     }
     case 'setEasyTierPort': {
-      const { port } = (req.payload ?? {}) as { port?: MessagePort }
-      if (!(port instanceof MessagePort)) throw new Error('setEasyTierPort needs a MessagePort')
+      const { port } = (req.payload ?? {}) as { port?: MessagePort | null }
+      if (port !== null && !(port instanceof MessagePort)) throw new Error('setEasyTierPort needs a MessagePort')
       attachEasyTier(port)
-      return { attached: true }
+      return { attached: !!port }
     }
     case 'ensureSshWorkspace': {
       const { path } = req.payload as { path: string }
@@ -332,12 +339,11 @@ self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
 
   if (isControlHandshake(data)) {
-    const { port, config, tailscalePort, easytierPort } = data
+    const { port, config, tailscalePort } = data
     savedCidr = config.easyTierCidr ?? null
     setVmNetworkBackend(getHostPreferencesStatus().networkBackend, savedCidr)
     setVmMemoryMiB(data.memoryMiB)
     if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
-    if (easytierPort instanceof MessagePort) attachEasyTier(easytierPort)
     controlPort = port
     attachSshTools(port)
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })

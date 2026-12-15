@@ -79,7 +79,7 @@ const easytierOverlay: Overlay = {
   ownsName: () => false,
   ownsAddress: (address) => {
     const status = easytier?.client.status
-    const cidr = status ? status.config.ipv4 || status.ipv4 : savedCidr
+    const cidr = status?.config.ipv4 || status?.ipv4 || savedCidr
     return cidr !== null && ipv4InCidr(address, cidr)
   },
 }

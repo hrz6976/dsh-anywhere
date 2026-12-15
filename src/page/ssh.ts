@@ -7,12 +7,14 @@ import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
 import { isTailnetHost } from '../worker/net/address.ts'
 import { ipv4InCidr, type EasyTierStatus } from '../worker/easytier/protocol.ts'
 import type { TailscaleStatus } from '../worker/tailscale/protocol.ts'
+import { lastSubnet } from './mesh-startup.ts'
 import { createHostChrome } from './host-chrome.ts'
 
 interface SshNetwork {
   preferences(): Promise<HostPreferencesStatus>
   tailscale(): Promise<TailscaleStatus>
-  easytier(): Promise<EasyTierStatus>
+  easytier(): Promise<Pick<EasyTierStatus, 'running' | 'ipv4' | 'config'>>
+  easytierSignal(): AbortSignal | undefined
   tailscalePort(): MessagePort
   easytierPort(): MessagePort
 }
@@ -31,7 +33,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   if (!['auto', 'tailscale', 'easytier'].includes(host.transport)) throw new Error('Select an SSH network')
   const cd = 'cd ' + shellPath(directory ?? host.workingDirectory ?? '')
   const [prefs, ts, et] = await Promise.all([network.preferences(), network.tailscale(), network.easytier()])
-  const cidr = et.config.ipv4 || et.ipv4
+  const cidr = et.config.ipv4 || et.ipv4 || lastSubnet()
   const tail = isTailnetHost(host.host, ts.netMap)
   const easy = !!cidr && ipv4InCidr(host.host, cidr)
   const automatic = host.transport === 'auto'
@@ -46,6 +48,8 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     throw new Error('EasyTier route unavailable')
   }
   if (transport === 'wisp' && !prefs.effectiveWispUrl) throw new Error('Wisp route unavailable')
+  const lifetime = transport === 'easytier' ? network.easytierSignal() : undefined
+  if (transport === 'easytier' && !lifetime) throw new Error('EasyTier route unavailable')
   signal.throwIfAborted()
   const secret = store.getHostSecret(id)
   if ((host.authMethod === 'password' && !secret?.password) || (host.authMethod === 'privateKey' && !secret?.privateKeyPem)) {
@@ -55,7 +59,12 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   // Each connection owns its worker and socket. A settings change only affects new dials.
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-ssh-' + id })
   const client = new RemoteSshWorkerClient(worker)
-  const close = () => client.close()
+  const close = () => {
+    lifetime?.removeEventListener('abort', close)
+    signal.removeEventListener('abort', close)
+    client.close()
+  }
+  lifetime?.addEventListener('abort', close, { once: true })
   signal.addEventListener('abort', close, { once: true })
   worker.onerror = close
   const chrome = createHostChrome({

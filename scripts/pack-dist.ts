@@ -42,6 +42,9 @@ const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'))
   config: { unpackablePackages: string[] }
 }
 const UNPACKABLE_PACKAGES = new Set(pkg.config.unpackablePackages)
+const networkPlugins = new Map([
+  ['@dsh-browser/easytier', join(PROJECT_ROOT, 'plugins/easytier')],
+])
 const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]
   .filter((bundle: string) => !UNPACKABLE_PACKAGES.has(bundle))
 
@@ -68,7 +71,7 @@ function findRow(rows: unknown, id: string): { config?: unknown } | undefined {
 function readBundlePatches(bundle: string) {
   const cliDir = join(DSH_REPO, 'apps/cli')
   const manifest = join(cliDir, 'package.json')
-  const dir = resolveBundleDir('dsh-browser-build', bundle, manifest, cliDir)
+  const dir = networkPlugins.get(bundle) ?? resolveBundleDir('dsh-browser-build', bundle, manifest, cliDir)
   const declaration = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
     dsh?: { bundle?: Parameters<typeof bundlePatchPaths>[1] }
   }).dsh?.bundle
@@ -123,6 +126,7 @@ const platformPatch = [
   },
 ]
 const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
+for (const [name, dir] of networkPlugins) workspaces.set(name, dir)
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
 workspaces.set(linuxRuntimeManifest.name, LINUX_RUNTIME_DIR)
 
@@ -134,7 +138,7 @@ const filteredDeps: Record<string, string> = {}
 for (const [dep, ver] of Object.entries(installationPkg.dependencies ?? {})) {
   if (!UNPACKABLE_PACKAGES.has(dep)) filteredDeps[dep] = ver
 }
-for (const bundle of CONNECTOR_BUNDLES as readonly string[]) {
+for (const bundle of [...CONNECTOR_BUNDLES, ...networkPlugins.keys()]) {
   if (UNPACKABLE_PACKAGES.has(bundle)) continue
   const dir = workspaces.get(bundle)
   if (dir === undefined) continue

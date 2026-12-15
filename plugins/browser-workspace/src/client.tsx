@@ -11,7 +11,9 @@
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
-import { DEFAULT_EASYTIER_RELAY } from '../../../src/worker/easytier/protocol.ts'
+import type { EasyTierStatus } from '../../../src/worker/easytier/protocol.ts'
+import { useNetworks, useMeshStatus, type MeshRowProps } from './networks.tsx'
+import { zh, row, rowText, title, desc, note, Row, errorText, useAction, plainInput, field, selectStyle } from './settings-ui.tsx'
 import { IOS_APP } from '../../../src/shared/protocol.ts'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
@@ -54,24 +56,6 @@ interface TailscaleStatus {
     exitNodeId?: string
     routeAll?: boolean
   }
-  error: string | null
-}
-interface EasyTierNodeConfig {
-  networkName?: string
-  networkSecret?: string
-  peers?: readonly string[]
-  ipv4?: string
-  exitNodes?: readonly string[]
-  hostname?: string
-  encryption?: boolean
-}
-interface EasyTierStatus {
-  phase: 'idle' | 'loading-wasm' | 'unsupported' | 'locked-by-other-tab' | 'starting' | 'running' | 'error'
-  running: boolean
-  connections: number
-  peerCount: number
-  ipv4: string | null
-  config: EasyTierNodeConfig
   error: string | null
 }
 type RemoteTransportKind = 'auto' | 'tailscale' | 'easytier'
@@ -119,13 +103,6 @@ interface BrowserApi {
     setPrefs(prefs: { exitNodeId?: string; routeAll?: boolean }): Promise<TailscaleStatus>
     onEvent(listener: (evt: { event: string; status?: TailscaleStatus }) => void): () => void
   }
-  easytier?: {
-    getStatus(): Promise<EasyTierStatus>
-    start(cfg?: EasyTierNodeConfig): Promise<EasyTierStatus>
-    stop(): Promise<EasyTierStatus>
-    setConfig(patch: Partial<EasyTierNodeConfig>): Promise<EasyTierStatus>
-    onEvent(listener: (evt: { event: string; status?: EasyTierStatus }) => void): () => void
-  }
   remoteHosts?: ReturnType<typeof import('../../../src/page/ssh.ts').sshWorkspaces> & {
     list(): Promise<RemoteHostConfig[]>
     save(host: RemoteHostConfig, secret?: RemoteHostSecret, persist?: boolean): Promise<RemoteHostConfig>
@@ -151,7 +128,6 @@ const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: Bro
 const WISP_LOCAL_URL = 'ws://127.0.0.1:5001/'
 const WISP_LOCAL_COMMAND = 'npx -p @mercuryworkshop/wisp-js wisp-js-server'
 
-const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language)
 const T = zh
   ? {
       reset: '浏览器数据', resetDesc: '工作区、会话、设置与密钥都保存在此浏览器中', resetBtn: '清空',
@@ -205,27 +181,6 @@ const T = zh
       tsExitNoneAvailable: '当前 tailnet 没有在线的 Exit Node。在一台设备上运行 tailscale set --advertise-exit-node，并在 Tailscale 管理后台批准。',
       tsExitNone: '未选择出口节点',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
-      etTitle: 'EasyTier',
-      etDesc: '用相同的网络名称和密钥，让设备与 Linux 沙箱互通。',
-      etLoadingWasm: '正在加载 EasyTier…',
-      etStarting: '正在连接 EasyTier 节点…',
-      etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
-      etLocked: '另一个标签页已占用 EasyTier 节点，请关闭其他标签页后重试。',
-      etConnect: '连接 EasyTier',
-      etDisconnect: '断开连接',
-      etNetworkLabel: '网络名称（必填）',
-      etSecretLabel: '网络密钥',
-      etPeerLabel: 'WebSocket 节点地址',
-      etAdvanced: 'EasyTier 高级设置',
-      etWaiting: '正在连接中继…',
-      etRetry: '中继连接失败，正在重试。请检查节点地址和 WSS 证书。',
-      etDhcp: '中继已连接，正在获取虚拟 IPv4…',
-      etNotice: '同一网络的设备可以访问沙箱中对外监听的服务。请使用独立的网络密钥。',
-      etRelay: '其他设备也请添加此中继',
-      etCopyRelay: '复制中继地址',
-      etIpv4Label: '虚拟 IPv4 / CIDR',
-      etExitLabel: '出口节点 IPv4',
-      etConnectedSummary: (ip: string) => `中继已连接 · 虚拟 IPv4 ${ip}`,
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '运行状态',
       sandboxProgress: '正在准备本地 Linux',
@@ -299,27 +254,6 @@ const T = zh
       tsExitNoneAvailable: 'No Exit Node is online in this tailnet. Run tailscale set --advertise-exit-node on a device and approve it in the Tailscale admin console.',
       tsExitNone: 'No exit node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
-      etTitle: 'EasyTier',
-      etDesc: 'Use the same network name and secret on each device to reach the Linux sandbox.',
-      etLoadingWasm: 'Loading EasyTier…',
-      etStarting: 'Connecting to EasyTier…',
-      etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
-      etLocked: 'EasyTier is active in another browser tab. Close the other tab to connect here.',
-      etConnect: 'Connect EasyTier',
-      etDisconnect: 'Disconnect',
-      etNetworkLabel: 'Network name (required)',
-      etSecretLabel: 'Network secret',
-      etPeerLabel: 'WebSocket peers',
-      etAdvanced: 'EasyTier advanced settings',
-      etWaiting: 'Connecting to relay…',
-      etRetry: 'Retrying relay connection. Check the address and WSS certificate.',
-      etDhcp: 'Relay connected. Waiting for a virtual IPv4 address…',
-      etNotice: 'Peers can reach services listening on the sandbox network interface. Use a unique network secret.',
-      etRelay: 'Add this relay on your other devices',
-      etCopyRelay: 'Copy relay address',
-      etIpv4Label: 'Virtual IPv4 / CIDR',
-      etExitLabel: 'Exit node IPv4',
-      etConnectedSummary: (ip: string) => `Relay connected · Virtual IPv4 ${ip}`,
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Status',
       sandboxProgress: 'Preparing local Linux',
@@ -342,41 +276,7 @@ const T = zh
       persistSecret: 'Remember credentials in this browser',
     }
 
-// ── layout, matching upstream Settings rows (PreferenceRow) ──────────────────
-const row: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, padding: '16px 0', borderBottom: '0.5px solid var(--dsw-alias-border-l2)', flexWrap: 'wrap' }
-const rowText: CSSProperties = { flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4, paddingRight: 16 }
-const title: CSSProperties = { fontSize: 14, lineHeight: '22px', color: 'var(--dsw-alias-label-primary)' }
-const desc: CSSProperties = { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' }
-const note = (error: boolean): CSSProperties => ({ fontSize: 12, lineHeight: '18px', color: error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' })
-
-function Row({ heading, description, children, message, last }: { heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null; last?: boolean }) {
-  return (
-    <div style={last ? { ...row, borderBottom: 'none' } : row}>
-      <div style={rowText}>
-        <div style={title}>{heading}</div>
-        <div style={desc}>{description}</div>
-        {message ? <div role="status" style={note(message.error)}>{message.text}</div> : null}
-      </div>
-      {children}
-    </div>
-  )
-}
-
 const formatBytes = (n: number): string => n < 1024 ? `${String(n)} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
-const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
-
-function useAction() {
-  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const run = (task: () => Promise<string | void>): void => {
-    setBusy(true)
-    setMessage(null)
-    task().then((text) => { if (text) setMessage({ text, error: false }) }, (error: unknown) => { setMessage({ text: errorText(error), error: true }) })
-      .finally(() => { setBusy(false) })
-  }
-  return { message, busy, run }
-}
-
 // ── Settings → Data ─────────────────────────────────────────────────────
 const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
@@ -508,17 +408,6 @@ function useTailscaleStatus(): [TailscaleStatus | null, (next: TailscaleStatus) 
   return [status, setStatus]
 }
 
-function useEasyTierStatus(): [EasyTierStatus | null, (next: EasyTierStatus) => void] {
-  const [status, setStatus] = useState<EasyTierStatus | null>(null)
-  useEffect(() => {
-    const et = api()?.easytier
-    if (!et) return
-    void et.getStatus().then(setStatus, () => {})
-    return et.onEvent((evt) => { if (evt.event === 'status' && evt.status) setStatus(evt.status) })
-  }, [])
-  return [status, setStatus]
-}
-
 const tsRunning = (ts: TailscaleStatus | null): boolean => ts?.ipnState === 'Running'
 /** Exit Nodes worth offering: online ones, plus the selected one so it never silently disappears. */
 const tsExitNodes = (ts: TailscaleStatus | null): TailscalePeer[] => {
@@ -552,7 +441,10 @@ function egressRoute(prefs: HostPreferencesStatus, ts: TailscaleStatus | null, e
 
 function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; ts: TailscaleStatus | null; et: EasyTierStatus | null }) {
   const { message, busy, run } = useAction()
-  const route = prefs ? egressRoute(prefs, ts, et) : null
+  const { easytier } = useNetworks()
+  const route = prefs?.networkBackend === 'easytier' && !easytier
+    ? { text: zh ? 'EasyTier 插件已停用。请重新启用或切换公网出口。' : 'EasyTier is disabled. Enable the plugin or select another exit.', unavailable: true }
+    : prefs ? egressRoute(prefs, ts, et) : null
   return (
     <Row heading={T.egressTitle} message={message} description={<>
       {T.egressDesc}
@@ -563,7 +455,7 @@ function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | 
         options={[
           { value: 'wisp', label: T.egressWisp },
           { value: 'tailscale', label: T.egressTailscale },
-          { value: 'easytier', label: T.egressEasytier },
+          ...(easytier ? [{ value: 'easytier' as const, label: T.egressEasytier }] : []),
         ]}
         onChange={(next) => {
           run(async () => { onSaved(await api()!.setPreferences({ networkBackend: next })) })
@@ -719,117 +611,6 @@ function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleSta
   )
 }
 
-function easyTierSummary(status: EasyTierStatus | null): string {
-  switch (status?.phase) {
-    case 'unsupported': return T.etUnsupported
-    case 'locked-by-other-tab': return T.etLocked
-    case 'loading-wasm': return T.etLoadingWasm
-    case 'starting': return T.etStarting
-    case 'running':
-      if (!status.peerCount) return status.error ? T.etRetry : T.etWaiting
-      return status.ipv4 ? T.etConnectedSummary(status.ipv4) : T.etDhcp
-    default: return status?.error || T.etDesc
-  }
-}
-
-function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatus | null; setEt: (next: EasyTierStatus) => void; last?: boolean }) {
-  const [editing, setEditing] = useState(false)
-  const [networkName, setNetworkName] = useState('')
-  const [networkSecret, setNetworkSecret] = useState('')
-  const [peers, setPeers] = useState('')
-  const [ipv4, setIpv4] = useState('')
-  const [exitNodes, setExitNodes] = useState('')
-  const { message, busy, run } = useAction()
-
-  // Fill the form once from the stored config; later status events must not overwrite edits.
-  const [filled, setFilled] = useState(false)
-  useEffect(() => {
-    if (filled || status === null) return
-    setFilled(true)
-    const c = status.config
-    if (c.networkName) setNetworkName(c.networkName)
-    if (c.networkSecret) setNetworkSecret(c.networkSecret)
-    if (c.peers?.length) setPeers(c.peers.join(', '))
-    if (c.ipv4) setIpv4(c.ipv4)
-    if (c.exitNodes?.length) setExitNodes(c.exitNodes.join(', '))
-  }, [status, filled])
-
-  const et = api()?.easytier
-  const isRunning = status?.running === true
-  const isUnsupported = status?.phase === 'unsupported'
-  const isLocked = status?.phase === 'locked-by-other-tab'
-  const customPeers = peers.split(/[\s,]+/).filter(Boolean)
-  const relay = customPeers.join(', ') || DEFAULT_EASYTIER_RELAY
-  const { copied, onCopy } = useClipboardCopy(relay)
-  const copyRelay = <Button variant="outline" onClick={onCopy}>{copied ? T.copied : T.etCopyRelay}</Button>
-  const needsSecret = !customPeers.length || customPeers.includes(DEFAULT_EASYTIER_RELAY)
-  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== ''
-    && (!needsSecret || networkSecret.trim() !== '')
-
-  return (
-    <Row heading={T.etTitle} description={easyTierSummary(status)} message={editing ? null : message} last={last}>
-      {isRunning && copyRelay}
-      {isRunning ? (
-        <Button variant="outline" disabled={busy || !et} onClick={() => {
-          run(async () => { setStatus(await et!.stop()) })
-        }}>{busy ? T.working : T.etDisconnect}</Button>
-      ) : (
-        <Button variant="primary" disabled={busy || !et || isUnsupported || isLocked}
-          onClick={() => setEditing(true)}>{T.etConnect}</Button>
-      )}
-      <Modal open={editing && !isRunning} title={T.etConnect} closeLabel={T.close} onClose={() => setEditing(false)}
-        className="network-editor" contentClassName="network-editor-content"
-        footer={<>
-          <Button variant="outline" onClick={() => setEditing(false)}>{busy ? T.close : T.cancel}</Button>
-          <Button variant="primary" disabled={!canConnect} onClick={() => run(async () => {
-            const next = await et!.start({
-              networkName: networkName.trim(), networkSecret,
-              peers: customPeers,
-              ipv4: ipv4.trim(), exitNodes: exitNodes.split(/[\s,]+/).filter(Boolean),
-              encryption: true,
-            })
-            setStatus(next)
-            if (next.running) setEditing(false)
-          })}>{busy ? T.working : T.etConnect}</Button>
-        </>}>
-        <style>{'.network-editor[role=dialog]{max-height:100%}.network-editor .network-editor-content{min-height:0;overflow:auto}'}</style>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 12 }}>
-          <label style={field}>{T.etNetworkLabel}
-            <Input data-modal-autofocus {...plainInput} value={networkName} onChange={e => setNetworkName(e.currentTarget.value)} />
-          </label>
-          <label style={field}>{T.etSecretLabel}{needsSecret && (zh ? '（必填）' : ' (required)')}
-            <Input {...plainInput} type="password" value={networkSecret} onChange={e => setNetworkSecret(e.currentTarget.value)} />
-          </label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ ...desc, flex: '1 1 210px', overflowWrap: 'anywhere' }}>
-              {T.etRelay}<br /><code>{relay}</code>
-            </div>
-            {copyRelay}
-          </div>
-          <div style={desc}>{T.etNotice}</div>
-          <details open={Boolean(status?.config.peers?.length || status?.config.ipv4 || status?.config.exitNodes?.length)}>
-            <summary style={{ cursor: 'pointer' }}>{T.etAdvanced}</summary>
-            <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
-              <label style={field}>{T.etPeerLabel}
-                <Input {...plainInput} inputMode="url" value={peers} placeholder={DEFAULT_EASYTIER_RELAY} onChange={e => setPeers(e.currentTarget.value)} />
-              </label>
-              <div style={desc}>{zh ? '留空使用默认中继，多个自定义地址用逗号分隔。' : 'Leave blank for the default relay or separate custom addresses with commas.'}</div>
-              <label style={field}>{T.etIpv4Label}
-                <Input {...plainInput} value={ipv4} placeholder={zh ? '留空使用 DHCP' : 'Leave blank for DHCP'} onChange={e => setIpv4(e.currentTarget.value)} />
-              </label>
-              <label style={field}>{T.etExitLabel}
-                <Input {...plainInput} value={exitNodes} placeholder="10.144.144.1" onChange={e => setExitNodes(e.currentTarget.value)} />
-              </label>
-              <div style={desc}>{zh ? '仅在使用 EasyTier 作为公网出口时需要。' : 'Required only when EasyTier is the internet exit.'}</div>
-            </div>
-          </details>
-          {(message || status?.error) && <div role="alert" style={note(true)}>{message?.text ?? status?.error}</div>}
-        </div>
-      </Modal>
-    </Row>
-  )
-}
-
 // ── Hosts → Linux sandbox ────────────────────────────────────────────
 function SandboxRow() {
   const [vm, setVm] = useState<VmStatus | null>(null)
@@ -843,15 +624,6 @@ function SandboxRow() {
 }
 
 // ── Hosts → Remote hosts ─────
-const selectStyle: CSSProperties = {
-  padding: '6px 10px',
-  borderRadius: 6,
-  border: '1px solid var(--dsw-alias-border-l2)',
-  background: 'transparent',
-  color: 'inherit',
-  fontSize: 13,
-}
-
 interface HostFormDraft {
   id: string
   label: string
@@ -886,8 +658,6 @@ function emptyDraft(prefill?: Partial<HostFormDraft>): HostFormDraft {
   }
 }
 
-const plainInput = { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }
-const field: CSSProperties = { ...note(false), display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4 }
 const hostLine = (h: RemoteHostConfig) => h.username + '@' + h.host + ':' + h.port
 const networkNames = { auto: zh ? '自动 · 私网优先' : 'Auto · private networks first', tailscale: 'Tailscale', easytier: 'EasyTier' }
 const authNames = { tailscale: 'Tailscale SSH', privateKey: zh ? '私钥' : 'Private key', password: zh ? '密码' : 'Password' }
@@ -896,6 +666,7 @@ function HostEditor({ initial, existing, close, saved }: {
   initial: HostFormDraft; existing?: RemoteHostConfig; close(): void; saved(): void
 }) {
   const ssh = api()!.remoteHosts!
+  const { easytier } = useNetworks()
   const [draft, setDraft] = useState(initial)
   const [scope, setScope] = useState<'browser' | 'tab' | null>(null)
   const { message, busy, run } = useAction()
@@ -967,7 +738,10 @@ function HostEditor({ initial, existing, close, saved }: {
           const network = e.currentTarget.value as RemoteTransportKind
           setDraft({ ...draft, transport: network, authMethod: network !== 'tailscale' && authMethod === 'tailscale' ? 'privateKey' : authMethod })
         }}>
-          {Object.entries(networkNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          {Object.entries(networkNames).map(([key, name]) => {
+            const available = key !== 'easytier' || !!easytier
+            return (available || key === transport) && <option key={key} value={key} disabled={!available}>{name}</option>
+          })}
         </select>
       </label>
       <label style={field}>{zh ? '认证方式' : 'Authentication'}
@@ -1432,7 +1206,9 @@ function AppUpdate({ useSessionStatus, notice = false }: { useSessionStatus: Use
 function NetworkSection() {
   const [prefs, setPrefs] = useState<HostPreferencesStatus | null>(null)
   const [ts, setTs] = useTailscaleStatus()
-  const [et, setEt] = useEasyTierStatus()
+  const { easytier } = useNetworks()
+  const EasyTierRow = easytier?.Row as ComponentType<MeshRowProps<'easytier'>>
+  const [et, setEt] = useMeshStatus(easytier?.api)
   useEffect(() => {
     void api()?.getPreferences().then(setPrefs, () => {})
   }, [])
@@ -1451,8 +1227,8 @@ function NetworkSection() {
           </>}
       </Group>
       <Group id="private-networks" label={T.meshGroup}>
-        <TailscaleRow ts={ts} setTs={setTs} />
-        <EasyTierRow et={et} setEt={setEt} last />
+        <TailscaleRow ts={ts} setTs={setTs} last={!easytier} />
+        {easytier && <EasyTierRow client={easytier.api} status={et} setStatus={setEt} last />}
       </Group>
     </div>
   )

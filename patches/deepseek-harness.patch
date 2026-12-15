@@ -2174,3 +2174,27 @@ index cfa2570fe5..a803b23f55 100644
        '@deepseek-ai/dsh-client-ui-session':
          specifier: workspace:*
          version: link:../ui-session
+diff --git a/packages/util/official-bundles/src/bundles.ts b/packages/util/official-bundles/src/bundles.ts
+index 27a240e94c..c6ccab01be 100644
+--- a/packages/util/official-bundles/src/bundles.ts
++++ b/packages/util/official-bundles/src/bundles.ts
+@@ -65,6 +65,7 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
+  * [admission](../../../../.agents/notes/implemented/architecture/2026-09-21-experimental-capabilities-as-optional-bundles.md)).
+  */
+ export const OPTIONAL_BUNDLES: readonly string[] = [
++  '@dsh-browser/easytier',
+   '@deepseek-ai/dsh-timeline',
+   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+   '@deepseek-ai/dsh-experimental-session-search',
+diff --git a/packages/util/official-bundles/src/plugin-manager.ts b/packages/util/official-bundles/src/plugin-manager.ts
+index eba57e054f..9c69c37b68 100644
+--- a/packages/util/official-bundles/src/plugin-manager.ts
++++ b/packages/util/official-bundles/src/plugin-manager.ts
+@@ -73,6 +73,7 @@ export const MORE_BUNDLES: readonly string[] = [
+ 
+ /** Official bundles the plugin manager marks with the Experimental badge. */
+ export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
++  '@dsh-browser/easytier',
+   '@deepseek-ai/dsh-timeline',
+   '@deepseek-ai/dsh-experimental-terminal-bundle',
+   '@deepseek-ai/dsh-experimental-voice-input-bundle',

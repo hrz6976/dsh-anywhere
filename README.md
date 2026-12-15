@@ -81,7 +81,7 @@ If a tab closes during a turn, **Session recovery** lets you choose which tasks 
 
 New browser profiles enable this prompt by default. Existing profiles keep their plugin selection. To change it, open **Plugins → Experimental plugins → More → Session auto-resume**.
 
-Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. Browser HTTP over EasyTier remains unavailable.
+Enable **EasyTier** under **Plugins → Experimental plugins** to add its network settings, SSH transport and internet exit. Disabling the plugin closes the node and keeps its configuration. Saved networks reconnect at launch while enabled. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. Browser HTTP over EasyTier remains unavailable.
 
 To join an **EasyTier** network, open **Settings → Network → Private networks → Connect EasyTier**. Use the same network name and unique secret on each device. On native clients, add `wss://web.dpsk.dev/_relay/easytier` as a peer. Advanced settings accept a custom WebSocket relay and static IPv4 CIDR. Clear any saved custom peer to use the shared relay.
 

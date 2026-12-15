@@ -13,7 +13,6 @@ export function createControlClient(
   worker: Worker,
   config: BrowserHostConfig,
   tailscalePort?: MessagePort,
-  easytierPort?: MessagePort,
 ): ControlClient {
   const channel = new MessageChannel()
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
@@ -40,11 +39,9 @@ export function createControlClient(
     config,
     memoryMiB: autoMemoryMiB().mib,
     ...(tailscalePort ? { tailscalePort } : {}),
-    ...(easytierPort ? { easytierPort } : {}),
   }
   const transfer: Transferable[] = [channel.port2]
   if (tailscalePort) transfer.push(tailscalePort)
-  if (easytierPort) transfer.push(easytierPort)
   worker.postMessage(handshake, transfer)
 
   return {
@@ -76,7 +73,7 @@ export function createBrowserApi(ctrl: ControlClient) {
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
     setTailscalePort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setTailscalePort', { port }, [port]),
-    setEasyTierPort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setEasyTierPort', { port }, [port]),
+    setEasyTierPort: (port: MessagePort | null) => ctrl.call<{ attached: boolean }>('setEasyTierPort', { port }, port ? [port] : []),
     getPreferences: () => ctrl.call<HostPreferencesStatus>('getPreferences'),
     setPreferences: (patch: HostPreferencesPatch) => ctrl.call<HostPreferencesStatus>('setPreferences', patch),
     vmDownloadSize: () => ctrl.call<number>('vmDownloadSize'),

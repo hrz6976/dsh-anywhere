@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "EasyTier",
+    "description": "在设置 → 网络中加入 EasyTier 网络，让 Linux 沙箱和 SSH 访问组网设备。"
+  }
+}
