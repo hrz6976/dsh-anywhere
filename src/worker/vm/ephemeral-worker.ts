@@ -9,6 +9,9 @@
 
 import { IOS_APP } from '../../shared/protocol.ts'
 
+// A failed worker script has no job response. Keep it distinct from a rejected job.
+export class WorkerCrashError extends Error {}
+
 export interface WorkerWireRequest<Req> {
   readonly id: number
   readonly req: Req
@@ -124,7 +127,10 @@ export function createEphemeralWorkerPool<Req, Res>(
       })
       w.addEventListener('error', (e: ErrorEvent) => {
         const msg = e.message || `${poolOpts.name} worker crashed`
-        state.onError?.(poolOpts.mapError ? poolOpts.mapError('failed', msg) : new Error(msg))
+        if (state.onError) {
+          e.preventDefault()
+          state.onError(new WorkerCrashError(msg))
+        }
       })
       return state
     }

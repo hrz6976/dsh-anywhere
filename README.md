@@ -202,7 +202,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 <summary><strong>Linux VM Details & Known Limitations</strong></summary>
 
 - `/workspaces` and `/root` (including `/root/.dsh`) live in OPFS, while `/tmp` is RAM-only (no OPFS disk churn) — all three are mounted into the Alpine Linux VM over 9p (supporting symlinks and hard links); the packed runtime image (`/opt/dsh`) is mounted read-only over 9p so host tools and VM commands share identical paths.
-- LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under `/workspaces`, `/root`, or `/tmp`.
+- LibreOffice, FFmpeg, and ONNX Runtime Web run in ephemeral browser Workers and read/write paths under `/workspaces`, `/root`, or `/tmp`. If the Office worker crashes during a Word, Excel or PowerPoint PDF preview or export, the app retries locally with Ream and a bundled Chinese font. Fonts and pagination may differ.
 - **Single-vCPU 9p contention**: heavy guest CPU jobs can add ~20 ms latency to concurrent 9p filesystem operations.
 - **Shared mmap**: shared 9p mounts do not support writable shared `mmap`; keep SQLite WAL, LMDB, and writable NumPy memory maps on guest ext4/tmpfs (e.g. `/var/tmp` or `/run`).
 - **Symlinks to private guest paths**: host file tools treat symlinks pointing outside `/workspaces`, `/root`, `/tmp`, and `/opt/dsh` as missing, and ZIP exports omit symlinks.

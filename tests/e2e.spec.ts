@@ -504,6 +504,47 @@ test('the directory picker starts at /workspaces', async ({ page }) => {
   await expect(dialog.getByText('default', { exact: true })).toBeVisible()
 })
 
+async function officeFixtures() {
+  const { zipSync, strToU8 } = await import('fflate')
+  const docx = zipSync({
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
+    'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Word 预览测试 — Hello DOCX</w:t></w:r></w:p><w:p><w:r><w:t>这是一段中文正文，用于验证浏览器端 Office 渲染效果。</w:t></w:r></w:p></w:body></w:document>'),
+  })
+  const pptx = zipSync({
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'),
+    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'),
+    'ppt/_rels/presentation.xml.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>'),
+    'ppt/presentation.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>'),
+    'ppt/slides/slide1.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="685800"/><a:ext cx="7772400" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" sz="3200" b="1"/><a:t>PPT 幻灯片测试 — Hello PPTX</a:t></a:r></a:p><a:p><a:r><a:rPr lang="zh-CN" sz="2000"/><a:t>第一条要点：纯浏览器渲染成功</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'),
+  })
+  return [
+    { path: 'demo.docx', b64: Buffer.from(docx).toString('base64') },
+    { path: 'deck.pptx', b64: Buffer.from(pptx).toString('base64') },
+  ]
+}
+
+test('chrome-only Office PDF recovers after a worker crash', async ({ page }) => {
+  await onboard(page)
+  // The Office sub-worker is created by the Host, outside Playwright's page routing.
+  const host = page.workers().find(w => new URL(w.url()).pathname.endsWith('/dsh-browser/worker.js'))
+  await host!.evaluate(() => {
+    globalThis.Worker = class extends Worker {
+      constructor(url: string | URL, opts?: WorkerOptions) {
+        super(opts?.name === 'dsh-office-wasm' ? './missing-office-worker.js' : url, opts)
+      }
+    }
+  })
+  const result = await page.evaluate(async items => {
+    const api = (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__
+    await api.importFiles(items.map(i => ({ path: i.path, bytes: Uint8Array.from(atob(i.b64), c => c.charCodeAt(0)) })))
+    return await api.vmExec('sh', ['-ec', 'cd /workspaces/default && dsoffice convert --input deck.pptx --output deck.pdf && pdftotext deck.pdf -'])
+  }, await officeFixtures())
+  expect(result.exitCode, result.stderr).toBe(0)
+  expect(result.stdout).toContain('"backend":"reamkit"')
+  expect(result.stdout).toContain('第一条要点')
+})
+
 test('Files panel updates for guest files and symlinks', async ({ page, browserName }) => {
   if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'ready' }]])
   await onboard(page)
@@ -1278,23 +1319,7 @@ test.describe('chrome-only', () => {
 
   test('officePreview', { tag: '@network' }, async ({ page }) => {
     test.setTimeout(120_000)
-    const { zipSync, strToU8 } = await import('fflate')
-    const docx = zipSync({
-      '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
-      '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
-      'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Word 预览测试 — Hello DOCX</w:t></w:r></w:p><w:p><w:r><w:t>这是一段中文正文，用于验证浏览器端 Office 渲染效果。</w:t></w:r></w:p></w:body></w:document>'),
-    })
-    const pptx = zipSync({
-      '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'),
-      '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'),
-      'ppt/_rels/presentation.xml.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>'),
-      'ppt/presentation.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>'),
-      'ppt/slides/slide1.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="685800"/><a:ext cx="7772400" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" sz="3200" b="1"/><a:t>PPT 幻灯片测试 — Hello PPTX</a:t></a:r></a:p><a:p><a:r><a:rPr lang="zh-CN" sz="2000"/><a:t>第一条要点：纯浏览器渲染成功</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'),
-    })
-    const fixtures = [
-      { path: 'demo.docx', b64: Buffer.from(docx).toString('base64') },
-      { path: 'deck.pptx', b64: Buffer.from(pptx).toString('base64') },
-    ]
+    const fixtures = await officeFixtures()
     const results = await mockModel(page, [[
       { type: 'tool_use', id: 'pres', name: 'present', input: { files: fixtures.map(f => ({ path: f.path })) } },
     ], [{ type: 'text', text: 'ready' }]])
@@ -1307,7 +1332,9 @@ test.describe('chrome-only', () => {
 
     for (const name of ['demo.docx', 'deck.pptx']) {
       await page.getByRole('button', { name: new RegExp(name.replace('.', '\\.')) }).first().click()
-      await page.locator('canvas').first().waitFor({ timeout: 60_000 })
+      await expect(page.locator('[data-pdf-text]:visible').first()).toContainText(
+        name === 'demo.docx' ? '这是一段中文正文' : '第一条要点', { timeout: 60_000 },
+      )
       await expect(page.getByText('Office 预览不可用')).toHaveCount(0)
     }
   })

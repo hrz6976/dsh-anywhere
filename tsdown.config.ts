@@ -150,7 +150,10 @@ export default defineConfig([
   },
   // 1c. Ephemeral Office WASM / reamkit sub-Worker (spawned lazily on first `dsoffice` / `soffice` / `ctx.officeKit` call)
   {
-    entry: { 'office-worker': 'src/worker/modules/office/worker.ts' },
+    entry: {
+      'office-worker': 'src/worker/modules/office/worker.ts',
+      'office-ream': 'src/worker/modules/office/ream.ts',
+    },
     outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
@@ -161,7 +164,6 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/], onlyBundle: false },
-    outputOptions: { codeSplitting: false },
   },
   // 1d. Ephemeral ONNX Runtime Web sub-Worker (spawned lazily on first `onnx-run` / Python `onnxruntime` call)
   {
