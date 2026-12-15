@@ -4,10 +4,12 @@
  * `unkernel` VM Worker, and Remote SSH Worker), plus pure config/CIDR helpers.
  */
 
+export const DEFAULT_EASYTIER_RELAY = 'wss://web.dpsk.dev/_relay/easytier'
+
 export interface EasyTierNodeConfig {
   readonly networkName?: string
   readonly networkSecret?: string
-  /** WebSocket peer relay URLs (`wss://...` or `ws://...`). */
+  /** Custom WebSocket relay URLs. Empty uses the shared relay. */
   readonly peers?: readonly string[]
   /** Static virtual IPv4 CIDR (e.g. `10.144.144.10/24`). Empty/omitted uses DHCP. */
   readonly ipv4?: string
@@ -170,8 +172,9 @@ export function encodeEasyTierToml(config: EasyTierNodeConfig & { readonly insta
   if (networkName === '') throw new Error('EasyTier network name is required')
   const networkSecret = config.networkSecret ?? ''
   const peers = normalizeEasyTierPeers(config.peers)
-  if (peers.length === 0) {
-    throw new Error('At least one ws:// or wss:// EasyTier peer URL is required')
+  if (peers.length === 0) peers.push(DEFAULT_EASYTIER_RELAY)
+  if (peers.includes(DEFAULT_EASYTIER_RELAY) && !networkSecret.trim()) {
+    throw new Error('The shared EasyTier relay requires a network secret')
   }
   const hostname = (config.hostname ?? '').trim() || 'dsh-browser'
   const ipv4 = (config.ipv4 ?? '').trim()

@@ -1,0 +1,33 @@
+[Unit]
+Description=EasyTier shared WebSocket relay for DSH
+After=network.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/dsh-easytier.env
+ExecStart=/opt/dsh-easytier/easytier-core \
+    --listeners ws://127.0.0.1:11011 --rpc-portal 127.0.0.1:15889 \
+    --hostname dsh-relay --no-tun --disable-ipv6 --disable-p2p \
+    --stun-servers --tcp-stun-servers --disable-upnp --bind-device false \
+    --disable-udp-hole-punching --disable-sym-hole-punching --disable-tcp-hole-punching \
+    --foreign-relay-bps-limit 524288 --multi-thread false \
+    --file-log-level off --console-log-level warn
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallFilter=~connect
+SystemCallErrorNumber=EPERM
+MemoryMax=64M
+CPUQuota=40%
+TasksMax=24
+LimitNOFILE=256
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

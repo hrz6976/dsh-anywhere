@@ -81,7 +81,11 @@ If a tab closes during a turn, **Session recovery** lets you choose which tasks 
 
 New browser profiles enable this prompt by default. Existing profiles keep their plugin selection. To change it, open **Plugins → Experimental plugins → More → Session auto-resume**.
 
-Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. EasyTier supports SSH and Linux networking. Browser HTTP over EasyTier remains unavailable.
+Saved Tailscale and EasyTier networks reconnect at launch by default. Logging out of Tailscale or disconnecting EasyTier stops that network from starting until you reconnect. With no saved connection, neither runtime is loaded on startup. SSH can use a private network independently of the selected internet exit. Browser HTTP over EasyTier remains unavailable.
+
+To join an **EasyTier** network, open **Settings → Network → Private networks → Connect EasyTier**. Use the same network name and unique secret on each device. On native clients, add `wss://web.dpsk.dev/_relay/easytier` as a peer. Advanced settings accept a custom WebSocket relay and static IPv4 CIDR. Clear any saved custom peer to use the shared relay.
+
+Wait for the virtual IPv4 address, then run `ping -c 3 <other-device-ip>` in the Linux terminal. The sandbox maps its existing interface to the mesh address. Peers can reach services listening on `0.0.0.0` inside Linux. Keep private services on `127.0.0.1`. The shared relay provides mesh connectivity only. Keep Wisp selected for public internet access.
 
 ### 3. Install as an App (PWA)
 - **Chrome / Edge**: Click the **Install** icon in the address bar.
@@ -214,7 +218,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **`https://web.dpsk.dev`** (AWS CloudFront, `PriceClass_All` APAC POPs):
   - `/*` → Cloudflare Worker (`dsh-browser.12f23eddde.workers.dev`) with Brotli/Gzip compression on static assets & `unkernel.wasm`.
   - `/_pkg/*` → Cloudflare R2 (`cdn.web.dpsk.dev`) via a 5-line CloudFront Function stripping `/_pkg`, with `Compress: false` and Range `206` edge caching.
-  - `/_relay/*` → Standalone Node Wisp v1 proxy on AWS Lightsail Singapore (`sg-1`), eliminating container cold starts.
+  - `/_relay/*` → Node gateway on AWS Lightsail Singapore (`sg-2`). It serves Wisp v1 and forwards `/_relay/easytier` to a [loopback-only EasyTier relay](deploy/easytier/README.md).
 - **Domain & CDN Configuration**: defaults live in `package.json` (`config.allowedOrigins`, `config.cdnOrigin`, `config.r2Bucket`) and can be overridden via environment variables (`ALLOWED_ORIGINS`, `DSH_CDN_ORIGIN`, `DSH_R2_BUCKET`, `DSH_DISTROS_BASE`, and GitHub Actions `vars.DSH_APP_ORIGIN`).
 
 </details>

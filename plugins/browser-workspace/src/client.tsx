@@ -11,6 +11,7 @@
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
+import { DEFAULT_EASYTIER_RELAY } from '../../../src/worker/easytier/protocol.ts'
 import { IOS_APP } from '../../../src/shared/protocol.ts'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
@@ -205,7 +206,7 @@ const T = zh
       tsExitNone: '未选择出口节点',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
       etTitle: 'EasyTier',
-      etDesc: '通过 WebSocket 节点加入私网，供 SSH 和本地沙箱访问。',
+      etDesc: '用相同的网络名称和密钥，让设备与 Linux 沙箱互通。',
       etLoadingWasm: '正在加载 EasyTier…',
       etStarting: '正在连接 EasyTier 节点…',
       etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
@@ -214,11 +215,17 @@ const T = zh
       etDisconnect: '断开连接',
       etNetworkLabel: '网络名称（必填）',
       etSecretLabel: '网络密钥',
-      etPeerLabel: 'WebSocket 节点地址（必填）',
+      etPeerLabel: 'WebSocket 节点地址',
+      etAdvanced: 'EasyTier 高级设置',
+      etWaiting: '正在连接中继…',
+      etRetry: '中继连接失败，正在重试。请检查节点地址和 WSS 证书。',
+      etDhcp: '中继已连接，正在获取虚拟 IPv4…',
+      etNotice: '同一网络的设备可以访问沙箱中对外监听的服务。请使用独立的网络密钥。',
+      etRelay: '其他设备也请添加此中继',
+      etCopyRelay: '复制中继地址',
       etIpv4Label: '虚拟 IPv4 / CIDR',
       etExitLabel: '出口节点 IPv4',
-      etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
-        [ip ?? 'DHCP', `已连节点 ${String(peers)}`, `隧道 ${String(conns)}`].join(' · '),
+      etConnectedSummary: (ip: string) => `中继已连接 · 虚拟 IPv4 ${ip}`,
       sandboxGroup: 'Linux 沙箱',
       sandboxTitle: '运行状态',
       sandboxProgress: '正在准备本地 Linux',
@@ -293,7 +300,7 @@ const T = zh
       tsExitNone: 'No exit node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
       etTitle: 'EasyTier',
-      etDesc: 'Join a private network through a WebSocket peer for SSH and the local sandbox.',
+      etDesc: 'Use the same network name and secret on each device to reach the Linux sandbox.',
       etLoadingWasm: 'Loading EasyTier…',
       etStarting: 'Connecting to EasyTier…',
       etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
@@ -302,11 +309,17 @@ const T = zh
       etDisconnect: 'Disconnect',
       etNetworkLabel: 'Network name (required)',
       etSecretLabel: 'Network secret',
-      etPeerLabel: 'WebSocket peers (required)',
+      etPeerLabel: 'WebSocket peers',
+      etAdvanced: 'EasyTier advanced settings',
+      etWaiting: 'Connecting to relay…',
+      etRetry: 'Retrying relay connection. Check the address and WSS certificate.',
+      etDhcp: 'Relay connected. Waiting for a virtual IPv4 address…',
+      etNotice: 'Peers can reach services listening on the sandbox network interface. Use a unique network secret.',
+      etRelay: 'Add this relay on your other devices',
+      etCopyRelay: 'Copy relay address',
       etIpv4Label: 'Virtual IPv4 / CIDR',
       etExitLabel: 'Exit node IPv4',
-      etConnectedSummary: (ip: string | null, peers: number, conns: number) =>
-        [ip ?? 'DHCP', `${String(peers)} peer(s)`, `${String(conns)} tunnel(s)`].join(' · '),
+      etConnectedSummary: (ip: string) => `Relay connected · Virtual IPv4 ${ip}`,
       sandboxGroup: 'Linux sandbox',
       sandboxTitle: 'Status',
       sandboxProgress: 'Preparing local Linux',
@@ -706,6 +719,19 @@ function TailscaleRow({ ts: status, setTs: setStatus, last }: { ts: TailscaleSta
   )
 }
 
+function easyTierSummary(status: EasyTierStatus | null): string {
+  switch (status?.phase) {
+    case 'unsupported': return T.etUnsupported
+    case 'locked-by-other-tab': return T.etLocked
+    case 'loading-wasm': return T.etLoadingWasm
+    case 'starting': return T.etStarting
+    case 'running':
+      if (!status.peerCount) return status.error ? T.etRetry : T.etWaiting
+      return status.ipv4 ? T.etConnectedSummary(status.ipv4) : T.etDhcp
+    default: return status?.error || T.etDesc
+  }
+}
+
 function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatus | null; setEt: (next: EasyTierStatus) => void; last?: boolean }) {
   const [editing, setEditing] = useState(false)
   const [networkName, setNetworkName] = useState('')
@@ -732,24 +758,17 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
   const isRunning = status?.running === true
   const isUnsupported = status?.phase === 'unsupported'
   const isLocked = status?.phase === 'locked-by-other-tab'
-  const summary = isUnsupported
-    ? T.etUnsupported
-    : isLocked
-      ? T.etLocked
-      : isRunning
-        ? T.etConnectedSummary(status.ipv4, status.peerCount, status.connections)
-        : status?.phase === 'loading-wasm'
-          ? T.etLoadingWasm
-          : status?.phase === 'starting'
-            ? T.etStarting
-            : status?.error
-              ? status.error
-              : T.etDesc
-
-  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== '' && /[^\s,]/.test(peers)
+  const customPeers = peers.split(/[\s,]+/).filter(Boolean)
+  const relay = customPeers.join(', ') || DEFAULT_EASYTIER_RELAY
+  const { copied, onCopy } = useClipboardCopy(relay)
+  const copyRelay = <Button variant="outline" onClick={onCopy}>{copied ? T.copied : T.etCopyRelay}</Button>
+  const needsSecret = !customPeers.length || customPeers.includes(DEFAULT_EASYTIER_RELAY)
+  const canConnect = !busy && Boolean(et) && !isUnsupported && !isLocked && networkName.trim() !== ''
+    && (!needsSecret || networkSecret.trim() !== '')
 
   return (
-    <Row heading={T.etTitle} description={summary} message={editing ? null : message} last={last}>
+    <Row heading={T.etTitle} description={easyTierSummary(status)} message={editing ? null : message} last={last}>
+      {isRunning && copyRelay}
       {isRunning ? (
         <Button variant="outline" disabled={busy || !et} onClick={() => {
           run(async () => { setStatus(await et!.stop()) })
@@ -765,7 +784,7 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
           <Button variant="primary" disabled={!canConnect} onClick={() => run(async () => {
             const next = await et!.start({
               networkName: networkName.trim(), networkSecret,
-              peers: peers.split(/[\s,]+/).filter(Boolean),
+              peers: customPeers,
               ipv4: ipv4.trim(), exitNodes: exitNodes.split(/[\s,]+/).filter(Boolean),
               encryption: true,
             })
@@ -778,20 +797,32 @@ function EasyTierRow({ et: status, setEt: setStatus, last }: { et: EasyTierStatu
           <label style={field}>{T.etNetworkLabel}
             <Input data-modal-autofocus {...plainInput} value={networkName} onChange={e => setNetworkName(e.currentTarget.value)} />
           </label>
-          <label style={field}>{T.etSecretLabel}
+          <label style={field}>{T.etSecretLabel}{needsSecret && (zh ? '（必填）' : ' (required)')}
             <Input {...plainInput} type="password" value={networkSecret} onChange={e => setNetworkSecret(e.currentTarget.value)} />
           </label>
-          <label style={field}>{T.etPeerLabel}
-            <Input {...plainInput} inputMode="url" value={peers} placeholder="wss://relay.example.com/" onChange={e => setPeers(e.currentTarget.value)} />
-          </label>
-          <div style={desc}>{zh ? '多个地址用逗号分隔。' : 'Separate multiple addresses with commas.'}</div>
-          <label style={field}>{T.etIpv4Label}
-            <Input {...plainInput} value={ipv4} placeholder={zh ? '留空使用 DHCP' : 'Leave blank for DHCP'} onChange={e => setIpv4(e.currentTarget.value)} />
-          </label>
-          <label style={field}>{T.etExitLabel}
-            <Input {...plainInput} value={exitNodes} placeholder="10.144.144.1" onChange={e => setExitNodes(e.currentTarget.value)} />
-          </label>
-          <div style={desc}>{zh ? '仅在使用 EasyTier 作为公网出口时需要。' : 'Required only when EasyTier is the internet exit.'}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ ...desc, flex: '1 1 210px', overflowWrap: 'anywhere' }}>
+              {T.etRelay}<br /><code>{relay}</code>
+            </div>
+            {copyRelay}
+          </div>
+          <div style={desc}>{T.etNotice}</div>
+          <details open={Boolean(status?.config.peers?.length || status?.config.ipv4 || status?.config.exitNodes?.length)}>
+            <summary style={{ cursor: 'pointer' }}>{T.etAdvanced}</summary>
+            <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+              <label style={field}>{T.etPeerLabel}
+                <Input {...plainInput} inputMode="url" value={peers} placeholder={DEFAULT_EASYTIER_RELAY} onChange={e => setPeers(e.currentTarget.value)} />
+              </label>
+              <div style={desc}>{zh ? '留空使用默认中继，多个自定义地址用逗号分隔。' : 'Leave blank for the default relay or separate custom addresses with commas.'}</div>
+              <label style={field}>{T.etIpv4Label}
+                <Input {...plainInput} value={ipv4} placeholder={zh ? '留空使用 DHCP' : 'Leave blank for DHCP'} onChange={e => setIpv4(e.currentTarget.value)} />
+              </label>
+              <label style={field}>{T.etExitLabel}
+                <Input {...plainInput} value={exitNodes} placeholder="10.144.144.1" onChange={e => setExitNodes(e.currentTarget.value)} />
+              </label>
+              <div style={desc}>{zh ? '仅在使用 EasyTier 作为公网出口时需要。' : 'Required only when EasyTier is the internet exit.'}</div>
+            </div>
+          </details>
           {(message || status?.error) && <div role="alert" style={note(true)}>{message?.text ?? status?.error}</div>}
         </div>
       </Modal>

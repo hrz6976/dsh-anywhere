@@ -4,6 +4,7 @@ import { gunzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeDnsAResponse, encodeDnsAQuery } from '../../src/worker/easytier/dns.ts'
 import {
+  DEFAULT_EASYTIER_RELAY,
   encodeEasyTierToml,
   ipv4InCidr,
   isValidIpv4Address,
@@ -89,7 +90,14 @@ describe('EasyTier protocol & config helpers', () => {
       instanceId: '00000000-0000-4000-8000-000000000003',
       networkName: 'office',
       peers: [],
-    })).toThrow(/peer URL/i)
+    })).toThrow(/network secret/i)
+    const shared = encodeEasyTierToml({
+      instanceId: crypto.randomUUID(), networkName: 'office', networkSecret: 'office-secret',
+    })
+    expect(shared).toContain(`uri = "${DEFAULT_EASYTIER_RELAY}"`)
+    expect(shared).toContain('dhcp = true')
+    expect(shared).toContain('enable_encryption = true')
+    expect(staticToml).not.toContain(DEFAULT_EASYTIER_RELAY)
   })
 })
 
