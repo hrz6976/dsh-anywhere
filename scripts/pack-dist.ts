@@ -43,6 +43,7 @@ const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'))
 }
 const UNPACKABLE_PACKAGES = new Set(pkg.config.unpackablePackages)
 const networkPlugins = new Map([
+  ['@dsh-browser/tailscale', join(PROJECT_ROOT, 'plugins/tailscale')],
   ['@dsh-browser/easytier', join(PROJECT_ROOT, 'plugins/easytier')],
 ])
 const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONNECTOR_BUNDLES]

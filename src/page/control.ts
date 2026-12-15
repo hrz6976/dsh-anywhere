@@ -9,11 +9,7 @@ export interface ControlClient {
   onEvent(listener: (event: ControlEvent) => void): () => void
 }
 
-export function createControlClient(
-  worker: Worker,
-  config: BrowserHostConfig,
-  tailscalePort?: MessagePort,
-): ControlClient {
+export function createControlClient(worker: Worker, config: BrowserHostConfig): ControlClient {
   const channel = new MessageChannel()
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   const listeners = new Set<(event: ControlEvent) => void>()
@@ -38,11 +34,8 @@ export function createControlClient(
     port: channel.port2,
     config,
     memoryMiB: autoMemoryMiB().mib,
-    ...(tailscalePort ? { tailscalePort } : {}),
   }
-  const transfer: Transferable[] = [channel.port2]
-  if (tailscalePort) transfer.push(tailscalePort)
-  worker.postMessage(handshake, transfer)
+  worker.postMessage(handshake, [channel.port2])
 
   return {
     call<T>(op: string, payload?: unknown, xfer?: Transferable[]): Promise<T> {
@@ -72,7 +65,7 @@ export function createBrowserApi(ctrl: ControlClient) {
     exportDirectory: (dir?: string) => ctrl.call<{ files: WorkspaceFile[] }>('exportDirectory', { dir }),
     /** Write files under `dir` (default `/workspaces/default`). */
     importFiles: (files: WorkspaceFile[], dir?: string) => ctrl.call<{ imported: number; skipped: number }>('importFiles', { files, dir }),
-    setTailscalePort: (port: MessagePort) => ctrl.call<{ attached: boolean }>('setTailscalePort', { port }, [port]),
+    setTailscalePort: (port: MessagePort | null) => ctrl.call<{ attached: boolean }>('setTailscalePort', { port }, port ? [port] : []),
     setEasyTierPort: (port: MessagePort | null) => ctrl.call<{ attached: boolean }>('setEasyTierPort', { port }, port ? [port] : []),
     getPreferences: () => ctrl.call<HostPreferencesStatus>('getPreferences'),
     setPreferences: (patch: HostPreferencesPatch) => ctrl.call<HostPreferencesStatus>('setPreferences', patch),

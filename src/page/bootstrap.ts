@@ -17,75 +17,18 @@ import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
 import { sshWorkspaces } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
 import type { RemoteHostConfig, RemoteHostSecret } from '../remote/types.ts'
-import { attachToTailscaleWorker, createAttachedTailscalePort, type TailscaleWorkerClient } from '../worker/tailscale/client.ts'
-import type {
-  TailscaleStartOptions,
-  TailscaleStatus,
-  TailscaleWorkerEvent,
-} from '../worker/tailscale/protocol.ts'
 import { createMeshPlugins } from './mesh-plugins.ts'
-import { lastSubnet, meshStopped, savedNode, setMeshStopped } from './mesh-startup.ts'
+import { lastSubnet, savedNode } from './mesh-startup.ts'
 
 // The shell selects the content-addressed VFS and pins its Worker to this build.
 const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
-const tailscaleWorkerUrl = new URL(`./tailscale-worker.js${buildQuery}`, import.meta.url)
 const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
 
 if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
 suppressIosBlankPopup()
 resetScrollAfterKeyboard()
-
-let tailscaleWorker: Worker | null = null
-let tailscaleClient: TailscaleWorkerClient | null = null
-const tailscaleListeners = new Set<(evt: TailscaleWorkerEvent) => void>()
-
-function ensureTailscaleWorker(): { worker: Worker; client: TailscaleWorkerClient } {
-  if (tailscaleWorker !== null && tailscaleClient !== null) {
-    return { worker: tailscaleWorker, client: tailscaleClient }
-  }
-  const tsWorker = new Worker(tailscaleWorkerUrl, { type: 'module', name: 'dsh-tailscale' })
-  const tsClient = attachToTailscaleWorker(tsWorker)
-  tsClient.onEvent((evt) => {
-    for (const listener of tailscaleListeners) listener(evt)
-  })
-  tailscaleWorker = tsWorker
-  tailscaleClient = tsClient
-  return { worker: tsWorker, client: tsClient }
-}
-
-const IDLE_TAILSCALE_STATUS: TailscaleStatus = { phase: 'idle', ipnState: 'NoState', netMap: null, authUrl: null, config: {}, error: null }
-
-/** Page API for the shared Tailscale node. `attach` runs before the node is first used (Local Mode hands it to `dsh-host`). */
-function createTailscaleApi(attach: () => Promise<void> = async () => {}) {
-  const ready = async (): Promise<TailscaleWorkerClient> => {
-    const { client } = ensureTailscaleWorker()
-    await attach()
-    return client
-  }
-  return {
-    getStatus: async (): Promise<TailscaleStatus> => await tailscaleClient?.getStatus() ?? { ...IDLE_TAILSCALE_STATUS, config: await savedNode('tailscale') ?? {} },
-    start: async (cfg?: TailscaleStartOptions): Promise<TailscaleStatus> => {
-      setMeshStopped('tailscale', false)
-      return await (await ready()).start(cfg)
-    },
-    login: async () => {
-      setMeshStopped('tailscale', false)
-      return await (await ready()).login()
-    },
-    logout: async (): Promise<{ ok: true }> => {
-      setMeshStopped('tailscale', true)
-      return await tailscaleClient?.logout() ?? { ok: true }
-    },
-    setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean }) =>
-      await (await ready()).setPrefs(prefs),
-    onEvent: (listener: (evt: TailscaleWorkerEvent) => void): (() => void) => {
-      tailscaleListeners.add(listener)
-      return () => { tailscaleListeners.delete(listener) }
-    },
-  }
-}
 
 let remoteHostStorePromise: Promise<RemoteHostStore> | null = null
 function getRemoteHostStore(): Promise<RemoteHostStore> {
@@ -126,24 +69,12 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     overlays = (await chooseWorkerHostSource({ image })).overlays
   }
 
-  const savedTailscale = await savedNode('tailscale')
-  const autoStartTailscale = savedTailscale !== null && !meshStopped('tailscale')
   const config = { ...resolveHostConfig(), easyTierCidr: (await savedNode('easytier'))?.ipv4 || lastSubnet() || undefined }
-  let tailscaleAttachedToHost = autoStartTailscale
-  const initialTailscalePort = autoStartTailscale
-    ? (() => {
-        const { worker: tsW, client: tsC } = ensureTailscaleWorker()
-        void tsC.start().catch(() => {})
-        return createAttachedTailscalePort(tsW)
-      })()
-    : undefined
-
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
-  const ctrl = createControlClient(worker, config, initialTailscalePort)
+  const ctrl = createControlClient(worker, config)
   const api = createBrowserApi(ctrl)
   const networks = createMeshPlugins(new URL(import.meta.url), api)
-  const easytier = () => networks.getSnapshot().easytier
-  const save = () => Promise.all([api.flush(), tailscaleClient?.flush(), easytier()?.client?.flush()])
+  const save = () => Promise.all([api.flush(), networks.flush()])
   const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, save)
   // Existing clients can check immediately. Avoid a second cold VFS download during first boot.
   const controlled = !!navigator.serviceWorker?.controller
@@ -164,19 +95,9 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   })
   const persisted = (): Promise<boolean | null> => navigator.storage?.persisted ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null)
 
-  const tailscaleApi = createTailscaleApi(async () => {
-    if (tailscaleAttachedToHost) return
-    tailscaleAttachedToHost = true
-    await api.setTailscalePort(createAttachedTailscalePort(ensureTailscaleWorker().worker))
-  })
-
   const ssh = sshWorkspaces(getRemoteHostStore, {
     preferences: api.getPreferences,
-    tailscale: tailscaleApi.getStatus,
-    easytier: async () => easytier()?.api.getStatus() ?? { running: false, ipv4: null, config: await savedNode('easytier') ?? {} },
-    easytierSignal: () => easytier()?.signal,
-    tailscalePort: () => createAttachedTailscalePort(ensureTailscaleWorker().worker),
-    easytierPort: () => easytier()!.port(),
+    meshes: networks.getSnapshot,
   }, remoteWorkerUrl, path => ctrl.call<void>('ensureSshWorkspace', { path }))
   ctrl.onEvent(event => {
     if (event.event !== 'ssh-command') return
@@ -192,9 +113,9 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     ...api,
     updates,
     config,
-    tailscale: tailscaleApi,
     networks,
-    get easytier() { return easytier()?.api },
+    get tailscale() { return networks.getSnapshot().tailscale?.api },
+    get easytier() { return networks.getSnapshot().easytier?.api },
     remoteHosts: {
       ...createRemoteHostsApi(),
       ...ssh,
@@ -205,8 +126,6 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
       await (await getRemoteHostStore()).clearAll()
       localStorage.removeItem(INSTANCE_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
-      setMeshStopped('tailscale', false)
-      if (tailscaleClient || await savedNode('tailscale')) await ensureTailscaleWorker().client.resetState()
       await networks.reset()
       return await api.resetStorage()
     },

@@ -45,3 +45,10 @@ export const selectStyle: CSSProperties = {
   color: 'inherit',
   fontSize: 13,
 }
+
+export const signInLinkStyle: CSSProperties = {
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+  padding: '6px 12px', borderRadius: 8, fontSize: 13, fontWeight: 500,
+  textDecoration: 'none', color: '#fff',
+  background: 'var(--dsw-alias-brand-primary, #4d6bfe)',
+}

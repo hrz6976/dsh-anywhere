@@ -1,5 +1,5 @@
-import { openPlugins, toggleMesh } from './network-plugins.ts'
 import { expect, test, type Page } from '@playwright/test'
+import { openPlugins, toggleMesh } from './network-plugins.ts'
 import type { EasyTierNodeConfig, EasyTierStatus } from '../src/worker/easytier/protocol.ts'
 
 interface TestWindow extends Window {
@@ -90,6 +90,14 @@ with socket.socket(type=socket.SOCK_DGRAM) as u:
     const result = await server
     expect(client.exitCode, client.stderr).toBe(0)
     expect(result.exitCode, result.stderr).toBe(0)
+
+    // Reattach the saved network to the same VM without entering the network secret again.
+    await toggleMesh(peer, 'EasyTier', false)
+    expect((await run(peer, 'ping', '-c', '1', '-W', '1', first)).exitCode).not.toBe(0)
+    await toggleMesh(peer, 'EasyTier', true)
+    await address(peer)
+    await expect.poll(async () => (await run(peer, 'ping', '-c', '1', '-W', '2', first)).exitCode,
+      { timeout: 20_000 }).toBe(0)
   } finally {
     await peer.close()
   }

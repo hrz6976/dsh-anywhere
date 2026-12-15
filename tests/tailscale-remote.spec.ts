@@ -1,6 +1,6 @@
-import { openPlugins, toggleMesh } from './network-plugins.ts'
 import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
+import { openPlugins, toggleMesh } from './network-plugins.ts'
 import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
@@ -36,10 +36,59 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     })).toBe('persist')
   })
 
-  test('saved meshes start by default, manual stop survives reload and reconnect restores startup', async ({ page }) => {
+  test('network settings only offer Wisp with both plugins disabled', async ({ page }) => {
+    await openPlugins(page)
+    expect(await page.evaluate(() => Boolean((window as any).__DSH_BROWSER__.tailscale))).toBe(false)
+    const panel = page.locator('[data-plugin-panel]')
+    for (const name of ['Tailscale', 'EasyTier']) {
+      const toggle = panel.getByRole('switch', { name: '启用 ' + name, exact: true })
+      await expect(toggle).toHaveAttribute('aria-checked', 'false')
+      await expect(panel.getByRole('listitem').filter({ has: page.getByRole('switch', { name: '启用 ' + name }) })).toContainText('实验性')
+    }
+    await page.getByRole('button', { name: '账号菜单' }).click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('button', { name: '网络', exact: true }).click()
+    await expect(page.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '组网' })).toHaveCount(0)
+    await expect(page.getByRole('region', { name: '公网出口' })).not.toContainText(/EasyTier|Tailscale/)
+    await page.getByRole('button', { name: '主机', exact: true }).click()
+    await page.getByRole('button', { name: '添加主机', exact: true }).click()
+    await expect(page.getByLabel('连接网络').locator('option')).toHaveCount(1)
+  })
+
+  test('unloading Tailscale releases WASM and leaves a selected exit offline until changed', async ({ page }) => {
+    await openPlugins(page)
+    await toggleMesh(page, 'Tailscale', true)
+    expect(page.workers().some(w => /tailscale-worker/.test(w.url()))).toBe(false)
+    const started = page.waitForEvent('worker', w => w.url().includes('tailscale-worker.js'))
+    const phase = await page.evaluate(async () => {
+      const api = (window as any).__DSH_BROWSER__
+      await api.setPreferences({ networkBackend: 'tailscale' })
+      // Start the real node with a loopback control URL. No sign-in or tailnet is needed.
+      return (await api.tailscale.start({ controlURL: 'http://127.0.0.1:1' })).phase
+    })
+    expect(phase).toBe('running')
+    const worker = await started
+    const closed = new Promise<void>(resolve => worker.once('close', () => resolve()))
+    await toggleMesh(page, 'Tailscale', false)
+    await closed
+    const backend = () => page.evaluate(async () => (await (window as any).__DSH_BROWSER__.getPreferences()).networkBackend)
+    expect(await backend()).toBe('tailscale')
+    await page.getByRole('button', { name: '账号菜单' }).click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('button', { name: '网络', exact: true }).click()
+    await expect(page.getByText(/Tailscale 插件已停用/)).toBeVisible()
+    await page.getByRole('button', { name: '改用 Wisp 代理' }).click()
+    await expect.poll(backend).toBe('wisp')
+  })
+
+  test('enabled meshes restore saved nodes, manual stop survives reload and reconnect restores startup', async ({ page }) => {
     await openPlugins(page)
     await toggleMesh(page, 'EasyTier', true)
-    const ready = () => page.waitForFunction(() => Boolean((window as any).__DSH_BROWSER__?.easytier))
+    const ready = () => page.waitForFunction(() => {
+      const api = (window as any).__DSH_BROWSER__
+      return Boolean(api?.easytier && api?.tailscale)
+    })
     const workers: string[] = []
     page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
     // Count node creation without contacting Tailscale's control plane.
@@ -68,6 +117,18 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
         request.onerror = () => reject(request.error)
       })
     })
+    // A saved identity is inert until the user enables the bundle. Unloading it never logs out.
+    await openPlugins(page)
+    expect(workers).not.toContain('/dsh-browser/tailscale-worker.js')
+    const started = page.waitForEvent('worker', worker => worker.url().includes('tailscale-worker.js'))
+    await toggleMesh(page, 'Tailscale', true)
+    const worker = await started
+    const closed = new Promise<void>(resolve => worker.once('close', () => resolve()))
+    await toggleMesh(page, 'Tailscale', false)
+    await closed
+    expect(await page.evaluate(() => Boolean((window as any).__DSH_BROWSER__.easytier))).toBe(true)
+    await toggleMesh(page, 'Tailscale', true)
+    await expect.poll(() => workers.filter(w => w.includes('tailscale-worker.js')).length).toBe(2)
     const reload = async () => { workers.length = 0; await page.reload(); await ready() }
     const running = () => page.evaluate(async () => {
       const api = (window as unknown as { __DSH_BROWSER__: { easytier: { getStatus(): Promise<{ running: boolean }> } } }).__DSH_BROWSER__
@@ -75,7 +136,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     })
     await reload()
     await expect.poll(running).toBe(true)
-    expect(workers).toContain('/dsh-browser/tailscale-worker.js')
+    await expect.poll(() => workers).toContain('/dsh-browser/tailscale-worker.js')
     await page.evaluate(async () => {
       const api = (window as unknown as { __DSH_BROWSER__: {
         easytier: { stop(): Promise<unknown> }
@@ -101,7 +162,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     })
     await reload()
     await expect.poll(running).toBe(true)
-    expect(workers).toContain('/dsh-browser/tailscale-worker.js')
+    await expect.poll(() => workers).toContain('/dsh-browser/tailscale-worker.js')
   })
 
   test('ignores old remote pins and stores SSH hosts without booting optional runtimes', async ({ page }) => {
@@ -118,11 +179,11 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
             save(h: Record<string, unknown>): Promise<Record<string, unknown>>
             list(): Promise<Record<string, unknown>[]>
           }
-          tailscale: { getStatus(): Promise<{ phase: string; ipnState: string }> }
+          tailscale?: unknown
         }
       }).__DSH_BROWSER__
 
-      const status = await api.tailscale.getStatus()
+      const enabled = Boolean(api.tailscale)
       await api.remoteHosts.save({
         id: 'e2e-wisp-box',
         label: 'E2E Wisp Box',
@@ -133,10 +194,10 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
         authMethod: 'password',
       })
       const list = await api.remoteHosts.list()
-      return { status, list }
+      return { enabled, list }
     })
 
-    expect(saved.status.phase).toBe('idle')
+    expect(saved.enabled).toBe(false)
     expect(saved.list.some(h => h.id === 'e2e-wisp-box')).toBe(true)
     // Saving and listing remote hosts must NOT spawn tailscale-worker.js.
     expect(requestedUrls.some(u => u.includes('/dsh-browser/tailscale-worker.js'))).toBe(false)
@@ -253,6 +314,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await openPlugins(page)
     await toggleMesh(page, 'EasyTier', true)
 
+    await toggleMesh(page, 'Tailscale', true)
     // Network and host controls have separate settings pages.
     await page.getByRole('button', { name: '账号菜单' }).click()
     await page.getByText('设置', { exact: true }).click()

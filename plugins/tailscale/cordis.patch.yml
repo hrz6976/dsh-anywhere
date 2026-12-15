@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-browser-tailscale
+      name: '@dsh-browser/tailscale'

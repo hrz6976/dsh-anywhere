@@ -91,8 +91,8 @@ globalThis.fetch = (input, init) => {
   return http.fetch(input, init)
 }
 
-function attachTailscale(port: MessagePort): void {
-  const client = new TailscaleWorkerClient(port)
+function attachTailscale(port: MessagePort | null): void {
+  const client = port && new TailscaleWorkerClient(port)
   tailscale?.close()
   tailscale = client
   setVmTailscaleClient(client)
@@ -190,10 +190,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return getHostPreferencesStatus()
     }
     case 'setTailscalePort': {
-      const { port } = (req.payload ?? {}) as { port?: MessagePort }
-      if (!(port instanceof MessagePort)) throw new Error('setTailscalePort needs a MessagePort')
+      const { port } = (req.payload ?? {}) as { port?: MessagePort | null }
+      if (port !== null && !(port instanceof MessagePort)) throw new Error('setTailscalePort needs a MessagePort')
       attachTailscale(port)
-      return { attached: true }
+      return { attached: !!port }
     }
     case 'setEasyTierPort': {
       const { port } = (req.payload ?? {}) as { port?: MessagePort | null }
@@ -339,11 +339,10 @@ self.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
 
   if (isControlHandshake(data)) {
-    const { port, config, tailscalePort } = data
+    const { port, config } = data
     savedCidr = config.easyTierCidr ?? null
     setVmNetworkBackend(getHostPreferencesStatus().networkBackend, savedCidr)
     setVmMemoryMiB(data.memoryMiB)
-    if (tailscalePort instanceof MessagePort) attachTailscale(tailscalePort)
     controlPort = port
     attachSshTools(port)
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })

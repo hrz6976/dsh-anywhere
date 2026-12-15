@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tailscale",
+    "description": "Sign in under Settings → Network to reach your tailnet, use Tailscale SSH or choose an exit node."
+  }
+}

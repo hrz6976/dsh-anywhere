@@ -10,8 +10,6 @@ export interface ControlHandshake {
   readonly port: MessagePort
   readonly config: BrowserHostConfig
   readonly memoryMiB: number
-  /** Port to the shared Tailscale Worker, when Tailscale is enabled at page load. */
-  readonly tailscalePort?: MessagePort
 }
 
 /** Page-decided settings the Worker needs before boot. */

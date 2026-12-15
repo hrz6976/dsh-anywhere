@@ -154,6 +154,7 @@ describe('tailscale guest command', () => {
     const code = await createTailscaleCommands({ getClient: () => null }).tailscale!(ctx)
     expect(code).toBe(1)
     expect(ctx.err).toMatch(/not connected/)
+    expect(ctx.err).toContain('Plugins → Experimental plugins')
   })
 
   it('nc pipes stdin through the node to stdout', async () => {

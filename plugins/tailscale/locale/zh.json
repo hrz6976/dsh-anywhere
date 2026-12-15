@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tailscale",
+    "description": "在设置 → 网络中登录 Tailscale，访问私网设备、使用 Tailscale SSH 或选择出口节点。"
+  }
+}

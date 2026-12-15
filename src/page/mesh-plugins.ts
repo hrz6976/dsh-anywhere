@@ -1,9 +1,12 @@
+import type { createTailscaleNode } from '../../plugins/tailscale/src/node.ts'
 import type { createEasyTierNode } from '../../plugins/easytier/src/node.ts'
 import type { createBrowserApi } from './control.ts'
+import { TAILSCALE_DB_NAME } from '../worker/tailscale/protocol.ts'
 import { EASYTIER_DB_NAME } from '../worker/easytier/protocol.ts'
 import { rememberSubnet, setMeshStopped } from './mesh-startup.ts'
 
 type Networks = {
+  tailscale?: ReturnType<typeof createTailscaleNode> & { Row: unknown; ExitRow: unknown; Peers: unknown }
   easytier?: ReturnType<typeof createEasyTierNode> & { Row: unknown }
 }
 
@@ -16,6 +19,7 @@ export function createMeshPlugins(base: URL, host: ReturnType<typeof createBrows
       return new URL(`./${name}-worker.js${base.search}`, base)
     },
     setEasyTierPort: host.setEasyTierPort,
+    setTailscalePort: host.setTailscalePort,
     getSnapshot: () => active,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -34,9 +38,13 @@ export function createMeshPlugins(base: URL, host: ReturnType<typeof createBrows
         notify()
       }
     },
+    flush: () => Promise.all(Object.values(active).map(node => node.client?.flush())),
     async reset() {
+      setMeshStopped('tailscale', false)
       setMeshStopped('easytier', false)
       rememberSubnet(null)
+      if (active.tailscale?.client) await active.tailscale.client.resetState()
+      else await deleteNode(TAILSCALE_DB_NAME)
       if (active.easytier?.client) await active.easytier.client.resetState()
       else await deleteNode(EASYTIER_DB_NAME)
     },

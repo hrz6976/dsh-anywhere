@@ -1,4 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { type ComponentType, useEffect, useState, useSyncExternalStore } from 'react'
+import type { TailscalePeerInfo } from '../../../src/worker/tailscale/protocol.ts'
+import type { RemoteHostConfig } from '../../../src/remote/types.ts'
 import type { MeshPlugins } from '../../../src/page/mesh-plugins.ts'
 
 type Networks = ReturnType<MeshPlugins['getSnapshot']>
@@ -10,11 +12,23 @@ export interface MeshRowProps<K extends keyof Networks> {
   last?: boolean
 }
 
+export interface PeerProps {
+  peers: readonly TailscalePeerInfo[]
+  add(host: Pick<RemoteHostConfig, 'label' | 'host' | 'transport' | 'authMethod'>): void
+}
+
+type NetworkPanels = {
+  [K in keyof Networks]: {
+    api: Client<K>
+    Row: ComponentType<MeshRowProps<K>>
+  } & (K extends 'tailscale' ? { ExitRow: ComponentType<MeshRowProps<K>>; Peers: ComponentType<PeerProps> } : {})
+}
+
 export const meshPlugins = () => (globalThis as { __DSH_BROWSER__?: { networks: MeshPlugins } }).__DSH_BROWSER__?.networks
 
 export function useNetworks() {
   const plugins = meshPlugins()!
-  return useSyncExternalStore(plugins.subscribe, plugins.getSnapshot)
+  return useSyncExternalStore(plugins.subscribe, plugins.getSnapshot) as NetworkPanels
 }
 
 export function useMeshStatus<T>(client?: {

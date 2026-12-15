@@ -19,6 +19,7 @@ Commands:
   version              Show what runs the node
   help                 Show this message
 
+Enable Tailscale under Plugins → Experimental plugins.
 Connect the shared node under Settings → Network → Private networks.
 Choose an Exit Node under Settings → Network → Internet egress. \`up\`,
 \`down\`, \`login\`, and \`logout\` are not available inside the sandbox, and
@@ -82,7 +83,7 @@ async function fail(ctx: HostCommandContext, message: string, code: number): Pro
 }
 
 function notConnected(ctx: HostCommandContext): Promise<number> {
-  return fail(ctx, 'tailscale: not connected. Connect in Settings → Network → Private networks, then retry.', 1)
+  return fail(ctx, 'tailscale: not connected. Enable Tailscale in Plugins → Experimental plugins, then connect in Settings → Network → Private networks.', 1)
 }
 
 async function status(ctx: HostCommandContext, client: TailscaleWorkerClient, args: readonly string[]): Promise<number> {

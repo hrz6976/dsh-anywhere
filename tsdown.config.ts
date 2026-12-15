@@ -272,7 +272,7 @@ export default defineConfig([
     outputOptions: { codeSplitting: false, entryFileNames: 'sw.js' },
   },
   // 4. Native UI plugin client face (wrapped into upstream `__ModuleLoader__.load`)
-  ...['browser-workspace', 'easytier'].map((plugin): UserConfig => ({
+  ...['browser-workspace', 'easytier', 'tailscale'].map((plugin): UserConfig => ({
     entry: { client: `plugins/${plugin}/src/client.tsx` },
     outDir: `plugins/${plugin}/lib`,
     format: ['cjs'],

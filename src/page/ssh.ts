@@ -5,18 +5,14 @@ import type { RemoteHostStore } from '../remote/host-store.ts'
 import type { HostPreferencesStatus } from '../shared/protocol.ts'
 import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
 import { isTailnetHost } from '../worker/net/address.ts'
-import { ipv4InCidr, type EasyTierStatus } from '../worker/easytier/protocol.ts'
-import type { TailscaleStatus } from '../worker/tailscale/protocol.ts'
-import { lastSubnet } from './mesh-startup.ts'
+import { ipv4InCidr } from '../worker/easytier/protocol.ts'
+import type { MeshPlugins } from './mesh-plugins.ts'
+import { lastSubnet, savedNode } from './mesh-startup.ts'
 import { createHostChrome } from './host-chrome.ts'
 
 interface SshNetwork {
   preferences(): Promise<HostPreferencesStatus>
-  tailscale(): Promise<TailscaleStatus>
-  easytier(): Promise<Pick<EasyTierStatus, 'running' | 'ipv4' | 'config'>>
-  easytierSignal(): AbortSignal | undefined
-  tailscalePort(): MessagePort
-  easytierPort(): MessagePort
+  meshes: MeshPlugins['getSnapshot']
 }
 
 export function shellPath(path: string): string {
@@ -32,24 +28,28 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   if (!host) throw new Error('Unknown SSH host')
   if (!['auto', 'tailscale', 'easytier'].includes(host.transport)) throw new Error('Select an SSH network')
   const cd = 'cd ' + shellPath(directory ?? host.workingDirectory ?? '')
-  const [prefs, ts, et] = await Promise.all([network.preferences(), network.tailscale(), network.easytier()])
-  const cidr = et.config.ipv4 || et.ipv4 || lastSubnet()
-  const tail = isTailnetHost(host.host, ts.netMap)
+  const meshes = network.meshes()
+  const [prefs, ts, et] = await Promise.all([
+    network.preferences(), meshes.tailscale?.api.getStatus(), meshes.easytier?.api.getStatus(),
+  ])
+  const config = et?.config ?? await savedNode('easytier')
+  const cidr = config?.ipv4 || et?.ipv4 || lastSubnet()
+  const tail = isTailnetHost(host.host, ts?.netMap ?? null)
   const easy = !!cidr && ipv4InCidr(host.host, cidr)
   const automatic = host.transport === 'auto'
   if (automatic && easy && tail) throw new Error('Ambiguous SSH destination. Choose a private network.')
   const transport = automatic ? tail ? 'tailscale' : easy ? 'easytier' : prefs.networkBackend : host.transport
   const viaExit = automatic && !tail && !easy
   if (viaExit && prefs.networkError) throw new Error(prefs.networkError)
-  if (transport === 'tailscale' && (ts.ipnState !== 'Running' || (viaExit && !ts.config.exitNodeId))) {
+  if (transport === 'tailscale' && (ts?.ipnState !== 'Running' || (viaExit && !ts.config.exitNodeId))) {
     throw new Error('Tailscale route unavailable')
   }
-  if (transport === 'easytier' && (!et.running || (viaExit && !et.config.exitNodes?.length))) {
+  if (transport === 'easytier' && (!et?.running || (viaExit && !et.config.exitNodes?.length))) {
     throw new Error('EasyTier route unavailable')
   }
   if (transport === 'wisp' && !prefs.effectiveWispUrl) throw new Error('Wisp route unavailable')
-  const lifetime = transport === 'easytier' ? network.easytierSignal() : undefined
-  if (transport === 'easytier' && !lifetime) throw new Error('EasyTier route unavailable')
+  const lifetime = transport === 'wisp' ? undefined : meshes[transport]?.signal
+  lifetime?.throwIfAborted()
   signal.throwIfAborted()
   const secret = store.getHostSecret(id)
   if ((host.authMethod === 'password' && !secret?.password) || (host.authMethod === 'privateKey' && !secret?.privateKeyPem)) {
@@ -76,8 +76,8 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     if (evt.event === 'sshCheckUrl') chrome.showAuthUrl('Tailscale SSH', evt.banner, evt.url)
   })
   try {
-    if (transport === 'tailscale') await client.attachTailscalePort(network.tailscalePort())
-    if (transport === 'easytier') await client.attachEasyTierPort(network.easytierPort())
+    if (transport === 'tailscale') await client.attachTailscalePort(meshes.tailscale!.port())
+    if (transport === 'easytier') await client.attachEasyTierPort(meshes.easytier!.port())
     const conn = await client.sshConnect({
       transport, host: host.host, port: host.port, username: host.username, authMethod: host.authMethod,
       password: secret?.password, privateKeyPem: secret?.privateKeyPem, passphrase: secret?.passphrase,
