@@ -1,4 +1,5 @@
 export const CALLBACK_PAGE: string
+export const ISOLATION_HEADERS: Readonly<Record<string, string>>
 export function handleRelay(request: Request, url?: URL, prefix?: string): Promise<Response>
 export class WispContainer {
   constructor(ctx: unknown, env: Record<string, unknown>)

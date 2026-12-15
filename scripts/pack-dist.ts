@@ -420,7 +420,11 @@ writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
 mkdirSync(join(DIST_DIR, 'open-in-app'), { recursive: true })
 writeFileSync(join(DIST_DIR, 'open-in-app/apps'), JSON.stringify({ apps: [] }))
 
-writeFileSync(join(DIST_DIR, '_headers'), `/
+writeFileSync(join(DIST_DIR, '_headers'), `/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+
+/
   Cache-Control: no-cache
 
 /index.html

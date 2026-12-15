@@ -13,7 +13,7 @@ import { createServer } from 'node:http'
 import { extname, join, normalize, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { CALLBACK_PAGE, handleRelay } from '../src/edge/worker.js'
+import { CALLBACK_PAGE, ISOLATION_HEADERS, handleRelay } from '../src/edge/worker.js'
 import { handleWispUpgrade } from '../src/edge/wisp-server.mjs'
 
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
@@ -78,6 +78,8 @@ const server = createServer(async (req, res) => {
     }
     return
   }
+
+  for (const [name, value] of Object.entries(ISOLATION_HEADERS)) res.setHeader(name, value)
 
   if (pathname === '/oauth/callback') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })

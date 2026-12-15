@@ -5,6 +5,7 @@
  * both Chromium and WebKit (Chromium disables OPFS in incognito contexts).
  */
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
+import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { sshCommand } from '../src/shared/ssh-workspace.ts'
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
@@ -224,7 +225,7 @@ test('PWA installs updates in the background and reloads only on request', async
       const script = url.pathname === '/sw.js'
       const source = readFileSync(join(ROOT, '../dist', script ? 'sw.js' : 'index.html'), 'utf8')
       const version = broken && !script ? '000000000000' : build
-      res.writeHead(200, { 'content-type': script ? 'text/javascript' : 'text/html', 'cache-control': 'no-cache' })
+      res.writeHead(200, { ...ISOLATION_HEADERS, 'content-type': script ? 'text/javascript' : 'text/html', 'cache-control': 'no-cache' })
       res.end(source.replace(/\?v=[0-9a-f]{12}/g, '?v=' + version))
       return
     }
@@ -272,6 +273,7 @@ test('PWA installs updates in the background and reloads only on request', async
     await updates.getByRole('button', { name: '立即重载' }).click()
     await expect.poll(version).toContain('222222222222')
     await input.waitFor()
+    expect(await page.evaluate(() => crossOriginIsolated && typeof SharedArrayBuffer === 'function')).toBe(true)
     await expect(notice).toHaveCount(0)
     expect(await readText(page, '/workspaces/default/keep.txt')).toBe('saved')
     await context.setOffline(false)
@@ -315,6 +317,7 @@ test('published chat artwork is available offline after installation', async ({ 
   const artwork = readdirSync(join(ROOT, '../dist', dir)).find(name => name.startsWith('running-whale@'))
   expect(artwork).toBeDefined()
   await page.goto('/')
+  expect(await page.evaluate(() => crossOriginIsolated && typeof SharedArrayBuffer === 'function')).toBe(true)
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
   await context.setOffline(true)
   const width = await page.evaluate(async path => {

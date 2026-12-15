@@ -132,6 +132,21 @@ describe('Cloudflare Worker /_relay/wisp/ edge gates and WispContainer Durable O
 })
 
 describe('Cloudflare Worker static assets and /oauth/callback', () => {
+  it('isolates the app, its workers and the loopback sign-in callback', async () => {
+    for (const url of [
+      APP_ORIGIN + '/',
+      APP_ORIGIN + '/sw.js',
+      APP_ORIGIN + '/dsh-browser/worker.js?v=test',
+      'http://127.0.0.1:4319/oauth/callback?code=abc&state=xyz',
+    ]) {
+      const res = await SELF.fetch(url)
+      expect(res.status, url).toBe(200)
+      expect(res.headers.get('cross-origin-opener-policy'), url).toBe('same-origin')
+      expect(res.headers.get('cross-origin-embedder-policy'), url).toBe('require-corp')
+      await res.body?.cancel()
+    }
+  })
+
   it('serves /oauth/callback only on loopback origins and serves dist/ via ASSETS', async () => {
     const loopbackCb = await SELF.fetch('http://127.0.0.1:4319/oauth/callback?code=abc&state=xyz')
     expect(loopbackCb.status).toBe(200)

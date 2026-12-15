@@ -17,6 +17,12 @@ const DEFAULT_ALLOWED_ORIGINS = pkg.config.allowedOrigins ?? []
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
 
+// Keep the loopback server and callback aligned with the static assets' _headers.
+export const ISOLATION_HEADERS = {
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-embedder-policy': 'require-corp',
+}
+
 function resolveAllowedOrigins(env) {
   const raw = env?.ALLOWED_ORIGINS
   if (typeof raw === 'string' && raw.trim() !== '') {
@@ -145,7 +151,7 @@ export default {
     if (url.pathname === '/oauth/callback' && LOCAL_ORIGIN.test(url.origin)) {
       return new Response(CALLBACK_PAGE, {
         status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        headers: { ...ISOLATION_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
       })
     }
 

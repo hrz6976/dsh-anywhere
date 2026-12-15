@@ -53,6 +53,9 @@ func appHandler(root, addr, secret string, dial dialFunc) http.Handler {
 			relay.ServeHTTP(w, r)
 			return
 		}
+		// The document and its nested workers need isolation to share Wasm memory.
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
 		if r.URL.Path == "/" && valid(r.Header.Get("X-DSH-Launch")) {
 			http.SetCookie(w, &http.Cookie{
 				Name: "DSHRelay", Value: secret, Path: relayPath,
