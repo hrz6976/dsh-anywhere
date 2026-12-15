@@ -26,7 +26,7 @@
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
 - **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally. OpenCV ships in the same on-demand package as NumPy and pandas.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
-- **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or right-click folders in the Files panel.
+- **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or use a folder’s menu in the Files panel.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
 - **Network settings** — Choose one internet exit in **Settings → Network**. Public model APIs can use direct browser requests. Account services and sandbox traffic use the configured exit. If that exit fails, requests that need it fail without switching providers.
 
@@ -91,7 +91,7 @@ Open **Settings → General → Version and updates** to see the current build, 
 ### 4. Import, Export & Manage Workspaces
 - **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
 - **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
-- **Per-Folder Transfer**: Right-click any folder in the **Files** panel to upload files directly into it or download it as a `.zip`.
+- **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
 
 ### 5. Custom Wisp Proxy (Web App Only)
 The [native iPhone app](#run-on-an-iphone-with-xcode) runs its own Wisp server automatically.

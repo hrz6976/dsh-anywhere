@@ -155,9 +155,9 @@ const T = zh
   ? {
       reset: '浏览器数据', resetDesc: '工作区、会话、设置与密钥都保存在此浏览器中', resetBtn: '清空',
       usage: (size: string) => `已用 ${size}`, notPersisted: '空间不足时可能被浏览器清理',
-      import: '上传工作区', importDesc: '把 ZIP 压缩包解压为新的工作区。也可在文件面板中右键任意文件夹上传文件。', importBtn: '上传',
+      import: '上传工作区', importDesc: '把 ZIP 压缩包解压为新的工作区。也可在文件面板中轻点文件夹旁的「…」或右键点击文件夹，上传文件到该目录。', importBtn: '上传',
       imported: (name: string) => `已创建工作区 ${name}`,
-      export: '导出工作区', exportDesc: '把一个工作区下载为 ZIP。也可在文件面板中右键任意文件夹下载。', exportBtn: '导出', noWorkspaces: '没有可导出的工作区',
+      export: '导出工作区', exportDesc: '把一个工作区下载为 ZIP。也可在文件面板中轻点文件夹旁的「…」或右键点击文件夹，下载该目录。', exportBtn: '导出', noWorkspaces: '没有可导出的工作区',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copied: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
@@ -243,9 +243,9 @@ const T = zh
   : {
       reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
       usage: (size: string) => `${size} used`, notPersisted: 'may be evicted when storage runs low',
-      import: 'Upload workspace', importDesc: 'Unpack a ZIP archive into a new workspace. You can also right-click any folder in the Files panel to upload files.', importBtn: 'Upload',
+      import: 'Upload workspace', importDesc: 'Unpack a ZIP archive into a new workspace. In Files, you can also tap … next to a folder or right-click it to upload files.', importBtn: 'Upload',
       imported: (name: string) => `Created workspace ${name}`,
-      export: 'Export workspace', exportDesc: 'Download a workspace as a ZIP archive. You can also right-click any folder in the Files panel.', exportBtn: 'Export', noWorkspaces: 'No workspaces to export',
+      export: 'Export workspace', exportDesc: 'Download a workspace as a ZIP archive. In Files, you can also tap … next to a folder or right-click it.', exportBtn: 'Export', noWorkspaces: 'No workspaces to export',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copied: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
@@ -1154,7 +1154,7 @@ function FinishSignInModal() {
   )
 }
 
-// ── Files panel: right-click a folder → upload here / download as ZIP ───────
+// ── Files panel: folder menu → upload here / download as ZIP ───────
 type Unregister = () => void
 interface DirectoryTarget { sessionId: string; path: string }
 interface ContextMenus {

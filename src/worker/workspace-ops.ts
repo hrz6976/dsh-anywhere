@@ -33,7 +33,7 @@ export async function seedDefaultWorkspace(store: OpfsVfs): Promise<void> {
     'Files in `/workspaces/default` are stored in your browser and shared with the Linux VM.',
     '',
     '- Add an API key in **Settings → Models** to start chatting with DeepSeek.',
-    '- Right-click a folder in the Files panel to upload files or download it as a ZIP.',
+    '- In Files, tap … next to a folder or right-click it to upload files or download it as a ZIP.',
     '',
   ].join('\n'))
   await store.promises.mkdir(dirname(settings), { recursive: true })

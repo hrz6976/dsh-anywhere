@@ -160,8 +160,8 @@ async function choosePermission(page: Page, label: string): Promise<void> {
 async function openWorkspaceFiles(page: Page): Promise<void> {
   const files = page.getByRole('complementary', { name: '工作区文件' })
   if (await files.isVisible()) return
-  await page.getByRole('button', { name: '会话面板', exact: true }).waitFor()
   const open = page.getByRole('button', { name: '打开右侧边栏', exact: true })
+  await open.or(page.getByText('工作区文件', { exact: true })).first().waitFor()
   if (await open.isVisible()) await open.click()
   if (!(await files.isVisible())) await page.getByText('工作区文件', { exact: true }).click()
   await expect(files).toBeVisible()
@@ -523,6 +523,46 @@ async function officeFixtures() {
     { path: 'deck.pptx', b64: Buffer.from(pptx).toString('base64') },
   ]
 }
+
+test.describe('Touch Files panel', () => {
+  test.use({ hasTouch: true })
+
+  test('opens folder actions without toggling the folder, transfers files and previews Word', async ({ page }) => {
+    test.setTimeout(120_000)
+    await onboard(page)
+    await page.evaluate((items) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles(
+      items.map(i => ({ path: 'Folder/' + i.path, bytes: Uint8Array.from(atob(i.b64), c => c.charCodeAt(0)) })),
+    ), await officeFixtures())
+    await selectDefaultWorkspace(page)
+    const download = page.getByRole('button', { name: '下载并继续' })
+    if (await download.isVisible()) await download.click()
+    await openWorkspaceFiles(page)
+    const actions = (name: string) => page.getByRole('button', { name: '“' + name + '”的操作', exact: true })
+    await actions('/workspaces/default').tap()
+    await expect(page.getByText('上传文件到此处')).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await actions('Folder').tap()
+    const word = page.getByRole('button', { name: 'demo.docx', exact: true })
+    await expect(word).toHaveCount(0)
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByText('上传文件到此处').tap()
+    await (await chooser).setFiles({ name: 'touch.txt', mimeType: 'text/plain', buffer: Buffer.from('touch') })
+    await expect.poll(() => readText(page, '/workspaces/default/Folder/touch.txt')).toBe('touch')
+    await actions('Folder').tap()
+    const zip = page.waitForEvent('download')
+    await page.getByText('下载为 ZIP').tap()
+    expect((await zip).suggestedFilename()).toBe('Folder.zip')
+
+    await page.getByRole('button', { name: 'Folder', exact: true }).tap()
+    await actions('demo.docx').tap()
+    const file = page.waitForEvent('download')
+    await page.getByText('下载', { exact: true }).tap()
+    expect((await file).suggestedFilename()).toBe('demo.docx')
+    await word.tap()
+    await expect(page.locator('[data-pdf-text]:visible').first()).toContainText('这是一段中文正文', { timeout: 60_000 })
+  })
+})
 
 test('chrome-only Office PDF recovers after a worker crash', async ({ page }) => {
   await onboard(page)

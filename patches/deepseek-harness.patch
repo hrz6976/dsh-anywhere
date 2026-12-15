@@ -1503,3 +1503,338 @@ index fdaa605d54..3bb99abe32 100644
 +    {!active && ConnectInstance && <ConnectInstance />}
    </Modal>
  }
+diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
+index 1b9efe8aea..5777fc22f3 100644
+--- a/packages/client/ui-sidebar-files/package.json
++++ b/packages/client/ui-sidebar-files/package.json
+@@ -34,7 +34,8 @@
+         "@deepseek-ai/dsh-client-ui-session",
+         "@deepseek-ai/dsh-api-remotes",
+         "@deepseek-ai/dsh-client-shortcuts",
+-        "@deepseek-ai/dsh-client-ui-context-menu"
++        "@deepseek-ai/dsh-client-ui-context-menu",
++        "@deepseek-ai/dsh-client-ui-responsive"
+       ],
+       "platform": "web"
+     }
+@@ -60,6 +61,7 @@
+     "@deepseek-ai/dsh-client-ui-dockkit": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-primitives": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-renderer": "workspace:*",
++    "@deepseek-ai/dsh-client-ui-responsive": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-session": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-sidebar-right": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-slots": "workspace:*",
+diff --git a/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx b/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
+index a03c1d3d3e..1d697caa93 100644
+--- a/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
++++ b/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
+@@ -13,6 +13,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
+ import clsx from 'clsx'
+ import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
+ import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
++import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+ import type { FileTreeInput, TreeEntry } from './FileTree.tsx'
+ import type { FactoryComponentPropsOf, RenderFactorySlot, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+ import {
+@@ -272,10 +273,11 @@ function markedPathOf(
+ export function FileNavigator({
+   useTabInfo, page, onOpen, sessionId, useSessions, useStore, actions, useRowWidth, useCanOpen, useSearchPreferences,
+   attach, placeBeside, hold, toggle, scrolled, bodyDrawn, currentDrawn, navigatorDrawn,
+-  setQuery, toggleSearch, retrySearch, setSearchPreferences, searchDrawn, t, renderFactorySlot, useContextMenu,
++  setQuery, toggleSearch, retrySearch, setSearchPreferences, searchDrawn, t, renderFactorySlot, useContextMenu, useMediaQuery,
+ }: FactoryComponentPropsOf<'sidebar.files.navigator'>): ReactNode {
+   const { tab, panel } = useTabInfo()
+   const { getTriggerProps } = useContextMenu()
++  const touch = useMediaQuery('(any-pointer: coarse)')
+   const paneId = panel.id
+   // The tree is rooted at the directory the Session works in; the face searches again when it changes.
+   const cwd = useSessions(sessions => selectSessionDirectory(sessions, sessionId))
+@@ -375,17 +377,19 @@ export function FileNavigator({
+   // not on every measure of the row or render of the host.
+   const view = useMemo(() => {
+     if (tree === undefined) return undefined
++    const target = (entry: TreeEntry, kind: 'file' | 'directory'): ContextMenuTarget => kind === 'directory'
++      ? { kind, value: { sessionId, path: entry.path } }
++      : { kind, value: { sessionId, path: entry.path, paneId } }
+     return {
+       root: treeRootOf(tree.root),
+       expanded: tree.expanded,
+       onToggle: (entry: TreeEntry) => { toggle(paneId, parentOf(tree, entry.path), entry.path, tree.expanded) },
+       onOpen: (entry: TreeEntry) => { onOpen(fileAddressFor(sessionId, tree.root, entry.path)) },
+       canOpen: (entry: TreeEntry) => canOpen(fileAddressFor(sessionId, tree.root, entry.path)),
+-      rowTriggerProps: (entry: TreeEntry, kind: 'file' | 'directory') => getTriggerProps(kind === 'directory'
+-        ? { kind, value: { sessionId, path: entry.path } }
+-        : { kind, value: { sessionId, path: entry.path, paneId } }),
++      rowTriggerProps: (entry: TreeEntry, kind: 'file' | 'directory') => getTriggerProps(target(entry, kind)),
++      rowMenuTarget: touch ? target : undefined,
+     }
+-  }, [tree, paneId, sessionId, toggle, canOpen, onOpen, getTriggerProps])
++  }, [tree, paneId, sessionId, toggle, canOpen, onOpen, getTriggerProps, touch])
+   // The results keep their own expansion; every other gesture acts as on the tree.
+   const resultView = useMemo(() => view === undefined || resultTree === undefined ? undefined : {
+     ...view,
+diff --git a/packages/client/ui-sidebar-files/src/client/FileTree.module.css b/packages/client/ui-sidebar-files/src/client/FileTree.module.css
+index fe18333450..8cfd687626 100644
+--- a/packages/client/ui-sidebar-files/src/client/FileTree.module.css
++++ b/packages/client/ui-sidebar-files/src/client/FileTree.module.css
+@@ -118,3 +118,15 @@
+   color: var(--dsw-alias-state-business-primary);
+   background: transparent;
+ }
++
++@media (any-pointer: coarse) {
++  .row:has([data-context-menu-trigger]) .action {
++    min-height: 44px;
++  }
++
++  .accessory [data-context-menu-trigger] {
++    width: 44px;
++    height: 44px;
++    margin: 0 -8px 0 0;
++  }
++}
+diff --git a/packages/client/ui-sidebar-files/src/client/FileTree.tsx b/packages/client/ui-sidebar-files/src/client/FileTree.tsx
+index 11dafac7ce..39e5096bfd 100644
+--- a/packages/client/ui-sidebar-files/src/client/FileTree.tsx
++++ b/packages/client/ui-sidebar-files/src/client/FileTree.tsx
+@@ -12,7 +12,7 @@ import { memo, useMemo } from 'react'
+ import type { ReactNode } from 'react'
+ import clsx from 'clsx'
+ import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
+-import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
++import type { ContextMenuTarget, ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+ import { FileTypeIcon, classifyFileType, IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import type {} from './locales.ts'
+ import { matchRanges } from './search-tree.ts'
+@@ -102,6 +102,8 @@ export interface FileTreeInput {
+    * @returns `false` to refuse it.
+    */
+   readonly canOpen?: ((entry: TreeEntry) => boolean) | undefined
++  /** Supply a menu button beside a row for users without a secondary click. */
++  readonly rowMenuTarget?: ((entry: TreeEntry, kind: 'file' | 'directory') => ContextMenuTarget) | undefined
+   /**
+    * Context menu handlers for a directory row or an openable file row's main button.
+    * @param entry - the caller's entry, or the directory the tree added.
+@@ -196,7 +198,7 @@ function orderOf(level: readonly TreeNode[]): readonly number[] {
+ interface TreeContext {
+   readonly levels: ReadonlyMap<string, readonly TreeNode[]>
+   readonly expanded: ReadonlySet<string>
+-  readonly input: FileTreeInput
++  readonly input: FileTreeInput & Pick<FactoryComponentPropsOf<'sidebar.files.tree'>, 'renderFactorySlot'>
+   readonly t: FactoryComponentPropsOf<'sidebar.files.tree'>['t']
+   readonly Accessory: ReturnType<FactoryComponentPropsOf<'sidebar.files.tree'>['useFactorySlot']>
+ }
+@@ -220,6 +222,11 @@ function Name({ name, highlight }: { name: string; highlight: string | undefined
+ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode {
+   const { input, Accessory } = tree
+   const { entry, kind } = node
++  const target = kind === 'other' ? undefined : input.rowMenuTarget?.(entry, kind)
++  const accessory = <div className={css.accessory}>
++    <Accessory entry={entry} />
++    {target && input.renderFactorySlot('contextMenu.button', { target, label: tree.t('entry.actions', { name: entry.name }), size: 'row' })}
++  </div>
+   const hidden = entry.meta?.hidden === true && css.hidden
+   const label = <Name name={entry.name} highlight={input.highlight} />
+   if (kind === 'directory') {
+@@ -235,7 +242,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+             {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
+             {label}
+           </button>
+-          <div className={css.accessory}><Accessory entry={entry} /></div>
++          {accessory}
+         </div>
+         {expanded && <ul className={css.level}><Level path={entry.path} tree={tree} /></ul>}
+       </li>
+@@ -253,7 +260,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+             <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
+             {label}
+           </button>
+-          <div className={css.accessory}><Accessory entry={entry} /></div>
++          {accessory}
+         </div>
+       </li>
+     )
+@@ -267,7 +274,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+           {file && <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />}
+           {label}
+         </span>
+-        <div className={css.accessory}><Accessory entry={entry} /></div>
++        {accessory}
+       </div>
+     </li>
+   )
+diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.module.css b/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
+index ea117f10a4..57b0e3a09b 100644
+--- a/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
++++ b/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
+@@ -157,6 +157,17 @@
+   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+ }
+
++@media (any-pointer: coarse) {
++  .header:has([data-context-menu-trigger]) {
++    height: 46px;
++  }
++
++  .header [data-context-menu-trigger] {
++    width: 44px;
++    height: 44px;
++  }
++}
++
+ /* Align the handoff to the upper glyph only when an entry or fallback supplies an element. */
+ .header:has(
+   > .externalActions > [data-slot] > [data-slot-item] > *,
+diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
+index 361ee6bf27..e304edafe1 100644
+--- a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
++++ b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
+@@ -41,8 +41,9 @@ export type FilesBodyProps =
+ export function FilesBody(props: FilesBodyProps): ReactNode {
+   const {
+     useTabInfo, sessionId, useSessions, useStore, actions, refresh, focus, placeBeside, reveal,
+-    setAutoRefresh, renderSlot, renderFactorySlot, t, useContextMenu,
++    setAutoRefresh, renderSlot, renderFactorySlot, t, useContextMenu, useMediaQuery,
+   } = props
++  const touch = useMediaQuery('(any-pointer: coarse)')
+   const { tab, panel } = useTabInfo()
+   const { getTriggerProps } = useContextMenu()
+   const onOpen = useCallback((address: string): void => {
+@@ -76,13 +77,14 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+       </div>
+     )
+   }
++  const directory = { kind: 'directory', value: { sessionId, path: cwd } } as const
+   const automatic = autoRefresh ?? true
+   const navigator = renderFactorySlot('sidebar.files.navigator', { useTabInfo, page: true, onOpen })
+   return (
+     <div className={css.page} data-files-page>
+       <div className={css.header}>
+         <PathLabel path={cwd} className={css.path} data-files-path
+-          {...getTriggerProps({ kind: 'directory', value: { sessionId, path: cwd } })} />
++          {...getTriggerProps(directory)} />
+         <span hidden>
+           <button type="button" className={css.tool} aria-label={t('autoRefresh')}
+             aria-pressed={automatic} disabled={autoRefresh === undefined} data-files-auto-refresh
+@@ -120,6 +122,7 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+             <IconSearchOutlineRegular />
+           </button>
+         </Tooltip>
++        {touch && renderFactorySlot('contextMenu.button', { target: directory, label: t('entry.actions', { name: cwd }), size: 'sm' })}
+         <div className={css.externalActions}>
+           {renderSlot('sidebar.right.tab.files.actions', { absolutePath: cwd })}
+         </div>
+diff --git a/packages/client/ui-sidebar-files/src/client/index.ts b/packages/client/ui-sidebar-files/src/client/index.ts
+index d31adb42dc..0053c6249a 100644
+--- a/packages/client/ui-sidebar-files/src/client/index.ts
++++ b/packages/client/ui-sidebar-files/src/client/index.ts
+@@ -1,4 +1,5 @@
+ import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
++import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
+ /**
+  * Browser half: register `files` as a right-Sidebar tab type, and the
+  * workspace navigator beside every file preview. The navigator, the page body,
+@@ -75,7 +76,7 @@ const NS = 'sidebarFiles'
+  * Required browser services: the tab registry, the keyed seat, the Remote
+  * carrier and its namespace, and copy.
+  */
+-export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles']
++export const inject = ['slots', 'locale', 'uiResponsive', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles']
+
+ /**
+  * Client plugin body: register the type, its shortcut, its dictionaries, the
+diff --git a/packages/client/ui-sidebar-files/src/client/locales.ts b/packages/client/ui-sidebar-files/src/client/locales.ts
+index 74627e14ea..de77f89048 100644
+--- a/packages/client/ui-sidebar-files/src/client/locales.ts
++++ b/packages/client/ui-sidebar-files/src/client/locales.ts
+@@ -33,6 +33,7 @@ export const zh = {
+   autoRefresh: '自动刷新',
+   'autoRefresh.enable': '开启自动刷新',
+   'autoRefresh.disable': '关闭自动刷新',
++  'entry.actions': '“{name}”的操作',
+   'entry.other': '这不是文件或目录，没法打开。',
+   'entry.noViewer': '没有可以打开此文件的查看器。',
+   'navigator.show': '显示文件树',
+@@ -93,6 +94,7 @@ export const en = {
+   autoRefresh: 'Auto refresh',
+   'autoRefresh.enable': 'Enable auto refresh',
+   'autoRefresh.disable': 'Disable auto refresh',
++  'entry.actions': 'Actions for {name}',
+   'entry.other': 'Not a file or a directory, so it cannot be opened.',
+   'entry.noViewer': 'No viewer can open this file.',
+   'navigator.show': 'Show file tree',
+@@ -150,6 +152,7 @@ export const ja = {
+   'autoRefresh': '自動更新',
+   'autoRefresh.enable': '自動更新を有効にする',
+   'autoRefresh.disable': '自動更新を無効にする',
++  'entry.actions': '{name} の操作',
+   'entry.other': 'ファイルでもディレクトリでもないため、開けません。',
+   'entry.noViewer': 'このファイルを開けるビューアーがありません。',
+   'navigator.show': 'ファイルツリーを表示',
+@@ -207,6 +210,7 @@ export const es = {
+   autoRefresh: 'Actualización automática',
+   'autoRefresh.enable': 'Habilitar actualización automática',
+   'autoRefresh.disable': 'Deshabilitar la actualización automática',
++  'entry.actions': 'Acciones para {name}',
+   'entry.other': 'No es un archivo ni un directorio, por lo que no se puede abrir.',
+   'entry.noViewer': 'Ningún visor puede abrir este archivo.',
+   'navigator.show': 'Mostrar árbol de archivos',
+@@ -264,6 +268,7 @@ export const fr = {
+   autoRefresh: 'Actualisation automatique',
+   'autoRefresh.enable': "Activer l'actualisation automatique",
+   'autoRefresh.disable': "Désactiver l'actualisation automatique",
++  'entry.actions': 'Actions pour {name}',
+   'entry.other': "Il ne s'agit pas d'un fichier ou d'un répertoire, il ne peut donc pas être ouvert.",
+   'entry.noViewer': 'Aucune visionneuse ne peut ouvrir ce fichier.',
+   'navigator.show': "Afficher l'arborescence des fichiers",
+@@ -321,6 +326,7 @@ export const de = {
+   autoRefresh: 'Automatische Aktualisierung',
+   'autoRefresh.enable': 'Aktivieren Sie die automatische Aktualisierung',
+   'autoRefresh.disable': 'Deaktivieren Sie die automatische Aktualisierung',
++  'entry.actions': 'Aktionen für {name}',
+   'entry.other': 'Keine Datei oder kein Verzeichnis, daher kann sie nicht geöffnet werden.',
+   'entry.noViewer': 'Kein Viewer kann diese Datei öffnen.',
+   'navigator.show': 'Dateibaum anzeigen',
+@@ -378,6 +384,7 @@ export const ru = {
+   autoRefresh: 'Автоматическое обновление',
+   'autoRefresh.enable': 'Включить автоматическое обновление',
+   'autoRefresh.disable': 'Отключить автоматическое обновление',
++  'entry.actions': 'Действия для {name}',
+   'entry.other': 'Это не файл и не каталог, поэтому его нельзя открыть.',
+   'entry.noViewer': 'Нет средства просмотра, которое может открыть этот файл.',
+   'navigator.show': 'Показать дерево файлов',
+@@ -435,6 +442,7 @@ export const pt = {
+   autoRefresh: 'Atualização automática',
+   'autoRefresh.enable': 'Ativar atualização automática',
+   'autoRefresh.disable': 'Desativar atualização automática',
++  'entry.actions': 'Ações para {name}',
+   'entry.other': 'Não é um arquivo ou diretório, portanto não pode ser aberto.',
+   'entry.noViewer': 'Nenhum visualizador pode abrir este arquivo.',
+   'navigator.show': 'Mostrar árvore de arquivos',
+diff --git a/packages/client/ui-sidebar-files/tests/apply.client.spec.ts b/packages/client/ui-sidebar-files/tests/apply.client.spec.ts
+index e5b1577ca6..a68b0c4d67 100644
+--- a/packages/client/ui-sidebar-files/tests/apply.client.spec.ts
++++ b/packages/client/ui-sidebar-files/tests/apply.client.spec.ts
+@@ -42,6 +42,7 @@ const PANE = 'pane-1' as PaneId
+
+ async function boot() {
+   const ctx = new Context()
++  ctx.provide('uiResponsive', {} as never)
+   ctx.provide('contextMenus', { open: vi.fn() } as never)
+   const tabs = new SidebarRightTabRegistry(ctx)
+   const registered: Recorded[] = []
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index cfa2570fe5..a803b23f55 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -8001,6 +8001,9 @@ importers:
+       '@deepseek-ai/dsh-client-ui-renderer':
+         specifier: workspace:*
+         version: link:../ui-renderer
++      '@deepseek-ai/dsh-client-ui-responsive':
++        specifier: workspace:*
++        version: link:../ui-responsive
+       '@deepseek-ai/dsh-client-ui-session':
+         specifier: workspace:*
+         version: link:../ui-session
