@@ -385,6 +385,8 @@ test('kwbox shares files, streams and exit codes between Linux and Node', async 
     printf 'temp' > /tmp/kw-input
     cat > script.cjs <<'JS'
 const fs = require('node:fs')
+if (require('node:os').tmpdir() !== '/tmp') throw new Error('Expected a shared Node temporary directory')
+if (process.env.XDG_CACHE_HOME) throw new Error('Unexpected Linux cache defaults in Node')
 let text = ''
 process.stdin.on('data', chunk => text += chunk)
 process.stdin.on('end', () => {
@@ -586,6 +588,7 @@ test('guest writes and symlinks survive reload and ZIP skips the links', async (
   const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
     'sh', ['-ec', [
       'printf "from Linux\n" > vm-reload.txt',
+      'touch "$TMPDIR/before-reload" "$XDG_CACHE_HOME/before-reload"',
       'ln -s vm-reload.txt working-link',
       'ln -s /tmp/does-not-exist broken-link',
       'test "$(readlink working-link)" = vm-reload.txt',
@@ -608,6 +611,8 @@ test('guest writes and symlinks survive reload and ZIP skips the links', async (
   const after = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
     'sh', ['-ec', [
       'test -L broken-link && rm working-link broken-link && test -f vm-reload.txt',
+      'test ! -e "$TMPDIR/before-reload"',
+      'test ! -e "$XDG_CACHE_HOME/before-reload"',
       'git init -q /tmp/symlink-source',
       'ln -s target /tmp/symlink-source/link',
       'git -C /tmp/symlink-source add link',
@@ -1718,7 +1723,19 @@ test.describe('chrome-only', () => {
       'python3 -c "import urllib.request; html = urllib.request.urlopen(\'https://example.com\').read().decode(); print(\'urllib-ok\' if \'Example Domain\' in html else \'urllib-fail\')"',
       'python3 -c "import requests; r = requests.get(\'https://example.com\'); print(\'requests-ok\' if r.status_code == 200 and \'Example Domain\' in r.text else f\'requests-fail:{r.status_code}\')"',
       'python3 -c "import openpyxl, docx, pptx, pypdf; wb = openpyxl.Workbook(); wb.active[\'A1\'] = \'xlsx-ok\'; wb.save(\'/tmp/t.xlsx\'); d = docx.Document(); d.add_paragraph(\'docx-ok\'); d.save(\'/tmp/t.docx\'); p = pptx.Presentation(); p.slides.add_slide(p.slide_layouts[0]); p.save(\'/tmp/t.pptx\'); print(openpyxl.load_workbook(\'/tmp/t.xlsx\').active[\'A1\'].value, docx.Document(\'/tmp/t.docx\').paragraphs[0].text, len(pptx.Presentation(\'/tmp/t.pptx\').slides), hasattr(pypdf, \'PdfReader\'))"',
-      'pip install tabulate >/dev/null && python3 -c "import tabulate; print(\'tab-ok\')"',
+      // CacheControl maps a file opened for writing, even for a read-only view.
+      `python3 - <<'PY'
+import mmap, os, tempfile
+for directory in [None, os.environ["XDG_CACHE_HOME"]]:
+    with tempfile.NamedTemporaryFile(dir=directory) as f:
+        f.write(b"download")
+        f.flush()
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            assert data[:] == b"download"
+print("mmap-ok")
+PY`,
+      // tabulate ships with the Python image. Force a real HTTP download through pip's default configuration.
+      'pip install --ignore-installed --no-deps --target /tmp/pip-check tabulate && (cd /tmp/pip-check && python3 -c "import tabulate; assert tabulate.__file__.startswith(\'/tmp/pip-check/\'); print(\'tab-ok\')")',
     ].join('\n')
     const results = await mockModel(page, [
       [{ type: 'tool_use', id: 'py', name: 'bash', input: { description: 't', command: script, timeoutMs } }],
@@ -1742,6 +1759,7 @@ test.describe('chrome-only', () => {
     expect(results[0]!.text).toContain('urllib-ok')
     expect(results[0]!.text).toContain('requests-ok')
     expect(results[0]!.text).toContain('xlsx-ok docx-ok 1 True')
+    expect(results[0]!.text).toContain('mmap-ok')
     expect(results[0]!.text).toContain('tab-ok')
     const byId = new Map(results.map(r => [r.id, r]))
     expect(byId.get('par-1')!.error).toBe(false)
@@ -1771,7 +1789,10 @@ test.describe('chrome-only', () => {
 
   test('kwbox enforces the bash tool policy even when a script changes its environment', async ({ page }) => {
     test.setTimeout(100_000)
-    const command = `unset DSH_SANDBOX_MODE; export DSH_SANDBOX_ROOTS=/workspaces:/root
+    const command = `for dir in "$TMPDIR" "$XDG_CACHE_HOME"; do
+        if touch "$dir/check-write" 2>/dev/null; then echo wrote "$dir"; else echo denied "$dir"; fi
+      done
+      unset DSH_SANDBOX_MODE; export DSH_SANDBOX_ROOTS=/workspaces:/root
       node -e 'const fs = require("fs"); for (const path of ["kw-in", "/workspaces/kw-out", "/root/.dsh/kw-out"]) {
         try { fs.writeFileSync(path, "ok"); console.log("wrote", path) } catch { console.log("denied", path) }
       }'`
@@ -1786,11 +1807,15 @@ test.describe('chrome-only', () => {
     await send(page, 'check read only')
     await page.getByText('done ro', { exact: true }).first().waitFor()
     expect(results[0]!.text).toContain('denied kw-in')
+    expect(results[0]!.text).toContain('denied /data/dsh-tmp\n')
+    expect(results[0]!.text).toContain('denied /data/dsh-tmp/cache')
     expect(await readText(page, '/workspaces/default/kw-in')).toBeNull()
     await choosePermission(page, '工作区内修改')
     await send(page, 'check workspace')
     await expect.poll(() => results.length).toBe(2)
     expect(results[1]!.text).toContain('wrote kw-in')
+    expect(results[1]!.text).toContain('wrote /data/dsh-tmp\n')
+    expect(results[1]!.text).toContain('wrote /data/dsh-tmp/cache')
     expect(results[1]!.text).toContain('/tmp/.npm')
     expect(await readText(page, '/workspaces/default/kw-in')).toBe('ok')
     expect(await readText(page, '/workspaces/kw-out')).toBeNull()

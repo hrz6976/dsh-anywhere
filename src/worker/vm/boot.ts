@@ -22,6 +22,7 @@ import {
 import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
+import { linuxEnv } from '../../shared/linux-env.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { createNodeCommands, grantNodeWrites } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
@@ -126,6 +127,9 @@ fi
 
 const INIT_SCRIPT = [
   '! mountpoint -q /tmp || umount -l /tmp',
+  // Clear temporary files and Linux tool caches together on each VM boot.
+  `rm -rf ${linuxEnv.TMPDIR}`,
+  `mkdir -m 700 -p ${linuxEnv.TMPDIR} ${linuxEnv.XDG_CACHE_HOME}`,
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
   '  for dir in /usr/bin /usr/local/bin /bin; do',
@@ -429,9 +433,9 @@ export async function getLinuxLauncher(writeRoots?: readonly string[]) {
   }
   return {
     spawn: (file: string, args: readonly string[], opts: PipeOptions) =>
-      launch(env => kernel.spawn(file, args, { ...opts, env: { ...opts.env, ...env } })),
+      launch(env => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
     spawnTerminal: (file: string, args: readonly string[], opts: PtyOptions) =>
-      launch(env => kernel.spawn(file, args, { ...opts, env: { ...opts.env, ...env } })),
+      launch(env => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
   }
 }
 
@@ -445,7 +449,7 @@ export async function execInVm(
   const grant = grantNodeWrites()
   const res: ExecResult<string> = await kernel.exec(file, args, {
     cwd: opts.cwd,
-    env: { HOME: '/root', TMPDIR: '/tmp', ...opts.env, ...grant.env },
+    env: { HOME: '/root', ...linuxEnv, ...opts.env, ...grant.env },
     user: 'root',
   }).finally(grant.release)
   if (opts.syncAfter) await Promise.all([kernel.sync(), store?.flush()])

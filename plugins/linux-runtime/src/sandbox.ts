@@ -11,6 +11,7 @@ import type { ConfinedArgv, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { execInVm } from '@dsh-browser/vm-bridge'
+import { linuxEnv } from '../../../src/shared/linux-env.ts'
 
 // Preserve the host's resolved roots across subprocess.spawn. The command
 // bridge runs outside bwrap and cannot infer these from the Linux mount table.
@@ -72,6 +73,8 @@ export class LinuxSandboxProvider extends SandboxProvider {
       }
       baseArgs.push('--bind', '/root', '/root')
       baseArgs.push('--ro-bind', '/root/.dsh', '/root/.dsh')
+      // Linux scratch space includes the cache. Keep it out of host write grants.
+      baseArgs.push('--bind', linuxEnv.TMPDIR, linuxEnv.TMPDIR)
       for (const root of uniqueRoots) {
         baseArgs.push('--bind', root, root)
       }

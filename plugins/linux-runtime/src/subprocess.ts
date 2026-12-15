@@ -34,6 +34,7 @@ import type {
 } from '@deepseek-ai/dsh-subprocess'
 import { execInVm, getLinuxLauncher } from '@dsh-browser/vm-bridge'
 import type { Pty, Subprocess as UnkernelSubprocess } from 'unkernel/web'
+import { linuxEnv } from '../../../src/shared/linux-env.ts'
 
 const SIGNAL_BY_NUM: Readonly<Record<number, NodeJS.Signals>> = {
   1: 'SIGHUP',
@@ -63,11 +64,10 @@ function buildGuestEnv(overrides?: NodeJS.ProcessEnv): Record<string, string> {
     PATH: DEFAULT_PATH,
     TERM: 'xterm-256color',
     LANG: 'C.UTF-8',
-    TMPDIR: '/tmp',
     MPLCONFIGDIR: '/tmp/matplotlib',
   }
   for (const [k, v] of Object.entries(base)) {
-    if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && k !== 'TMPDIR') out[k] = v
+    if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && !Object.hasOwn(linuxEnv, k)) out[k] = v
   }
   if (overrides !== undefined) {
     for (const [k, v] of Object.entries(overrides)) {

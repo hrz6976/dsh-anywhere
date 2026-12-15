@@ -3,6 +3,7 @@ import { HOST_TMP, USER_HOME, WORKSPACES, volume } from '../../opfs-vfs.ts'
 import { assertSharedPath } from '../../vm/guest-paths.ts'
 import { spawnEdge } from './index.ts'
 import type { NodeCommand } from './protocol.ts'
+import { linuxEnv } from '../../../shared/linux-env.ts'
 
 const shared = [WORKSPACES, USER_HOME, HOST_TMP]
 const grants = new Map<string, readonly string[]>()
@@ -26,6 +27,9 @@ export function createNodeCommands(dropCaches: () => Promise<void>): CommandsOpt
     if (ctx.cwd !== '/') assertSharedPath(ctx.cwd)
     const { DSH_NODE_GRANT: _grant, ...env }: Record<string, string> = ctx.env
     const mounts = nodeMounts(ctx.env)
+    // Edge.js mounts the shared volumes, not Linux's private data disk.
+    if (env.TMPDIR === linuxEnv.TMPDIR) env.TMPDIR = HOST_TMP
+    if (env.XDG_CACHE_HOME === linuxEnv.XDG_CACHE_HOME) delete env.XDG_CACHE_HOME
     // Workspace grants allow temporary files but keep the shared home read-only.
     if ((name === 'npm' || name === 'npx') && !mounts.some(m => m.path === USER_HOME && m.writable)
       && mounts.some(m => m.path === HOST_TMP && m.writable) && !env.NPM_CONFIG_CACHE) {

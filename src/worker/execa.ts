@@ -12,6 +12,7 @@ import { EventEmitter } from 'node:events'
 import { appendFile, writeFile } from 'node:fs/promises'
 import { PassThrough, type Readable } from 'node:stream'
 import type { Subprocess as UnkernelSubprocess } from 'unkernel/web'
+import { linuxEnv } from '../shared/linux-env.ts'
 import { edgeKernel } from './modules/edge/index.ts'
 import { getLinuxLauncher } from './vm/boot.ts'
 
@@ -108,11 +109,10 @@ function buildEnv(options: ExecaOptions): Record<string, string> {
     PATH: DEFAULT_PATH,
     TERM: 'xterm-256color',
     LANG: 'C.UTF-8',
-    TMPDIR: '/tmp',
   }
   if (options.extendEnv !== false && typeof process !== 'undefined' && process.env !== undefined) {
     for (const [k, v] of Object.entries(process.env)) {
-      if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && k !== 'TMPDIR') out[k] = v
+      if (typeof v === 'string' && k !== 'HOME' && k !== 'PATH' && !Object.hasOwn(linuxEnv, k)) out[k] = v
     }
   }
   if (options.env !== undefined) {

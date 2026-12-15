@@ -67,6 +67,10 @@ For a local Anywhere workspace, choose either sign-in method below.
 - **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. Choose **Download in background** to keep your current workspace and track progress in the sidebar or, when it’s closed, above the message box. The VM starts only when needed. Check its status in **Settings → Hosts**.
 - **SSH** uses a saved host or one you add in the workspace picker. Manage SSH connections in **Settings → Hosts**. Check the fingerprint against a trusted record. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
+Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`$XDG_CACHE_HOME` under `$TMPDIR`). Both clear when the VM boots. Node, npm and pnpm keep their own cache settings.
+
+Use an explicit path under `/tmp` or the workspace to exchange files with Node, Office and other host commands. Those shared paths have limited memory mapping support. For memory maps of files opened for writing, use `$TMPDIR`.
+
 SSH agent tools follow the session permission selector beside the message box. There is no separate prompt for each remote command. **Read-only** blocks file changes. **Workspace write** permits writes in the selected remote directory and temporary storage. Both modes require a working `bwrap` on Linux or `sandbox-exec` on macOS. If the host cannot enforce the selected mode, the tool stops. **Full access** runs directly with the SSH account's permissions. Files outside the workspace may be readable in all modes. A terminal you open yourself runs as the SSH account.
 
 In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
