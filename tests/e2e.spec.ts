@@ -564,6 +564,40 @@ test.describe('Touch Files panel', () => {
   })
 })
 
+test('iPhone landscape keeps the drawer, draft and send button within the keyboard viewport', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'iPhone layout')
+  // Desktop WebKit reports zero safe-area insets even with an iPhone viewport.
+  const shell = readFileSync(join(ROOT, '../ios/App.css'), 'utf8')
+  await page.addInitScript(css => {
+    document.addEventListener('DOMContentLoaded', () => {
+      document.documentElement.setAttribute('data-compact-layout', '')
+      const style = document.createElement('style')
+      style.textContent = css
+      document.head.append(style)
+    }, { once: true })
+  }, shell.replace('env(safe-area-inset-bottom, 0px)', '34px'))
+  await onboard(page, 'chat')
+  const frame = page.locator('[data-sidebar-drawer]')
+  await expect(frame).toHaveCSS('padding-bottom', '26px')
+  await expect(frame.locator('[data-sidebar-mask] + div')).toHaveCSS('padding-bottom', '26px')
+  await expect(frame.locator('[data-shell-overlay]')).toHaveCSS('bottom', '26px')
+  await page.setViewportSize({ width: 776, height: 420 })
+  await expect(frame).toBeVisible()
+  await expect(frame).toHaveCSS('padding-bottom', '0px')
+  await page.getByRole('button', { name: '打开右侧边栏', exact: true }).tap()
+  await expect(page.locator('[data-sidebar-right-open]')).toHaveAttribute('data-sidebar-right-panel', 'fullscreen')
+  await page.getByRole('button', { name: '收起右侧边栏', exact: true }).tap()
+  const input = page.locator('[data-composer-input]')
+  await input.tap()
+  await page.keyboard.type('draft')
+  for (const [width, height] of [[776, 128], [680, 100], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    await expect(input).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('button', { name: '发送消息' })).toBeInViewport({ ratio: 1 })
+    await expect(input).toContainText('draft')
+  }
+})
+
 test('chrome-only Office PDF recovers after a worker crash', async ({ page }) => {
   await onboard(page)
   // The Office sub-worker is created by the Host, outside Playwright's page routing.

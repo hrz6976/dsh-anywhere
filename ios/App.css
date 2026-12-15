@@ -1,3 +1,15 @@
+/* The composer and its status row already add bottom spacing. Keep the
+   drawer and overlays aligned with it, without changing landscape insets. */
+@media (orientation: portrait) {
+  html[data-compact-layout] [data-sidebar-drawer] {
+    --dsh-ios-bottom: max(0px, env(safe-area-inset-bottom, 0px) - 8px);
+    padding-bottom: var(--dsh-ios-bottom);
+
+    > [data-sidebar-mask] + div { padding-bottom: inherit; }
+    > [data-shell-overlay] { bottom: var(--dsh-ios-bottom); }
+  }
+}
+
 /* AppFrame already insets its controls. Dialogs portal outside the frame. */
 [role=presentation]:has(> [role=dialog][aria-modal=true][aria-label]) {
   padding-block: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-bottom));
@@ -36,6 +48,23 @@
 /* The landscape keyboard can leave less room than a dialog's header and
    footer together. Let the whole card scroll, including its actions. */
 @media (max-height: 300px) {
+  /* Keep the draft in view when the keyboard leaves room for only one row. */
+  [data-content-phase=hero] [data-composer-seat] div:has(> [data-slot="conversation.composer.bar"]) {
+    padding-bottom: 0;
+    > :has([data-slot="conversation.hero.headline"]) { display: none; }
+  }
+
+  [data-conversation-content] [data-composer-dock] { display: none; }
+
+  @media (max-height: 160px) {
+    [data-content-phase=hero] div:has(> [data-slot="conversation.hero.agentPreset"]),
+    header div:has(> [data-conversation-tabs]) { display: none; }
+    header:has(> [data-conversation-header-leading]) {
+      min-height: 0;
+      padding-bottom: 0;
+    }
+  }
+
   /* In landscape put the controls beside the draft so the send button
      remains above the keyboard even when only one line fits. */
   [data-composer-seat] [data-composer-card]:has(> [data-input-scroll]) {
@@ -49,7 +78,7 @@
       max-height: max(28px, 100dvh - 88px);
     }
     /* The toolbar is an inline-size query container with no intrinsic width. */
-    > [data-input-scroll] + div { flex: 0 0 50%; }
+    > [data-input-scroll] + div { flex: 0 0 50%; padding-block: 6px; }
     [contenteditable] { min-height: 28px; }
   }
 

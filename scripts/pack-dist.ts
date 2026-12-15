@@ -372,7 +372,8 @@ const { BrandWordmark } = await import(join(primitivesDir, 'src/client/BrandWord
 const appShell = readFileSync(join(PROJECT_ROOT, 'src/page/app-shell.html'), 'utf8')
 if (ios) {
   const css = readFileSync(join(PROJECT_ROOT, 'ios/App.css'), 'utf8')
-  html = html.replace('</head>', `<style>\n${css}</style>\n  </head>`)
+  html = html.replace('<html ', '<html data-compact-layout ')
+    .replace('</head>', `<style>\n${css}</style>\n  </head>`)
 }
 html = html.replace('<body>', '<body>' + appShell + bootScreen
   .replace('BRAND_WORDMARK', renderToStaticMarkup(React.createElement(BrandWordmark, { size: 28 })))

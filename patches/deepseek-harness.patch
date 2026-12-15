@@ -1106,7 +1106,7 @@ index 9ccf870eed..033d0a0e80 100644
              {input === undefined || sessionId === undefined
                ? null
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index 6e680cab23..4d6c0570e1 100644
+index 6e680cab23..a6710e620d 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -393,7 +393,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
@@ -1123,6 +1123,15 @@ index 6e680cab23..4d6c0570e1 100644
    sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom, reportAutoFullscreen,
    openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
    active, useShortcuts, splitPane, toggleFullscreen, useFlash,
+@@ -406,7 +411,7 @@ export function RightbarSeat({
+   const shortcuts = useShortcuts(entries => entries)
+   const surface = useStore(state => state.bySession[sessionId])
+   const shown = active && surface !== undefined && surface.layout.expanded
+-  const autoFullscreen = viewportWidth < 768
++  const autoFullscreen = viewportWidth < 768 || document.documentElement.hasAttribute('data-compact-layout')
+   const fullscreen = autoFullscreen || surface?.layout.mode === 'fullscreen'
+   const panelRef = useRef<HTMLDivElement | null>(null)
+   // A reading never re-renders anything: the service applies it when it splits.
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
 index 2ab0fe1f05..ae288ab16e 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts
@@ -1503,6 +1512,19 @@ index fdaa605d54..3bb99abe32 100644
 +    {!active && ConnectInstance && <ConnectInstance />}
    </Modal>
  }
+diff --git a/packages/client/ui-layout/src/client/columns.ts b/packages/client/ui-layout/src/client/columns.ts
+index 6e99e6f910..c074e06cdd 100644
+--- a/packages/client/ui-layout/src/client/columns.ts
++++ b/packages/client/ui-layout/src/client/columns.ts
+@@ -18,7 +18,7 @@ export const SIDEBAR_DEFAULT = 280
+ /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
+ export const SIDEBAR_COLLAPSED = 56
+ /** Frame width below which the sidebar overlays the main content without a rail. */
+-export const SIDEBAR_DRAWER_BREAKPOINT = 768
++export const SIDEBAR_DRAWER_BREAKPOINT = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-compact-layout') ? 1024 : 768
+ /** Viewport width below which the sidebar auto-collapses to the rail (deepsuite
+  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
+  * (stores.ts narrowExpanded). */
 diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
 index 1b9efe8aea..5777fc22f3 100644
 --- a/packages/client/ui-sidebar-files/package.json
