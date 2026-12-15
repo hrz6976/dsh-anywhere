@@ -1,7 +1,8 @@
 /**
  * Lightweight VM-backed `execa` shim for the Worker host.
  *
- * Runs CLI commands inside the Alpine Linux VM (`unkernel`) over `kwtty` pipes,
+ * Runs Node tools in Edge.js and other commands in the Alpine
+ * Linux VM (`unkernel`) over `kwtty` pipes,
  * supporting the subset of execa v10 options and result fields used by upstream
  * `deepseek-harness` packages (`plugin-market`, `plugin-manager`, `forge-github`,
  * `forge-gitlab`).
@@ -11,6 +12,7 @@ import { EventEmitter } from 'node:events'
 import { appendFile, writeFile } from 'node:fs/promises'
 import { PassThrough, type Readable } from 'node:stream'
 import type { Subprocess as UnkernelSubprocess } from 'unkernel/web'
+import { edgeKernel } from './modules/edge/index.ts'
 import { getLinuxVm } from './vm/boot.ts'
 
 const DEFAULT_PATH = '/run/kw/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
@@ -79,7 +81,10 @@ export interface ExecaSubprocess<Output extends string | Uint8Array = string> ex
   kill(signal?: NodeJS.Signals): boolean
 }
 
-export type VmProvider = () => Promise<Pick<Awaited<ReturnType<typeof getLinuxVm>>, 'kernel'>>
+type CommandProcess = Pick<UnkernelSubprocess, 'stdin' | 'stdout' | 'stderr' | 'ended' | 'kill'>
+export type VmProvider = (file: string) => Promise<{ kernel: {
+  spawn(file: string, args: string[], options: { cwd?: string; env: Record<string, string>; pty: false; user: 'root' }): Promise<CommandProcess>
+} }>
 
 function signalName(num: number): NodeJS.Signals {
   return SIGNAL_BY_NUM[num] ?? 'SIGTERM'
@@ -148,7 +153,9 @@ function isNotFoundError(error: unknown): boolean {
 
 let nextSyntheticPid = 1000
 
-export function createExeca(getVm: VmProvider = getLinuxVm) {
+export function createExeca(getVm: VmProvider = async file => ({
+  kernel: ['node', 'npm', 'pnpm', 'npx'].includes(file) ? edgeKernel : (await getLinuxVm()).kernel,
+})) {
   function execa(
     file: string,
     argsOrOptions?: readonly string[] | ExecaOptions,
@@ -175,7 +182,7 @@ export function createExeca(getVm: VmProvider = getLinuxVm) {
     const nodeChildProcess = new EventEmitter()
     const syntheticPid = nextSyntheticPid++
 
-    let guestProc: UnkernelSubprocess | null = null
+    let guestProc: CommandProcess | null = null
     let killed = false
     let timedOut = false
     let isCanceled = false
@@ -244,7 +251,7 @@ export function createExeca(getVm: VmProvider = getLinuxVm) {
         if (isFileTarget(stdoutOpt) && !stdoutOpt.append) await writeFile(stdoutOpt.file, '')
         if (isFileTarget(stderrOpt) && !stderrOpt.append) await writeFile(stderrOpt.file, '')
 
-        const { kernel } = await getVm()
+        const { kernel } = await getVm(file)
         if (killed) {
           stdoutPipe?.end()
           stderrPipe?.end()

@@ -1701,6 +1701,39 @@ test.describe('chrome-only', () => {
     expect(await readText(page, '/workspaces/default/ptc-result.txt')).toBe('42')
   })
 
+  test('Edge.js creation mode installs a local decoration and reloads edits in the composer', async ({ page }) => {
+    test.setTimeout(100_000)
+    const results = await mockModel(page, [
+      [{ type: 'tool_use', id: 'install', name: 'plugin_manager', input: {
+        action: 'install_bundle', target: '/workspaces/default/my-plugin',
+      } }],
+      [{ type: 'text', text: 'Installed decoration' }],
+    ])
+    await onboard(page, 'chat')
+    await page.getByRole('button', { name: '聊天模式' }).first().click()
+    await page.getByText('创造模式', { exact: true }).last().click()
+    const folder = join(ROOT, '../vendor/deepseek-harness/packages/preset/agent-preset/skills/dsh-doc/templates/decoration')
+    const files = ['package.json', 'index.js', 'client.js', 'cordis.patch.yml'].map(file => ({
+      path: 'my-plugin/' + file,
+      data: readFileSync(join(folder, file), 'utf8').replace('viewBox:', "'data-local-test': 'original', viewBox:"),
+    }))
+    await page.evaluate(items => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles(
+      items.map(item => ({ path: item.path, bytes: new TextEncoder().encode(item.data) })),
+    ), files)
+    await selectDefaultWorkspace(page)
+    await choosePermission(page, '完全权限')
+    await send(page, 'Install the local plugin')
+    await expect.poll(() => results.length, { timeout: 30_000 }).toBe(1)
+    expect(results[0]!.error, results[0]!.text).toBe(false)
+    await expect(page.locator('[data-local-test="original"]')).toBeVisible()
+    const client = files.find(file => file.path.endsWith('/client.js'))!
+    await page.evaluate(({ path, data }) => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
+      '/workspaces/default/' + path, new TextEncoder().encode(data.replace("'original'", "'updated'")),
+    ), client)
+    await expect(page.locator('[data-local-test="updated"]')).toBeVisible()
+    await expect(page.locator('[data-local-test="original"]')).toHaveCount(0)
+  })
+
   test('signIn', { tag: '@network' }, async ({ page, context }) => {
     await page.goto('/')
     await page.getByRole('button', { name: '继续' }).click({ timeout: 20_000 }).catch(() => {})

@@ -11,6 +11,7 @@ import { isSshWorkspace, sshRoot } from '../shared/ssh-workspace.ts'
  */
 import '../shared/polyfills.ts'
 import { configureEdge } from './modules/edge/index.ts'
+import { restoreProfilePlugins, watchProfilePlugins } from './modules/edge/plugins.ts'
 import { attachSshTools } from './ssh-tool.ts'
 import { createWorkerHost, type WorkerHost } from '#dsh-runtime/worker-host.ts'
 import '#dsh-runtime/node/builtin_modules/implemented/buffer.ts'
@@ -118,6 +119,7 @@ function reportStorageError(error: unknown): void {
 const diskReady = (): Promise<OpfsVfs> => (diskPromise ??= OpfsVfs.open(reportStorageError).then(async disk => {
   try {
     await seedDefaultWorkspace(disk)
+    await restoreProfilePlugins(disk)
     const homePatch = DSH_HOME + '/cordis.patch.yml'
     if (!disk.existsSync(homePatch)) await disk.promises.writeFile(homePatch, '[]\n')
     const binDir = DSH_HOME + '/bin'
@@ -319,7 +321,7 @@ function startHost(image: string, overlays: string[]): void {
       runAtAsyncContextRoot(() => { created.handleMessage(queued) })
     }
     pending.length = 0
-    return created.start()
+    return created.start().then(() => { watchProfilePlugins(disk, created) })
   }).catch((error: unknown) => {
     controlPort?.postMessage({ event: 'boot-error', message: String(error) } satisfies ControlEvent)
   })

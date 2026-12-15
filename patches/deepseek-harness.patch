@@ -257,6 +257,238 @@ index 788120c22d..b0d760d608 100644
 +  type VfsFileHandle, type VfsMutation, type VfsMutationListener, type VfsMutationSink,
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
+diff --git a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
+index ceb97b10e5..d31017b713 100644
+--- a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
++++ b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
+@@ -6,16 +6,17 @@
+  * package metadata through.
+  *
+  * Resolution is a narrowed Node `require` algorithm: `exports` walk with a
+- * fixed condition order, extension probing, and one cache keyed by resolved
+- * absolute path. Module bodies are wrapped as the image holds them: lowering is
+- * the packer's job, so nothing here parses JavaScript.
++ * fixed condition order, extension probing, and caches keyed by resolved
++ * absolute path. The packer lowers image modules. Writable profile modules
++ * are lowered at first use and expose their import graph for profile HMR.
+  * @module @deepseek-ai/dsh-experimental-webworker-runtime/src/module-system/module-loader
+  */
+ import { createAlsRuntime, type AlsCausality, type AlsRuntime } from '../polyfill/async-context/als-runtime.ts'
+ import { createCascadedLoader, type CascadedLoader } from '../node/internal_modules/esm-loader.ts'
+ import { dirname, fileUrlToPath, isAbsolute, join, pathToFileUrl, resolve as resolvePath } from './posix-path.ts'
+ import { WRAPPER_PARAMS } from '../image-layout.ts'
+-import type { MemoryVfs } from '../storage/memory.ts'
++import type { Vfs } from '../storage/types.ts'
++import { lowerModuleSource } from '../compile/transform.ts'
+
+ /** Condition keys honoured in `exports`, in order; `node` is deliberately absent. */
+ export const DEFAULT_CONDITIONS = ['browser', 'require', 'import', 'default'] as const
+@@ -55,7 +56,10 @@ export interface WorkerInternalResolution {
+ }
+
+ interface ModuleRecord {
+-  readonly module: { exports: unknown }
++  readonly filename: string
++  readonly children: ModuleRecord[]
++  exports: unknown
++  loaded: boolean
+ }
+
+ /** Resolution helpers carried by a Worker-backed CommonJS require. */
+@@ -78,12 +82,16 @@ export interface WorkerRequireResolve {
+ export interface WorkerRequire {
+   (specifier: string): unknown
+   readonly resolve: WorkerRequireResolve
++  /** Mutable modules only. A profile reload must never evict a shared image dependency. */
++  readonly cache: Record<string, ModuleRecord>
+ }
+
+ /** Construction inputs for {@link WorkerModuleLoader}. */
+ export interface WorkerModuleLoaderOptions {
+   /** Filesystem holding package metadata and module sources. */
+-  readonly vfs: MemoryVfs
++  readonly vfs: Vfs
++  /** Writable profile whose local bundles sit beside the image packages. */
++  readonly profileDir?: string
+   /** Virtual root whose `node_modules` bare specifiers resolve against. */
+   readonly root?: string
+   /**
+@@ -113,13 +121,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
+
+ /** Loader for one VFS mount; construct once per worker. */
+ export class WorkerModuleLoader {
+-  private readonly vfs: MemoryVfs
++  private readonly vfs: Vfs
++  private readonly profileDir: string | undefined
+   private readonly root: string
+   private readonly staticModules: ReadonlyMap<string, StaticModuleFactory>
+   private readonly staticPrefixes: ReadonlyArray<readonly [string, StaticModuleFactory]>
+   private readonly conditions: ReadonlySet<string>
+   private readonly als: AlsRuntime
+-  private readonly modules = new Map<string, ModuleRecord>()
++  private readonly packedModules: Record<string, ModuleRecord> = Object.create(null)
++  private readonly modules: Record<string, ModuleRecord> = Object.create(null)
+   private readonly manifests = new Map<string, PackageManifest>()
+   private readonly stack: string[] = []
+   private cascaded: CascadedLoader | undefined
+@@ -138,6 +148,7 @@ export class WorkerModuleLoader {
+
+   constructor(options: WorkerModuleLoaderOptions) {
+     this.vfs = options.vfs
++    this.profileDir = options.profileDir
+     this.root = options.root ?? '/dsh'
+     // A Map, not the record itself: a specifier that names an Object prototype
+     // member must miss the table the way any other unregistered name does.
+@@ -206,7 +217,7 @@ export class WorkerModuleLoader {
+     }
+     if (!isRecord(parsed)) this.fail(`${path} does not hold an object`)
+     const manifest = parsed as PackageManifest
+-    this.manifests.set(directory, manifest)
++    if (directory.startsWith(this.root + '/')) this.manifests.set(directory, manifest)
+     return manifest
+   }
+
+@@ -290,6 +301,14 @@ export class WorkerModuleLoader {
+     return this.staticModules.get(`node:${specifier}`)
+   }
+
++  private modulePaths(from: string): string[] {
++    const paths = [join(this.root, 'node_modules')]
++    if (this.profileDir && (from === this.profileDir || from.startsWith(this.profileDir + '/'))) {
++      paths.push(join(this.profileDir, 'node_modules'))
++    }
++    return paths
++  }
++
+   /**
+    * Resolve a specifier the way the module that requested it would.
+    * @param specifier - Bare name, relative path, absolute path, or file URL.
+@@ -314,9 +333,10 @@ export class WorkerModuleLoader {
+     const segments = specifier.split('/')
+     const packageName = specifier.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0] ?? specifier
+     const rest = specifier.slice(packageName.length).replace(/^\//, '')
+-    const packageDirectory = join(this.root, 'node_modules', packageName)
+-    if (!this.vfs.existsSync(join(packageDirectory, 'package.json'))) {
+-      return this.fail(`cannot resolve "${specifier}": ${packageDirectory}/package.json is not in the image`, 'MODULE_NOT_FOUND')
++    const packageDirectory = this.modulePaths(fromDirectory).map(path => join(path, packageName))
++      .find(dir => this.vfs.existsSync(join(dir, 'package.json')))
++    if (!packageDirectory) {
++      return this.fail(`cannot resolve "${specifier}": ${join(this.root, 'node_modules', packageName)}/package.json is not in the image`, 'MODULE_NOT_FOUND')
+     }
+     const manifest = this.manifestOf(packageDirectory)
+     const subpath = rest === '' ? '.' : `./${rest}`
+@@ -343,25 +363,28 @@ export class WorkerModuleLoader {
+   load(resolution: Resolution): unknown {
+     if (resolution.kind === 'static') return resolution.factory()
+     const path = resolution.path
+-    const cached = this.modules.get(path)
+-    if (cached !== undefined) return cached.module.exports
++    const packed = path.startsWith(this.root + '/')
++    const cache = packed ? this.packedModules : this.modules
++    const cached = cache[path]
++    if (cached !== undefined) return cached.exports
++    const record: ModuleRecord = { filename: path, children: [], exports: {}, loaded: false }
+     if (path.endsWith('.json')) {
+-      const parsed: unknown = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
+-      this.modules.set(path, { module: { exports: parsed } })
+-      return parsed
++      record.exports = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
++      record.loaded = true
++      cache[path] = record
++      return record.exports
+     }
+-    const exports: Record<string, unknown> = {}
+-    const record: ModuleRecord = { module: { exports } }
+-    this.modules.set(path, record)
++    cache[path] = record
+     this.stack.push(path)
+     try {
+       const source = this.vfs.readFileSync(path, 'utf8') as string
+-      const factory = this.compile(source, path)
++      const code = packed ? source : lowerModuleSource({ filename: path, source }).code
++      const factory = this.compile(code, path)
+       const directory = dirname(path)
+       factory(
+-        record.module.exports,
+-        this.requireFrom(directory),
+-        record.module,
++        record.exports,
++        this.requireFrom(directory, packed ? undefined : record),
++        record,
+         path,
+         directory,
+         {
+@@ -376,9 +399,10 @@ export class WorkerModuleLoader {
+         },
+         this.als,
+       )
+-      return record.module.exports
++      record.loaded = true
++      return record.exports
+     } catch (reason) {
+-      this.modules.delete(path)
++      delete cache[path]
+       throw reason
+     } finally {
+       this.stack.pop()
+@@ -386,12 +410,8 @@ export class WorkerModuleLoader {
+   }
+
+   /**
+-   * Compile a body the image already lowered.
+-   *
+-   * Module syntax reaching here means the image was packed by something other
+-   * than the packer, or its collector missed the entry. The worker carries no
+-   * transform to recover with, so it names the image as the thing to rebuild.
+-   * @param code - Module body as the image holds it.
++   * Compile a lowered module body.
++   * @param code - CommonJS module body.
+    * @param path - Resolved VFS path.
+    * @returns The wrapper factory.
+    */
+@@ -414,10 +434,19 @@ export class WorkerModuleLoader {
+   /**
+    * Build a `require` bound to a directory.
+    * @param fromDirectory - Directory relative specifiers resolve against.
++   * @param parent - Writable module that needs dependency tracking for HMR.
+    * @returns Callable require with `resolve`.
+    */
+-  requireFrom(fromDirectory: string): WorkerRequire {
+-    const require = (specifier: string): unknown => this.load(this.resolve(specifier, fromDirectory))
++  requireFrom(fromDirectory: string, parent?: ModuleRecord): WorkerRequire {
++    const require = (specifier: string): unknown => {
++      const resolution = this.resolve(specifier, fromDirectory)
++      const value = this.load(resolution)
++      if (parent && resolution.kind === 'file') {
++        const child = this.modules[resolution.path]
++        if (child && !parent.children.includes(child)) parent.children.push(child)
++      }
++      return value
++    }
+     const resolve = ((specifier: string): string => {
+       const resolution = this.resolve(specifier, fromDirectory)
+       if (resolution.kind === 'static') {
+@@ -428,9 +457,9 @@ export class WorkerModuleLoader {
+     resolve.paths = (specifier: string): string[] | null => {
+       if (this.staticModule(specifier) !== undefined || specifier.startsWith('node:')) return null
+       if (specifier.startsWith('.')) return [resolvePath(fromDirectory, '.')]
+-      return [join(this.root, 'node_modules')]
++      return this.modulePaths(fromDirectory)
+     }
+-    return Object.assign(require, { resolve })
++    return Object.assign(require, { resolve, cache: this.modules })
+   }
+
+   /**
+@@ -447,7 +476,7 @@ export class WorkerModuleLoader {
+    * @returns How many module bodies it has run.
+    */
+   usage(): { modules: number } {
+-    return { modules: this.modules.size }
++    return { modules: Object.keys(this.packedModules).length + Object.keys(this.modules).length }
+   }
+ }
+
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
 index 32ebdbfbe6..43e2be06c7 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
@@ -741,7 +973,7 @@ index 4853b49473..aeaeaaa961 100644
     * Fetch the lazy archive that supplies a registered path.
     * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1b..cf380a52be 100644
+index eaf801ac1b..b232cb92f4 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
@@ -752,7 +984,15 @@ index eaf801ac1b..cf380a52be 100644
  import { setActiveVfs } from './storage/active.ts'
  import { setTextViewer } from './shell/process/xdg-open.ts'
  import { packPackageAssets } from './package-assets.ts'
-@@ -93,6 +94,8 @@ export interface WorkerHostOptions {
+@@ -70,6 +71,7 @@ export interface LogExporter {
+ export interface HostContext {
+   logger: { exporter(exporter: LogExporter): unknown }
+   get(service: string): unknown
++  effect(setup: () => () => void, label: string): unknown
+   provide(name: string, value: unknown): void
+   plugin(plugin: unknown, config?: unknown): Promise<unknown>
+   fiber: { dispose(): Promise<void> }
+@@ -93,6 +95,8 @@ export interface WorkerHostOptions {
    readonly requestListener: () => Promise<RequestListener>
    /** Image bytes, or the URL the worker fetches them from. */
    readonly image: Uint8Array | string
@@ -761,7 +1001,7 @@ index eaf801ac1b..cf380a52be 100644
    /** Ordered data overlays applied after the base image and before boot. */
    readonly overlays?: readonly (Uint8Array | string)[]
    /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
-@@ -124,6 +127,12 @@ export interface WorkerHostOptions {
+@@ -124,6 +128,12 @@ export interface WorkerHostOptions {
    readonly unaryApiLane?: 'route' | 'direct'
    /** Channel back to the page; defaults to the worker global scope. */
    readonly channel?: TunnelPort
@@ -772,9 +1012,9 @@ index eaf801ac1b..cf380a52be 100644
 +  /** Profile patches under the installed runtime root, applied after user patches. */
 +  readonly profileOverlayPaths?: readonly string[]
  }
- 
+
  /** The assembled worker host. */
-@@ -138,7 +147,7 @@ export interface WorkerHost {
+@@ -138,9 +148,11 @@ export interface WorkerHost {
    /** Dispose the tree; the tunnel keeps refusing afterwards. */
    stop(): Promise<void>
    /** Filesystem the tree reads, once {@link WorkerHost.start} mounted it. */
@@ -782,11 +1022,15 @@ index eaf801ac1b..cf380a52be 100644
 +  readonly vfs: Vfs | undefined
    /** Module loader behind the Cordis module seam. */
    readonly modules: WorkerModuleLoader | undefined
++  /** Root context for integrations owned by the running tree. */
++  readonly context: HostContext | undefined
  }
-@@ -153,14 +162,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+
+ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+@@ -153,14 +165,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
    return { postMessage: (message, transfer) => { post(message, transfer) } }
  }
- 
+
 -async function readImage(image: Uint8Array | string): Promise<Uint8Array> {
 +async function readImage(image: Uint8Array | string, stream?: TransformStream<Uint8Array, Uint8Array>): Promise<Uint8Array> {
    if (typeof image !== 'string') return await inflateImage(image, 'the image bytes given to createWorkerHost')
@@ -798,24 +1042,24 @@ index eaf801ac1b..cf380a52be 100644
 -  return await inflateImageStream(response.body, image)
 +  return await inflateImageStream(stream ? response.body.pipeThrough(stream) : response.body, image)
  }
- 
+
  /**
-@@ -179,18 +188,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -179,18 +191,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
    })
    setTextViewer((path, text) => { tunnel.viewText(path, text) })
- 
+
 -  let vfs: MemoryVfs | undefined
 +  let vfs: Vfs | undefined
    let modules: WorkerModuleLoader | undefined
    let context: HostContext | undefined
- 
+
    const start = async (): Promise<void> => {
      try {
 -      const home = join(root, IMAGE_HOME_DIRECTORY)
 +      const imageHome = join(root, IMAGE_HOME_DIRECTORY)
 +      const home = options.home ?? imageHome
        const processShim = installProcessGlobal({ cwd: root, env: { DSH_HOME: home, HOME: home, ...options.env } })
- 
+
        const [bytes, overlays] = await Promise.all([
 -        readImage(options.image),
 -        Promise.all((options.overlays ?? []).map(readImage)),
@@ -824,7 +1068,7 @@ index eaf801ac1b..cf380a52be 100644
        ])
        const mounted = loadVfsImage(bytes, root)
        for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
-@@ -199,8 +209,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -199,8 +212,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        for (const directory of IMAGE_EMPTY_DIRECTORIES) {
          mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
        }
@@ -850,19 +1094,29 @@ index eaf801ac1b..cf380a52be 100644
 +      }
 +      setActiveVfs(active)
 +      vfs = active
- 
+
        const manifestPath = options.manifestPath ?? join(root, IMAGE_MANIFEST_PATH)
        const manifest = readImageManifest(mounted, manifestPath)
-@@ -236,7 +264,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -212,7 +243,8 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+         staticModules[key] ??= (): unknown => (globalThis as { process?: unknown }).process
+       }
+       const loader = new WorkerModuleLoader({
+-        vfs: mounted,
++        vfs: active,
++        profileDir: join(home, 'profiles', manifest.profile),
+         root,
+         staticModules,
+         ...options.staticModulePrefixes === undefined ? {} : { staticModulePrefixes: options.staticModulePrefixes },
+@@ -236,7 +268,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        // Resolved once the tunnel serves; a failed start never resolves it.
        const started = Promise.withResolvers<void>()
- 
+
 -      const { patches, profile, environment } = prepareProfile(appBoot, mounted, manifest, root, processShim.env)
 +      const { patches, profile, environment } = prepareProfile(appBoot, active, manifest, root, home, processShim.env, options.profileOverlayPaths ?? [])
        const profileConfig = join(profile.dir, 'cordis.yml')
        const ctx = await appBoot.boot(BIN_NAME, profileConfig, patches, async (hostCtx) => {
          hostCtx.provide('profileContext', profile)
-@@ -293,7 +321,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -293,12 +325,15 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        tunnel.fail(new Error('webworker host: the tree was disposed'))
        await context?.fiber.dispose()
      },
@@ -871,7 +1125,15 @@ index eaf801ac1b..cf380a52be 100644
        return vfs
      },
      get modules(): WorkerModuleLoader | undefined {
-@@ -425,15 +453,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+       return modules
+     },
++    get context(): HostContext | undefined {
++      return context
++    },
+   }
+ }
+
+@@ -425,15 +460,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
   */
  function prepareProfile(
    appBoot: AppBootFace,
@@ -890,7 +1152,7 @@ index eaf801ac1b..cf380a52be 100644
    const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
    const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
    const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
-@@ -443,7 +472,7 @@ function prepareProfile(
+@@ -443,7 +479,7 @@ function prepareProfile(
    const profile: ProfileContext = {
      name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
      startedBundles: loaded.layers.map(layer => layer.packageName),

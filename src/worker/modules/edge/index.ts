@@ -1,10 +1,12 @@
 import { resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
-import type { OpfsVfs } from '../../opfs-vfs.ts'
+import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../../opfs-vfs.ts'
 import { edgeMounts, EdgeStorage } from './storage.ts'
+import { prepareProfilePnpm } from './plugins.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 type Grant = { path: string; writable: boolean }
 type Exit = { type: 'exit'; code: number } | { type: 'signal'; signal: number; coreDumped: false }
+type Options = { cwd?: string; env?: Record<string, string> }
 let host: { disk: OpfsVfs; archive: string }
 
 export function configureEdge(disk: OpfsVfs, manifest: DistroManifest): void {
@@ -29,6 +31,7 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
   const worker = new Worker(new URL('./edge-worker.js' + self.location.search, self.location.href), { type: 'module' })
   const send = (message: EdgeRequest) => worker.postMessage(message)
   let stopped = false
+  let finish: Awaited<ReturnType<typeof prepareProfilePnpm>>
   function stop(outcome: Exit | Error) {
     if (stopped) return
     stopped = true
@@ -49,13 +52,20 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
       case 'error': fail(data.message); break
       case 'stdout': stdout.output.enqueue(data.bytes); break
       case 'stderr': stderr.output.enqueue(data.bytes); break
-      case 'exit': stop({ type: 'exit', code: data.code }); break
+      case 'exit':
+        void (async () => {
+          await finish?.(data.code)
+          stop({ type: 'exit', code: data.code })
+        })().catch(fail)
     }
   }
-  send({ type: 'launch', archive, mounts: edgeMounts(roots), command, cwd, args, env })
+  const start = (async () => {
+    if (command === 'pnpm') finish = await prepareProfilePnpm(disk, cwd, args)
+    if (!stopped) send({ type: 'launch', archive, mounts: edgeMounts(roots), command, cwd, args, env })
+  })().catch(fail)
   const stdin = new WritableStream<string | Uint8Array>({
-    write(bytes) { if (!stopped) send({ type: 'stdin', bytes }) },
-    close() { if (!stopped) send({ type: 'eof' }) },
+    async write(bytes) { await start; if (!stopped) send({ type: 'stdin', bytes }) },
+    async close() { await start; if (!stopped) send({ type: 'eof' }) },
   })
   return {
     stdin, stdout: stdout.stream, stderr: stderr.stream, ended: done.promise,
@@ -73,4 +83,20 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
 
 export function spawnPtc(args: string[], cwd: string, roots: Grant[]) {
   return spawnEdge('ptc', args, cwd, {}, roots)
+}
+
+export const edgeKernel = {
+  async spawn(file: string, args: string[], options: Options) {
+    if (file !== 'node' && file !== 'pnpm' && file !== 'npm' && file !== 'npx') throw Error('Unknown Edge.js command: ' + file)
+    const cwd = options.cwd ?? WORKSPACES + '/default'
+    const roots = [{ path: WORKSPACES, writable: file === 'node' }]
+    if (cwd === DSH_HOME + '/profiles/web') {
+      roots.push({ path: cwd, writable: true })
+    } else if (file !== 'node' && cwd.startsWith(WORKSPACES + '/')) {
+      roots.push({ path: cwd, writable: true })
+    }
+    // Keep tool caches, rc files and credentials out of the user's private home.
+    const env = { ...options.env, HOME: '/workspace', PATH: '/bin:/usr/bin', TMPDIR: '/tmp' }
+    return spawnEdge(file, args, cwd, env, roots)
+  },
 }

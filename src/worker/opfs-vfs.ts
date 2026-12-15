@@ -64,6 +64,7 @@ interface FileNode extends Metadata {
   opening?: Promise<void>
   buffered?: Uint8Array
   preloaded?: Uint8Array
+  syncReaders: number
 }
 
 interface LinkNode extends Metadata {
@@ -279,7 +280,7 @@ export class OpfsVfs implements Vfs {
       for (const { paths, size, target, ...metadata } of current.nodes) {
         const node: Node = target !== undefined ? { ...metadata, target } : size === undefined
           ? { ...metadata, children: new Set() }
-          : { ...metadata, size, paths: new Set(paths), refs: 0 }
+          : { ...metadata, size, paths: new Set(paths), refs: 0, syncReaders: 0 }
         for (const path of paths) this.entries.set(path, node)
       }
       for (const path of this.entries.keys()) {
@@ -366,7 +367,7 @@ export class OpfsVfs implements Vfs {
 
   private newFile(mode = 0o644, ephemeral = false): FileNode {
     return {
-      ino: this.nextIno++, mode: mode & 0o7777, time: timestamp(), size: 0, paths: new Set(), refs: 0,
+      ino: this.nextIno++, mode: mode & 0o7777, time: timestamp(), size: 0, paths: new Set(), refs: 0, syncReaders: 0,
       ...(ephemeral ? { ephemeral: true } : {}), buffered: empty,
     }
   }
@@ -398,6 +399,11 @@ export class OpfsVfs implements Vfs {
 
   private closeHandle(node: FileNode): void {
     if (node.handle) {
+      // Snapshot a retained source only on eviction. Writes to a live OPFS
+      // handle may arrive in many chunks and should not copy the whole file.
+      if (node.syncReaders && node.paths.size && !this.disposed) {
+        node.preloaded = this.read(node, 0, node.size, '')
+      }
       if (this.changed.has(node)) {
         node.handle.flush()
         this.changed.delete(node)
@@ -523,6 +529,24 @@ export class OpfsVfs implements Vfs {
     } else fail('ERR_DSH_VFS_DEFERRED', path)
     node.size = size
     this.contentChanged(node)
+  }
+
+  /** Keep a module synchronously readable across OPFS handle eviction, until its owner unloads. */
+  async retainSyncRead(path: string): Promise<() => void> {
+    return this.prepare(path, 'r', () => {
+      const node = this.get(this.resolvePath(path).path)
+      if (!isFile(node)) fail('EISDIR', path)
+      node.syncReaders++
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        node.syncReaders--
+        if (!node.syncReaders && !(node.size <= PRELOAD_LIMIT && [...node.paths].some(preloadPath))) {
+          node.preloaded = undefined
+        }
+      }
+    })
   }
 
   private contentChanged(node: FileNode): void {
