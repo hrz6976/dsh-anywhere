@@ -1,5 +1,5 @@
-// TCP subset of https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md.
-// TLS stays in the caller (Epoxy, Linux or SSH). This server only moves bytes.
+// Wisp v1 TCP and UDP streams. TLS stays in the caller (Epoxy, Linux or SSH).
+// https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md
 package main
 
 import (
@@ -22,12 +22,14 @@ const (
 	resume   = 3
 	closeID  = 4
 	window   = 8
-	maxFrame = 64 << 10 // unkernel's largest coalesced TCP segment
+	maxFrame = 64 << 10         // unkernel's largest coalesced TCP segment
+	udpIdle  = 90 * time.Second // unkernel normally closes idle flows after 60 seconds
 )
 
 type stream struct {
-	queue  chan []byte
-	cancel context.CancelFunc
+	network string
+	queue   chan []byte
+	cancel  context.CancelFunc
 }
 
 func newRelay(dial dialFunc) http.Handler {
@@ -53,7 +55,7 @@ func newRelay(dial dialFunc) http.Handler {
 		if !credit(ws, 0) {
 			return
 		}
-		var streams sync.Map // uint32 -> *stream, removed by the owning TCP goroutine
+		var streams sync.Map // uint32 -> *stream
 		for {
 			kind, frame, err := ws.Read(ctx)
 			if err != nil || kind != websocket.MessageBinary || len(frame) < 5 {
@@ -69,14 +71,20 @@ func newRelay(dial dialFunc) http.Handler {
 			switch frame[0] {
 			case connect:
 				if s != nil {
-					return // duplicate ID would mix unrelated TCP streams
+					return // duplicate ID would mix unrelated streams
 				}
 				if len(body) < 4 || len(body) > 257 || !utf8.Valid(body[3:]) {
 					sendClose(ws, id, 0x41)
 					continue
 				}
-				if body[0] != 1 { // no UDP
-					sendClose(ws, id, 0x48)
+				var network string
+				switch body[0] {
+				case 1:
+					network = "tcp"
+				case 2:
+					network = "udp"
+				default:
+					sendClose(ws, id, 0x41)
 					continue
 				}
 				select {
@@ -87,12 +95,12 @@ func newRelay(dial dialFunc) http.Handler {
 				}
 				host, port := string(body[3:]), binary.LittleEndian.Uint16(body[1:3])
 				lifetime, stop := context.WithCancel(ctx)
-				s = &stream{queue: make(chan []byte, window), cancel: stop}
+				s = &stream{network: network, queue: make(chan []byte, window), cancel: stop}
 				streams.Store(id, s)
 				go func() {
 					defer func() { <-sockets }()
 					defer stop()
-					reason := forward(lifetime, ws, id, s.queue, dial, host, port)
+					reason := forward(lifetime, ws, id, s, dial, host, port)
 					if streams.CompareAndDelete(id, s) && lifetime.Err() == nil {
 						sendClose(ws, id, reason)
 					}
@@ -104,7 +112,8 @@ func newRelay(dial dialFunc) http.Handler {
 				select {
 				case s.queue <- body:
 				default:
-					if streams.CompareAndDelete(id, s) {
+					// UDP has no flow control. Drop a congested datagram, not the flow.
+					if s.network == "tcp" && streams.CompareAndDelete(id, s) {
 						s.cancel()
 						sendClose(ws, id, 0x49)
 					}
@@ -122,8 +131,8 @@ func newRelay(dial dialFunc) http.Handler {
 
 // Each stream dials independently. DATA can arrive while DNS is in flight.
 // Send credit in complete windows so that outstanding frames are never counted twice.
-func forward(ctx context.Context, ws *websocket.Conn, id uint32, queue <-chan []byte, dial dialFunc, host string, port uint16) byte {
-	conn, err := dial(ctx, host, port)
+func forward(ctx context.Context, ws *websocket.Conn, id uint32, s *stream, dial dialFunc, host string, port uint16) byte {
+	conn, err := dial(ctx, s.network, host, port)
 	if err != nil {
 		switch {
 		case errors.Is(err, errBlocked):
@@ -141,6 +150,7 @@ func forward(ctx context.Context, ws *websocket.Conn, id uint32, queue <-chan []
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	udp := s.network == "udp"
 	go func() {
 		defer cancel()
 		remaining := window
@@ -148,10 +158,17 @@ func forward(ctx context.Context, ws *websocket.Conn, id uint32, queue <-chan []
 			select {
 			case <-ctx.Done():
 				return
-			case payload := <-queue:
+			case payload := <-s.queue:
 				conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 				if _, err := conn.Write(payload); err != nil {
+					if udp && errors.Is(err, syscall.EMSGSIZE) {
+						continue // Never split one oversized datagram into several.
+					}
 					return
+				}
+				if udp {
+					conn.SetReadDeadline(time.Now().Add(udpIdle))
+					continue
 				}
 				remaining--
 				if remaining == 0 {
@@ -163,10 +180,17 @@ func forward(ctx context.Context, ws *websocket.Conn, id uint32, queue <-chan []
 			}
 		}
 	}()
-	frame := packet(data, id, 32<<10)
+	size := 32 << 10
+	if udp {
+		size = maxFrame // A short read buffer would silently truncate a datagram.
+	}
+	frame := packet(data, id, size)
 	for {
+		if udp {
+			conn.SetReadDeadline(time.Now().Add(udpIdle))
+		}
 		n, err := conn.Read(frame[5:])
-		if n > 0 && !send(ws, frame[:5+n]) {
+		if (n > 0 || (udp && err == nil)) && !send(ws, frame[:5+n]) {
 			return 0x03
 		}
 		if errors.Is(err, io.EOF) {

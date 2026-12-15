@@ -30,14 +30,16 @@ func TestPublicOnly(t *testing.T) {
 			t.Errorf("rejected %s", addr)
 		}
 	}
-	for _, host := range []string{"localhost", "router.LOCAL.", "127.0.0.1", "printer", "fe80::2%en0"} {
-		if _, err := dialPublic(t.Context(), host, 443); !errors.Is(err, errBlocked) {
-			t.Errorf("expected to deny %s: %v", host, err)
+	for _, network := range []string{"tcp", "udp"} {
+		for _, host := range []string{"localhost", "router.LOCAL.", "127.0.0.1", "printer", "fe80::2%en0"} {
+			if _, err := dialPublic(t.Context(), network, host, 443); !errors.Is(err, errBlocked) {
+				t.Errorf("expected to deny %s %s: %v", network, host, err)
+			}
 		}
-	}
-	for _, port := range []uint16{0, 25, 465, 587} {
-		if _, err := dialPublic(t.Context(), "example.com", port); !errors.Is(err, errBlocked) {
-			t.Errorf("expected to deny port %d", port)
+		for _, port := range []uint16{0, 25, 465, 587} {
+			if _, err := dialPublic(t.Context(), network, "example.com", port); !errors.Is(err, errBlocked) {
+				t.Errorf("expected to deny %s port %d", network, port)
+			}
 		}
 	}
 }
@@ -46,13 +48,13 @@ func TestWisp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	stopped := make(chan struct{})
-	dial := func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+	dial := func(ctx context.Context, network, host string, port uint16) (net.Conn, error) {
 		if host == "pending.test" {
 			<-ctx.Done()
 			close(stopped)
 			return nil, ctx.Err()
 		}
-		if host != "echo.test" || port != 443 {
+		if network != "tcp" || host != "echo.test" || port != 443 {
 			return nil, errBlocked
 		}
 		a, b := net.Pipe()
@@ -146,11 +148,90 @@ func TestWisp(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("pending dial was not cancelled")
 	}
-	for _, payload := range [][]byte{append([]byte{2, 187, 1}, "udp.test"...), append([]byte{1, 187, 1}, "blocked.test"...)} {
-		write(connect, 3, payload)
+	for _, protocol := range []byte{1, 2} {
+		write(connect, 3, append([]byte{protocol, 187, 1}, "blocked.test"...))
 		if p := read(); !bytes.Equal(p, []byte{closeID, 3, 0, 0, 0, 0x48}) {
 			t.Fatalf("reject: %x", p)
 		}
 	}
+	write(connect, 3, append([]byte{3, 187, 1}, "echo.test"...))
+	if p := read(); !bytes.Equal(p, []byte{closeID, 3, 0, 0, 0, 0x41}) {
+		t.Fatalf("invalid stream type: %x", p)
+	}
 	write(closeID, 2, []byte{2})
+}
+
+func TestWispUDP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	echo, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, from, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if _, err := echo.WriteToUDP(buf[:n], from); err != nil {
+				return
+			}
+		}
+	}()
+	ready := make(chan struct{})
+	server := httptest.NewServer(newRelay(func(ctx context.Context, network, host string, port uint16) (net.Conn, error) {
+		if network != "udp" || host != "echo.test" || port != 5300 {
+			return nil, errBlocked
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ready:
+			return net.DialUDP("udp4", nil, echo.LocalAddr().(*net.UDPAddr))
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	expect := func(want []byte) {
+		t.Helper()
+		kind, got, err := ws.Read(ctx)
+		if err != nil || kind != websocket.MessageBinary || !bytes.Equal(got, want) {
+			t.Fatalf("want %x, got %x (%v)", want, got, err)
+		}
+	}
+	write := func(kind byte, id uint32, body []byte) {
+		t.Helper()
+		if err := ws.Write(ctx, websocket.MessageBinary, append(packet(kind, id, 0), body...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect([]byte{resume, 0, 0, 0, 0, window, 0, 0, 0})
+	write(connect, 7, append([]byte{2, 0xb4, 0x14}, "echo.test"...))
+	// Stall the dial until the queue overflows. The rejection on a second
+	// stream confirms that the relay processed every preceding frame.
+	for i := range window + 1 {
+		write(data, 7, []byte{byte(i)})
+	}
+	write(connect, 8, nil)
+	expect([]byte{closeID, 8, 0, 0, 0, 0x41})
+	close(ready)
+	for i := range window {
+		expect([]byte{data, 7, 0, 0, 0, byte(i)})
+	}
+	write(data, 7, make([]byte, maxFrame)) // too large for UDP
+	// Each datagram, including an empty one, has its own DATA frame. UDP
+	// must never receive TCP's per-stream CONTINUE, even past a full window.
+	for i := range 2*window + 1 {
+		payload := bytes.Repeat([]byte{byte(i)}, i)
+		write(data, 7, payload)
+		expect(append(packet(data, 7, 0), payload...))
+	}
+	write(closeID, 7, []byte{2})
 }

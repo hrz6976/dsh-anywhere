@@ -154,9 +154,14 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloa
                     const network = checkNetwork ? await api.vmExec('curl', [
                         '-sS', '--max-time', '18', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
                     ]) : undefined
+                    // An explicit resolver bypasses the VM's synthetic DNS answers.
+                    const udp = checkUDP ? await api.vmExec('timeout', [
+                        '12', 'nslookup', '-type=A', 'example.com', '1.1.1.1'
+                    ]) : undefined
                     return JSON.stringify({mounted: true, secure: isSecureContext, storage: storage.backend,
-                        jspi: status.support.jspi, linux: uname.stdout.trim(), exitCode: uname.exitCode, relay, network})
-                    """, arguments: ["checkNetwork": CommandLine.arguments.contains("--check-network")],
+                        jspi: status.support.jspi, linux: uname.stdout.trim(), exitCode: uname.exitCode, relay, network, udp})
+                    """, arguments: ["checkNetwork": CommandLine.arguments.contains("--check-network"),
+                                     "checkUDP": CommandLine.arguments.contains("--check-udp")],
                         in: nil, contentWorld: .page)
                 print("DSH check", result ?? "No result")
             } catch {

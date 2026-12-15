@@ -153,13 +153,13 @@ To sign in to another DSH server, open **Settings → Hosts → Manage instances
 
 **Settings → General → Haptic feedback** controls taps for new approval requests in the current conversation, recognized sign-in codes and workspace ZIP import results. See [iPhone native capabilities](ios/NativeCapabilities.md) for the plugin design and test coverage.
 
-**Network.** Linux, the host HTTP bridge and public SSH use the app’s [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md) TCP server at `ws://127.0.0.1:47321/_relay/wisp/`. It checks the origin and a per-launch session cookie. The iPhone opens outbound sockets itself. The app ignores saved external exits and has no public Wisp fallback. Direct WebKit requests also use the phone’s network. Online models and remote services still require connectivity.
+**Network.** Linux, the host HTTP bridge and public SSH use the app’s [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol/blob/v1/protocol.md) relay at `ws://127.0.0.1:47321/_relay/wisp/`. It checks the origin and a per-launch session cookie. The iPhone opens outbound TCP and UDP sockets itself. The relay does not carry ICMP (`ping`). The app ignores saved external exits and has no public Wisp fallback. Direct WebKit requests also use the phone’s network. Online models and remote services still require connectivity.
 
-- **Permissions** — The relay accepts public TCP destinations only. It blocks private and reserved addresses, local names and SMTP ports. It does not request [local network access](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Optional Tailscale and EasyTier routes remain separate.
+- **Permissions** — Both TCP and UDP are limited to public destinations. The relay blocks private and reserved addresses, local names and SMTP ports. It does not request [local network access](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Optional Tailscale and EasyTier routes remain separate.
 - **Background execution** — When leaving the foreground, the app requests [time to save the workspace](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time). Keep the app in the foreground for long jobs and active SSH sessions. iOS can suspend them or reclaim the web content process. If that happens, the app reloads the UI when active.
 - **Memory and storage** — The app releases idle Office, FFmpeg and ONNX workers and skips a second cache of the bundled Linux image. WebKit still applies [storage quotas and eviction policies](https://webkit.org/blog/14403/updates-to-storage-policy/). Export important workspaces as ZIP files from **Settings → Data → Workspaces and storage**.
 
-To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. The Xcode console reports the storage backend, JSPI support, the relay URL and the result of running `uname -sm` in Linux. Add `--check-network` alongside it to run a Linux HTTPS request to `https://example.com/`. Look for `DSH check`, a loopback relay URL, exit code 0 and HTTP 200. Run the relay tests with `(cd ios && go test -race ./...)`.
+To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. Look for `DSH check` in the Xcode console with the storage backend, JSPI support, the loopback relay URL and the result of running `uname -sm` in Linux. Add `--check-network` to check for HTTP 200 from `https://example.com/`. Add `--check-udp` to query `example.com` directly via `1.1.1.1:53`, bypassing the VM’s synthetic DNS. Both checks should exit with code 0. Run the relay tests with `(cd ios && go test -race ./...)`.
 
 For layout checks, open **Settings → Hosts** on an iPhone with a Dynamic Island. Check that the title and close button sit below the status bar. Rotate with the keyboard open in both **Add host** and the chat composer. The form should scroll to its actions and the send button should stay visible. Dismiss the keyboard and check that the page fills the safe area again.
 
@@ -180,7 +180,7 @@ src/worker/modules/          ephemeral sub-Workers for LibreOffice, FFmpeg, and 
 src/page/                    pre-Cordis bootstrap, control client, account bridge, ZIP helpers, iOS helpers
 src/sw/sw.ts                 PWA Service Worker (Workbox precache manifest)
 src/edge/                    Cloudflare Worker entrypoint + shared Node Wisp v1 server
-ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp v1 TCP relay
+ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp v1 TCP/UDP relay
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers

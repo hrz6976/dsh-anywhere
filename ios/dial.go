@@ -43,9 +43,9 @@ func publicIP(ip netip.Addr) bool {
 	return true
 }
 
-type dialFunc func(context.Context, string, uint16) (net.Conn, error)
+type dialFunc func(ctx context.Context, network, host string, port uint16) (net.Conn, error)
 
-func dialPublic(ctx context.Context, host string, port uint16) (net.Conn, error) {
+func dialPublic(ctx context.Context, network, host string, port uint16) (net.Conn, error) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if port == 0 || port == 25 || port == 465 || port == 587 ||
 		strings.ContainsAny(host, "%/\x00") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") {
@@ -70,5 +70,5 @@ func dialPublic(ctx context.Context, host string, port uint16) (net.Conn, error)
 			return errBlocked
 		},
 	}
-	return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	return d.DialContext(ctx, network, net.JoinHostPort(host, strconv.Itoa(int(port))))
 }
