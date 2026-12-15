@@ -1,4 +1,4 @@
-/** A separate Worker owns each WASIX process. A retained PTC session reuses that process. */
+/** Keep Wasmer and the parsed Edge package warm. A sandbox belongs to exactly one command. */
 import type { Process, Sandbox } from '@wasmer/sdk/browser'
 import type initWasmer from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
 import type { WasmerCore } from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
@@ -69,7 +69,7 @@ async function read(url: string, gzip = false) {
   return new Uint8Array(await new Response(body).arrayBuffer())
 }
 
-async function launch(req: EdgeLaunch) {
+async function createRuntime(archive: string) {
   const base = new URL('./wasmer/', self.location.href)
   const sdk: typeof import('@wasmer/sdk/browser') = await import(new URL('dist/index.js', base).href)
   // The SDK defaults to a 4 GiB shared memory reservation per runtime. On
@@ -80,25 +80,18 @@ async function launch(req: EdgeLaunch) {
     memory: new WebAssembly.Memory({ initial: 25, maximum: 768 * 16, shared: true }),
   })
   const client = new sdk.Wasmer()
-  try {
-    const sandbox = await createSandbox(req, client, sdk)
-    try {
-      return await run(sandbox, req)
-    } finally {
-      await sandbox.close()
-    }
-  } finally {
-    // Sandbox.close() leaves the shared Wasmer worker pool alive. Release it
-    // before signalling exit so WebKit can start the next process.
-    await client.close()
-  }
-}
-
-async function createSandbox(launch: EdgeLaunch, client: Sandbox['wasmer'], sdk: typeof import('@wasmer/sdk/browser')) {
   // SDK 0.19.1 exposes native directory mounts on its lower-level builder only.
   const core = await (client as unknown as { getCore(): Promise<WasmerCore> }).getCore()
+  const pkg = await core.loadPackageBytes(await read(archive, true))
+  return { sdk, client, core, pkg }
+}
+
+type Runtime = Awaited<ReturnType<typeof createRuntime>>
+let runtime: Runtime | undefined
+
+async function createSandbox(launch: EdgeLaunch, { sdk, client, core, pkg }: Runtime) {
   const builder = core.sandbox()
-  builder.package(await core.loadPackageBytes(await read(launch.archive, true)))
+  builder.package(pkg)
   launch.mounts.forEach((path, index) => builder.mountHost(path, index + 1, false))
   if (launch.kwbox) {
     builder.mountHost('/.kwbox', 0, false)
@@ -121,11 +114,24 @@ async function createSandbox(launch: EdgeLaunch, client: Sandbox['wasmer'], sdk:
   }
 }
 
-let proc: Process | undefined
-let input = Promise.resolve()
-const ready = Promise.withResolvers<Process>()
+// The host waits for exit before posting another launch. An old stdin
+// write may still settle, so bind it to the process that received it.
+type CommandState = { ready: PromiseWithResolvers<Process>; input: Promise<void> }
+let active: CommandState | undefined
 
-async function run(sandbox: Sandbox, req: EdgeLaunch) {
+async function launch(req: EdgeLaunch, state: CommandState) {
+  runtime ??= await createRuntime(req.archive)
+  const sandbox = await createSandbox(req, runtime)
+  try {
+    return await run(sandbox, req, state.ready)
+  } finally {
+    active = undefined
+    await sandbox.close()
+    if (req.command === 'ptc') await runtime.client.close()
+  }
+}
+
+async function run(sandbox: Sandbox, req: EdgeLaunch, ready: PromiseWithResolvers<Process>) {
   const args = req.command === 'ptc' ? ['-e', relay, '--', ...req.args] : req.args
   const env = { ...req.env }
   if (req.kwbox) {
@@ -137,7 +143,7 @@ async function run(sandbox: Sandbox, req: EdgeLaunch) {
     env.npm_config_progress ??= 'false'
   }
   const cmd = sandbox.command(req.command === 'ptc' ? 'node' : req.command, args, { cwd: req.cwd, env })
-  proc = await cmd.spawn({ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
+  const proc = await cmd.spawn({ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
   ready.resolve(proc)
   const drain = async (type: 'stdout' | 'stderr', stream: Process['stdout']) => {
     if (!stream) throw Error('Edge.js did not open ' + type)
@@ -150,15 +156,24 @@ async function run(sandbox: Sandbox, req: EdgeLaunch) {
 const failed = (error: unknown) => send({ type: 'error', message: String(error) })
 self.onmessage = ({ data }: MessageEvent<EdgeRequest>) => {
   if (configureGuestNetwork(data)) return
-  if (data.type === 'launch') {
-    void launch(data).then(code => send({ type: 'exit', code }), failed)
-  } else if (data.type === 'kill') {
-    void proc?.kill().catch(failed)
-  } else {
-    input = input.then(async () => {
-      const { stdin } = await ready.promise
+  if (data.type === 'shutdown') {
+    // Sandbox.close() leaves the Wasmer thread pool alive.
+    void runtime?.client.close().catch(failed).finally(() => self.close())
+  } else if (data.type === 'launch') {
+    if (active) return failed('Edge.js worker is busy')
+    active = { ready: Promise.withResolvers<Process>(), input: Promise.resolve() }
+    void launch(data, active).then(code => send({ type: 'exit', code }), failed)
+  } else if (active) {
+    const state = active
+    const onError = (error: unknown) => { if (state === active) failed(error) }
+    if (data.type === 'kill') {
+      void state.ready.promise.then(proc => proc.kill()).catch(onError)
+      return
+    }
+    state.input = state.input.then(async () => {
+      const { stdin } = await state.ready.promise
       if (data.type === 'stdin') await stdin!.write(data.bytes)
       else await stdin!.close()
-    }).catch(failed)
+    }).catch(onError)
   }
 }

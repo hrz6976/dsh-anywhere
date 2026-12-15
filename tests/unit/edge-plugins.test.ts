@@ -57,6 +57,7 @@ async function evictHandles() {
 }
 
 function mockEdge() {
+  vi.useFakeTimers()
   const workers: Worker[] = []
   vi.stubGlobal('self', { crossOriginIsolated: true, location: new URL('https://example.test/dsh-browser/worker.js') })
   vi.stubGlobal('Worker', class {
@@ -71,9 +72,10 @@ function mockEdge() {
 }
 
 describe('Edge profile plugins', () => {
-  it('bounds the libuv thread pool for profile pnpm', async () => {
+  it('reuses a warm runtime for queued commands, resets the idle timer and isolates different grants', async () => {
     const { workers, lookup, exit } = mockEdge()
     const first = await lookup()
+    const second = await lookup()
     await first.stdin.close()
     expect(workers).toHaveLength(1)
     const worker = workers[0]
@@ -82,6 +84,24 @@ describe('Edge profile plugins', () => {
     }))
     exit(worker, 1)
     expect(await first.ended).toMatchObject({ code: 1 })
+    await second.stdin.close()
+    expect(workers).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(worker.postMessage).not.toHaveBeenCalledWith({ type: 'shutdown' })
+    exit(worker)
+    await second.ended
+    const other = await edgeKernel.spawn('node', [], { cwd: profile })
+    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'shutdown' })
+    expect(workers).toHaveLength(2)
+    exit(workers[1])
+    await other.ended
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(workers[1].postMessage).toHaveBeenCalledWith({ type: 'shutdown' })
+    const fresh = await edgeKernel.spawn('node', [], { cwd: profile })
+    expect(workers).toHaveLength(3)
+    fresh.kill('SIGKILL')
+    expect(await fresh.ended).toMatchObject({ type: 'signal', signal: 9 })
+    expect(workers[2].terminate).toHaveBeenCalledOnce()
   })
 
   it('releases the profile queue after cancellation and crashes', async () => {
@@ -103,6 +123,7 @@ describe('Edge profile plugins', () => {
     expect(workers).toHaveLength(2)
     exit(workers[1])
     expect(await next.ended).toEqual({ type: 'exit', code: 0 })
+    await vi.advanceTimersByTimeAsync(5000)
   })
 
   it('materializes local links, exposes the host dependency graph and restores large client files across boots', async () => {

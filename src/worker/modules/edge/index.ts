@@ -12,7 +12,45 @@ let host: { disk: OpfsVfs; archive: string }
 const webProfile = DSH_HOME + '/profiles/web'
 let profileIdle = Promise.resolve()
 
+// Keep at most one idle Wasmer pool. Commands that overlap (e.g. a shell
+// pipeline) still need independent workers. PTC owns its worker for the session.
+type Runtime = { worker: Worker; detach?: () => void; authority?: string }
+let idle: { runtime: Runtime; timer: ReturnType<typeof setTimeout> } | undefined
+
+function closeIdle() {
+  if (!idle) return
+  const { worker, detach } = idle.runtime
+  clearTimeout(idle.timer)
+  idle = undefined
+  detach?.()
+  worker.onmessageerror = null
+  worker.onerror = event => event.preventDefault()
+  worker.postMessage({ type: 'shutdown' } satisfies EdgeRequest)
+}
+
+function acquire(authority?: string): Runtime {
+  if (idle && idle.runtime.authority === authority) {
+    const { runtime, timer } = idle
+    clearTimeout(timer)
+    idle = undefined
+    return runtime
+  }
+  closeIdle()
+  const worker = new Worker(new URL('./edge-worker.js' + self.location.search, self.location.href), { type: 'module' })
+  return { worker, authority, detach: authority ? attachGuestNetwork(worker) : undefined }
+}
+
+function release(runtime: Runtime) {
+  closeIdle()
+  const { worker } = runtime
+  worker.onmessage = null
+  worker.onerror = event => { event.preventDefault(); closeIdle() }
+  worker.onmessageerror = closeIdle
+  idle = { runtime, timer: setTimeout(closeIdle, 5_000) }
+}
+
 export function configureEdge(disk: OpfsVfs, manifest: DistroManifest): void {
+  closeIdle()
   host = { disk, archive: resolveDistrosUrl(manifest.edge, self.location.href, manifest.distrosBase) }
 }
 
@@ -22,29 +60,35 @@ function pipe() {
   return { stream, output }
 }
 
-/** One worker per authority and process lifetime. Only the Host ever opens OPFS. */
+/** Only the Host opens OPFS. Grant and revoke access for each command. */
 export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: string, env: Record<string, string>, roots: Grant[], kwbox = false) {
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
     throw Error('Edge.js requires cross-origin isolation (COOP and COEP)')
   }
-  const { disk, archive } = host
+  const owner = host
+  const { disk, archive } = owner
   const storage = new EdgeStorage(disk, roots)
   const stdout = pipe(), stderr = pipe()
   const done = Promise.withResolvers<Exit>()
   const started = Promise.withResolvers<void>()
-  let worker: Worker | undefined
-  let detach: (() => void) | undefined
-  const send = (message: EdgeRequest) => worker?.postMessage(message)
+  let runtime: Runtime | undefined
+  const send = (message: EdgeRequest) => runtime?.worker.postMessage(message)
   let stopped = false
+  let killed = false
   let finish: Awaited<ReturnType<typeof prepareProfilePnpm>>
   function stop(outcome: Exit | Error) {
     if (stopped) return
     stopped = true
-    detach?.()
-    worker?.terminate()
-    worker = undefined
-    started.resolve()
     storage.close()
+    if (runtime) {
+      if (runtime.authority && owner === host && !killed && !(outcome instanceof Error)) release(runtime)
+      else {
+        runtime.detach?.()
+        runtime.worker.terminate()
+      }
+      runtime = undefined
+    }
+    started.resolve()
     stdout.output.close()
     stderr.output.close()
     if (outcome instanceof Error) done.reject(outcome)
@@ -67,19 +111,19 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
   }
   function launch() {
     if (stopped) return
-    worker = new Worker(new URL('./edge-worker.js' + self.location.search, self.location.href), { type: 'module' })
+    runtime = acquire(command === 'ptc' ? undefined : JSON.stringify([kwbox, roots]))
+    const { worker } = runtime
     worker.onerror = e => {
       e.preventDefault()
       fail(e.message || `Edge.js worker crashed while running ${command}`)
     }
     worker.onmessageerror = () => fail('Failed to decode Edge.js worker message')
     worker.onmessage = onMessage
-    if (command !== 'ptc') detach = attachGuestNetwork(worker)
     send({ type: 'launch', archive, mounts: edgeMounts(roots), command, cwd, args, env, kwbox })
     started.resolve()
   }
   if (!kwbox && command === 'pnpm' && cwd === webProfile) {
-    // Profile reads and mutations run in sequence. Release the previous
+    // Profile reads and mutations share one runtime. Release the previous
     // mounts and finish linking before starting the next one.
     profileIdle = profileIdle.then(async () => {
       if (stopped) return
@@ -98,7 +142,8 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
     stdin, stdout: stdout.stream, stderr: stderr.stream, ended: done.promise,
     kill(signal?: string) {
       if (stopped) return
-      if (!worker || signal === 'SIGKILL') stop({ type: 'signal', signal: signal === 'SIGKILL' ? 9 : 15, coreDumped: false })
+      killed = true
+      if (!runtime || signal === 'SIGKILL') stop({ type: 'signal', signal: signal === 'SIGKILL' ? 9 : 15, coreDumped: false })
       else {
         send({ type: 'kill' })
         // This also covers a stalled fetch and a guest stuck in a synchronous loop.

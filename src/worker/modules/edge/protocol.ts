@@ -11,7 +11,7 @@ export interface EdgeLaunch {
   env: Record<string, string>
 }
 
-export type EdgeRequest = EdgeLaunch | { type: 'stdin'; bytes: Uint8Array | string } | { type: 'eof' | 'kill' }
+export type EdgeRequest = EdgeLaunch | { type: 'stdin'; bytes: Uint8Array | string } | { type: 'eof' | 'kill' | 'shutdown' }
 export type EdgeResponse =
   | { type: 'stdout' | 'stderr'; bytes: Uint8Array }
   | { type: 'exit'; code: number }

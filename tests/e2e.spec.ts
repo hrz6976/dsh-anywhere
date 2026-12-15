@@ -332,7 +332,7 @@ test('published chat artwork is available offline after installation', async ({ 
   expect(width).toBeGreaterThan(0)
 })
 
-test('Edge.js starts on demand and runs again offline after releasing each process', async ({ page, context }) => {
+test('Edge.js reuses the runtime offline with fresh sandboxes and stdin', async ({ page, context }) => {
   test.setTimeout(100_000)
   await page.goto('/')
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
@@ -340,8 +340,8 @@ test('Edge.js starts on demand and runs again offline after releasing each proce
     const version = new URL(document.querySelector<HTMLScriptElement>('script[src*="dsh-browser/bootstrap.js"]')!.src).search
     const manifest = await (await fetch('/vm/distro-manifest.json' + version)).json()
     const worker = new Worker('/dsh-browser/edge-worker.js' + version, { type: 'module' })
-    try {
-      return await new Promise<string>((resolve, reject) => {
+    const command = (script: string, input: string, env: Record<string, string> = {}) =>
+      new Promise<string>((resolve, reject) => {
         let output = ''
         worker.onerror = event => reject(new Error(event.message))
         worker.onmessage = ({ data }: MessageEvent<EdgeResponse>) => {
@@ -350,23 +350,27 @@ test('Edge.js starts on demand and runs again offline after releasing each proce
           else output += new TextDecoder().decode(data.bytes)
         }
         worker.postMessage({
-          type: 'launch', command: 'node', args: ['-e', 'console.log(6 * 7)'], cwd: '/workspace',
-          archive: new URL(manifest.edge, location.href).href, env: {}, mounts: [],
+          type: 'launch', command: 'node', args: ['-e', script], cwd: '/workspace',
+          archive: new URL(manifest.edge, location.href).href, env, mounts: [],
         } satisfies EdgeLaunch)
+        worker.postMessage({ type: 'stdin', bytes: input })
         worker.postMessage({ type: 'eof' })
       })
+    try {
+      const read = "process.stdin.on('data', chunk => console.log(chunk.toString()))"
+      const first = await command("require('fs').writeFileSync('private', process.env.MARKER);" + read, 'one', { MARKER: 'first' })
+      const second = await command("console.log(require('fs').existsSync('private'), process.env.MARKER);" + read, 'two')
+      return [first, second]
     } finally {
       worker.terminate()
     }
   })
   await page.locator('[data-composer-input]').waitFor()
-  expect(await run()).toBe('42')
+  expect(await run()).toEqual(['one', 'false undefined\ntwo'])
   await context.setOffline(true)
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
-  // Repeat to exercise WebKit's shared Wasm memory budget.
-  expect(await run()).toBe('42')
-  expect(await run()).toBe('42')
+  expect(await run()).toEqual(['one', 'false undefined\ntwo'])
 })
 
 test('kwbox shares files, streams and exit codes between Linux and Node', async ({ page }) => {
