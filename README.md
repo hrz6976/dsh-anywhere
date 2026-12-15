@@ -166,7 +166,11 @@ To sign in to another DSH server, open **Settings → Hosts → Manage instances
 - **Background execution** — When leaving the foreground, the app requests [time to save the workspace](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time). Keep the app in the foreground for long jobs and active SSH sessions. iOS can suspend them or reclaim the web content process. If that happens, the app reloads the UI when active.
 - **Memory and storage** — The app releases idle Office, FFmpeg and ONNX workers and skips a second cache of the bundled Linux image. WebKit still applies [storage quotas and eviction policies](https://webkit.org/blog/14403/updates-to-storage-policy/). Export important workspaces as ZIP files from **Settings → Data → Workspaces and storage**.
 
-To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. Look for `DSH check` in the Xcode console with the storage backend, JSPI support, the loopback relay URL and the result of running `uname -sm` in Linux. Add `--check-network` to check for HTTP 200 from `https://example.com/`. Add `--check-udp` to query `example.com` directly via `1.1.1.1:53`, bypassing the VM’s synthetic DNS. Both checks should exit with code 0. Run the relay tests with `(cd ios && go test -race ./...)`.
+To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. Look for `DSH check` in the Xcode console with the storage backend, JSPI support, the loopback relay URL and the result of running `uname -sm` in Linux. Run the relay tests with `(cd ios && go test -race ./...)`. Each optional network check should exit with code 0.
+
+- `--check-network` checks for HTTP 200 from `https://example.com/`.
+- `--check-packages` uses `apk` to fetch `sysbench` from Alpine and `pip` to download a wheel from PyPI. The check discards both downloads.
+- `--check-udp` queries `example.com` directly via `1.1.1.1:53`, bypassing the VM’s synthetic DNS.
 
 For layout checks, open **Settings → Hosts** on an iPhone with a Dynamic Island. Check that the title and close button sit below the status bar. Rotate with the keyboard open in both **Add host** and the chat composer. The form should scroll to its actions and the send button should stay visible. Dismiss the keyboard and check that the page fills the safe area again.
 

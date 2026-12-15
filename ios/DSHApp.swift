@@ -154,13 +154,23 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKDownloa
                     const network = checkNetwork ? await api.vmExec('curl', [
                         '-sS', '--max-time', '18', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
                     ]) : undefined
+                    // Fetch real artifacts even if the packages are already installed.
+                    const apk = checkPackages ? await api.vmExec('sh', [
+                        '-c', 'timeout 60 apk --no-cache fetch --stdout sysbench >/dev/null'
+                    ]) : undefined
+                    const pip = checkPackages ? await api.vmExec('sh', ['-ec', `
+                        dir=$(mktemp -d)
+                        trap 'rm -r "$dir"' EXIT
+                        pip download --disable-pip-version-check --retries 1 --no-deps --only-binary=:all: -d "$dir" six==1.17.0
+                    `]) : undefined
                     // An explicit resolver bypasses the VM's synthetic DNS answers.
                     const udp = checkUDP ? await api.vmExec('timeout', [
                         '12', 'nslookup', '-type=A', 'example.com', '1.1.1.1'
                     ]) : undefined
                     return JSON.stringify({mounted: true, secure: isSecureContext, storage: storage.backend,
-                        jspi: status.support.jspi, linux: uname.stdout.trim(), exitCode: uname.exitCode, relay, network, udp})
+                        jspi: status.support.jspi, linux: uname.stdout.trim(), exitCode: uname.exitCode, relay, network, apk, pip, udp})
                     """, arguments: ["checkNetwork": CommandLine.arguments.contains("--check-network"),
+                                     "checkPackages": CommandLine.arguments.contains("--check-packages"),
                                      "checkUDP": CommandLine.arguments.contains("--check-udp")],
                         in: nil, contentWorld: .page)
                 print("DSH check", result ?? "No result")
