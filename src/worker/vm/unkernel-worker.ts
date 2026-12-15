@@ -4,8 +4,8 @@
  *
  * Mirrors `vendor/unkernel/js/web/web-worker-entry.ts` and adds the `dsh-routed` NetBackend: a
  * Settings-selected public egress (Wisp, or a Tailscale / EasyTier exit node) plus both mesh nodes as overlays.
- * `dsh-host` may send `dsh-tailscale-port` / `dsh-net-backend` messages at any time (before or after
- * boot) to attach or detach Tailscale and to switch egress without restarting the VM. `fetchRoutes`
+ * The VM also exchanges IP packets over the EasyTier port. Both meshes and the public
+ * egress can change without restarting the VM. `fetchRoutes`
  * keeps plain-HTTP registry mirrors working.
  */
 import { extendDevices, type DeviceContext, type DeviceRegistry } from '#unkernel/core/devices.ts'
@@ -15,6 +15,7 @@ import type { ToWorker } from '#unkernel/core/worker-protocol.ts'
 import { spawnWebCpu, webCpuBlock } from '#unkernel/web/cpu.ts'
 import { webDevices } from '#unkernel/web/devices.ts'
 import { openWebUsbByKey } from '#unkernel/web/usb.ts'
+import { EasyTierTunnel } from './easytier-tunnel.ts'
 import { configureGuestNetwork, guestNetwork } from './guest-network.ts'
 
 interface DshRoutedSpec {
@@ -38,16 +39,19 @@ const scope = globalThis as unknown as {
   addEventListener(type: 'message', fn: (e: MessageEvent<unknown>) => void): void
 }
 
+const tunnel = new EasyTierTunnel()
+
 serveKernel(
   {
     post: (msg, transfer) => scope.postMessage(msg, transfer ?? []),
     listen: (handler) => scope.addEventListener('message', (e) => {
-      if (configureGuestNetwork(e.data)) return
+      if (configureGuestNetwork(e.data, tunnel.attach)) return
       handler(e.data as ToWorker)
     }),
   },
   {
     devices: dshDevices,
+    netTunnel: tunnel,
     spawnCpu: spawnWebCpu,
     whyNoCpus: () => webCpuBlock(),
     openUsb: openWebUsbByKey,

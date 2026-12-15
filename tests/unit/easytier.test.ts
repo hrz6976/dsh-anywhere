@@ -17,6 +17,7 @@ import {
 import { EasyTierWorkerClient } from '../../src/worker/easytier/client.ts'
 import { EasyTierWasmRuntime, supportsEasyTierJspi } from '../../src/worker/easytier/runtime.ts'
 import { createEasyTierNetBackend } from '../../src/worker/vm/easytier-net.ts'
+import { EasyTierTunnel } from '../../src/worker/vm/easytier-tunnel.ts'
 import type { RuntimeWebSocket } from '#easytier-runtime/websocket-host.ts'
 
 describe('EasyTier protocol & config helpers', () => {
@@ -244,6 +245,28 @@ describe('EasyTierWorkerClient & createEasyTierNetBackend', () => {
 })
 
 describe('EasyTier prebuilt WASI WASM core', () => {
+  it.runIf(supportsEasyTierJspi())('publishes the DHCP lease before opening any sockets', async () => {
+    const module = await WebAssembly.compile(gunzipSync(readFileSync('prebuilds/easytier.wasm.gz')))
+    const toml = encodeEasyTierToml({
+      instanceId: crypto.randomUUID(), networkName: 'test', peers: ['ws://relay.invalid/'],
+    })
+    let cidr = ''
+    const rt = new EasyTierWasmRuntime(module, toml, () => ({
+      binaryType: 'arraybuffer', bufferedAmount: 0, send() {}, close() {}, addEventListener() {},
+    }), event => {
+      if (event.kind === 'dhcp_ipv4') cidr = event.message
+    })
+    try {
+      await rt.ready
+      await vi.waitFor(() => expect(isValidIpv4Cidr(cidr)).toBe(true), { timeout: 15_000 })
+      const socket = await rt.bindUdp(0, 2_000)
+      expect(socket.localAddress.ipv4).toBe(cidr.split('/')[0])
+      await socket.close()
+    } finally {
+      await rt.stop()
+    }
+  })
+
   it.runIf(supportsEasyTierJspi())('boots prebuilds/easytier.wasm.gz, dials configured ws peer, and stops cleanly', async () => {
     const gz = readFileSync(resolve(process.cwd(), 'prebuilds/easytier.wasm.gz'))
     const raw = gunzipSync(gz)
@@ -291,6 +314,59 @@ describe('EasyTier prebuilt WASI WASM core', () => {
       await udp.close()
     } finally {
       await rt.stop()
+    }
+  })
+})
+
+describe('EasyTier VM IP tunnel', () => {
+  it('updates routes on DHCP events, transfers packets in both directions and fails closed on disconnect', async () => {
+    const tunnel = new EasyTierTunnel()
+    const { port1, port2 } = new MessageChannel()
+    const client = new EasyTierWorkerClient(port1)
+    const requests: EasyTierRpcRequest[] = []
+    port2.onmessage = ({ data }: MessageEvent<EasyTierRpcRequest>) => {
+      requests.push(data)
+      port2.postMessage({ kind: 'res', id: data.id, ok: true, result: undefined })
+    }
+    const update = (ipv4: string | null, peerCount: number) => {
+      const status: EasyTierStatus = {
+        running: true, phase: 'running', config: {}, error: null, ipv4, peerCount, connections: peerCount,
+      }
+      port2.postMessage({ kind: 'evt', event: 'status', status } satisfies EasyTierWorkerOutbound)
+    }
+    try {
+      tunnel.attach(client)
+      update('10.73.12.7/16', 1)
+      await vi.waitFor(() => expect(tunnel.ipv4).toBe(0x0a490c07))
+      expect(requests[0]?.op).toBe('attachTunnel')
+      expect(tunnel.routesIPv4(0x0a490001)).toBe(true)
+      expect(tunnel.routesIPv4(0x0a4a0001)).toBe(false)
+      expect(tunnel.resolve('my-tailnet-host')).toBeUndefined()
+
+      const packet = new Uint8Array(20)
+      packet.set([0x45, 0, 0, 20])
+      packet.set([10, 73, 0, 1], 16)
+      expect(tunnel.sendPacket(packet.slice())).toBe(true)
+      await vi.waitFor(() => expect(requests[1]).toMatchObject({ op: 'sendPackets', payload: [packet] }))
+      const receive = vi.fn()
+      tunnel.onPacket = receive
+      port2.postMessage({ kind: 'evt', event: 'packets', packets: [packet] } satisfies EasyTierWorkerOutbound)
+      await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(packet))
+
+      update('10.73.12.7/16', 0)
+      await vi.waitFor(() => expect(tunnel.ipv4).toBe(0))
+      expect(tunnel.routesIPv4(0x0a490001)).toBe(true)
+      expect(tunnel.sendPacket(packet)).toBe(false)
+      update('10.74.0.2/24', 1)
+      await vi.waitFor(() => expect(tunnel.ipv4).toBe(0x0a4a0002))
+      expect(tunnel.routesIPv4(0x0a490001)).toBe(false)
+      expect(tunnel.routesIPv4(0x0a4a0001)).toBe(true)
+      tunnel.attach(null)
+      expect(tunnel.ipv4).toBe(0)
+      expect(tunnel.routesIPv4(0x0a4a0001)).toBe(true)
+    } finally {
+      client.close()
+      port2.close()
     }
   })
 })

@@ -137,6 +137,7 @@ Other useful scripts:
 
 ```bash
 npm run dev:edge         # local Cloudflare Workers preview (wrangler dev)
+npm run prebuilds:easytier  # rebuild the patched WASI core after patch:upstream
 npm run typecheck        # TypeScript check
 npm run test:unit        # Vitest unit tests
 npm run test             # Playwright E2E suite (Chrome + WebKit iPhone 13)

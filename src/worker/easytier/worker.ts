@@ -17,6 +17,7 @@ import {
   encodeEasyTierToml,
   isEasyTierAttachPortMessage,
   isValidIpv4Address,
+  isValidIpv4Cidr,
   type EasyTierNodeConfig,
   type EasyTierRpcRequest,
   type EasyTierStartOptions,
@@ -75,6 +76,7 @@ let phase: EasyTierWorkerPhase = supportsEasyTierJspi() ? 'idle' : 'unsupported'
 let connections = 0
 let peerCount = 0
 let activeIpv4: string | null = null
+let tunnelPort: MessagePort | null = null
 let lastError: string | null = supportsEasyTierJspi()
   ? null
   : 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).'
@@ -239,16 +241,9 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
 
   if (runtime && options === undefined) return snapshotStatus()
   const store = await getStore()
-  if (options !== undefined) {
-    currentConfig = await store.setConfig(options)
-  } else {
-    currentConfig = store.getConfig()
-  }
-
-  const toml = encodeEasyTierToml({
-    ...currentConfig,
-    instanceId: store.getInstanceId(),
-  })
+  const config = { ...store.getConfig(), ...options }
+  const toml = encodeEasyTierToml({ ...config, instanceId: store.getInstanceId() })
+  currentConfig = options === undefined ? config : await store.setConfig(config)
 
   if (runtime !== null) {
     await stopNode()
@@ -272,7 +267,11 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
     broadcastStatus()
 
     const created = new EasyTierWasmRuntime(module, toml, undefined, (evt) => {
-      if (evt.kind === 'peer_added') {
+      if (evt.kind === 'dhcp_ipv4') {
+        activeIpv4 = isValidIpv4Cidr(evt.message) ? evt.message : null
+        broadcastStatus()
+      } else if (evt.kind === 'peer_added') {
+        lastError = null
         peerCount += 1
         void refreshHealth()
         broadcastStatus()
@@ -282,16 +281,19 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
         broadcastStatus()
       } else if (evt.kind === 'peer_connection_added' || evt.kind === 'peer_connection_removed') {
         void refreshHealth()
-      } else if (evt.kind === 'connect_error') {
+      } else if (evt.kind === 'connect_error' && peerCount === 0) {
         lastError = evt.message
         broadcastStatus()
       }
       broadcast({ kind: 'evt', event: 'coreEvent', coreKind: evt.kind, message: evt.message })
+    }, (packet) => {
+      if (tunnelPort && packet.length >= 20 && packet[0]! >> 4 === 4) {
+        send(tunnelPort, { kind: 'evt', event: 'packets', packets: [packet] }, [packet.buffer])
+      }
     })
     await created.ready
     runtime = created
     phase = 'running'
-    lastError = null
     const h = await created.health()
     connections = h.connections
     broadcastStatus()
@@ -421,10 +423,6 @@ async function openTcpStream(port: MessagePort, streamId: number, host: string, 
         return
       }
       st.stream = stream
-      if (activeIpv4 === null && stream.localAddress.ipv4) {
-        activeIpv4 = `${stream.localAddress.ipv4}/24`
-        broadcastStatus()
-      }
       send(port, { kind: 'evt', event: 'tcpConnect', streamId })
       void pumpTcpWrites(st)
 
@@ -480,10 +478,6 @@ async function openUdpFlow(port: MessagePort, flowId: number, host: string, remo
     return
   }
   flow.socket = sock
-  if (activeIpv4 === null && sock.localAddress.ipv4) {
-    activeIpv4 = `${sock.localAddress.ipv4}/24`
-    broadcastStatus()
-  }
 
   void (async () => {
     try {
@@ -508,13 +502,23 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
   const streams = ports.get(port)
   if (!streams) throw new Error('Mesh port closed')
   const { activeTcp, activeUdp } = streams
-  if (req.op === 'detach') { ports.detach(port); return }
+  if (req.op === 'detach') {
+    if (port === tunnelPort) tunnelPort = null
+    ports.detach(port)
+    return
+  }
   switch (req.op) {
     case 'createPort': {
       const channel = new MessageChannel()
       attachPort(channel.port2)
       return channel.port1
     }
+    case 'attachTunnel':
+      tunnelPort = port
+      return
+    case 'sendPackets':
+      if (port !== tunnelPort) throw new Error('EasyTier VM tunnel detached')
+      return requireRuntime().sendPackets(req.payload as Uint8Array[])
     case 'getStatus':
       await refreshHealth()
       return snapshotStatus()
@@ -609,6 +613,9 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
 
 function attachPort(port: MessagePort): void {
   ports.attach(port)
+  port.addEventListener('close', () => {
+    if (port === tunnelPort) tunnelPort = null
+  }, { once: true })
   port.addEventListener('message', (event: MessageEvent<EasyTierRpcRequest>) => {
     const req = event.data
     if (!req || typeof req !== 'object' || req.kind !== 'req' || typeof req.id !== 'number') return

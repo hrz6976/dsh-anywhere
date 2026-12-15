@@ -44,6 +44,22 @@ declare module '#unkernel/core/tailscale/bytes.ts' {
   }
 }
 
+declare module '#unkernel/core/net-tunnel.ts' {
+  export class RemoteTunnel {
+    constructor(post: (packets: Uint8Array[]) => void)
+    readonly ipv4: number
+    configure(config: {
+      ipv4: string; claims: string[]; routes: string[]; names: Record<string, string[]>
+      suffixes: string[]; known: boolean; mtu: number
+    }): void
+    routesIPv4(dst: number): boolean
+    resolve(name: string): string[] | null | undefined
+    sendPacket(packet: Uint8Array): boolean
+    deliver(packets: Uint8Array[]): void
+    onPacket: ((packet: Uint8Array) => void) | null
+  }
+}
+
 declare module '#unkernel/core/worker-serve.ts' {
   import type { DeviceRegistry } from '#unkernel/core/devices.ts'
   import type { ToWorker } from '#unkernel/core/worker-protocol.ts'
@@ -54,6 +70,7 @@ declare module '#unkernel/core/worker-serve.ts' {
     },
     options: {
       devices: DeviceRegistry
+      netTunnel?: import('#unkernel/core/net-tunnel.ts').RemoteTunnel
       spawnCpu?: unknown
       whyNoCpus?: () => unknown
       openUsb?: unknown

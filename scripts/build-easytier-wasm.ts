@@ -7,8 +7,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -42,6 +41,7 @@ execFileSync(
     'build',
     '-p', 'easytier-core',
     '--release',
+    '--locked',
     '--target', 'wasm32-wasip1',
     '--no-default-features',
     '--features', FEATURES,
@@ -54,7 +54,7 @@ if (!existsSync(rawWasmPath)) {
   throw new Error(`Expected built WASM at ${rawWasmPath}`)
 }
 
-const tmpDir = mkdtempSync(join(tmpdir(), 'dsh-easytier-wasm-'))
+const tmpDir = mkdtempSync(join(PREBUILDS_DIR, '.easytier-'))
 try {
   const optWasmPath = join(tmpDir, 'easytier_core.opt.wasm')
   console.log('[build-easytier-wasm] running wasm-opt -Oz...')
@@ -76,7 +76,10 @@ try {
   const optBytes = readFileSync(optWasmPath)
   const gzBytes = gzipSync(optBytes, { level: 9 })
   const outGzPath = join(PREBUILDS_DIR, 'easytier.wasm.gz')
-  writeFileSync(outGzPath, gzBytes)
+  // The existing asset may be hard-linked into a content-addressed build.
+  const tmpGzPath = join(tmpDir, 'easytier.wasm.gz')
+  writeFileSync(tmpGzPath, gzBytes)
+  renameSync(tmpGzPath, outGzPath)
   const sha256 = createHash('sha256').update(gzBytes).digest('hex')
 
   console.log(

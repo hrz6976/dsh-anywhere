@@ -151,6 +151,14 @@ export class EasyTierWorkerClient {
     for (const listener of this.listeners) listener(msg)
   }
 
+  attachTunnel(): Promise<void> {
+    return this.call('attachTunnel')
+  }
+
+  sendPackets(packets: Uint8Array[]): Promise<void> {
+    return this.call('sendPackets', packets, packets.map(packet => packet.buffer as ArrayBuffer))
+  }
+
   getStatus(): Promise<EasyTierStatus> {
     return this.call<EasyTierStatus>('getStatus').then((s) => {
       this.lastStatus = s

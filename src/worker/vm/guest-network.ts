@@ -85,12 +85,15 @@ const easytierOverlay: Overlay = {
 }
 
 /** Linux and Edge each run this router in their own worker. */
-export function configureGuestNetwork(data: unknown): boolean {
+export function configureGuestNetwork(data: unknown, attachTunnel?: (client: EasyTierWorkerClient | null) => void): boolean {
   if (!data || typeof data !== 'object' || !('t' in data)) return false
   const msg = data as GuestTailscalePortMessage | GuestEasyTierPortMessage | GuestNetBackendMessage
   switch (msg.t) {
     case 'dsh-tailscale-port': setTailscalePort(msg.port); return true
-    case 'dsh-easytier-port': setEasyTierPort(msg.port); return true
+    case 'dsh-easytier-port':
+      setEasyTierPort(msg.port)
+      attachTunnel?.(easytier?.client ?? null)
+      return true
     case 'dsh-net-backend':
       savedCidr = msg.cidr
       if (egressKind !== msg.backend || wispUrl !== msg.wispUrl) {

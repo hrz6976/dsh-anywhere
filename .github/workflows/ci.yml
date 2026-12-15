@@ -52,10 +52,11 @@ jobs:
           package_json_file: vendor/deepseek-harness/package.json
           dest: ${{ runner.temp }}/setup-pnpm
 
+      - run: npm run patch:upstream
+
       - name: Build upstream
         if: steps.upstream-cache.outputs.cache-hit != 'true'
         run: |
-          npm run patch:upstream
           cd vendor/deepseek-harness
           pnpm install --frozen-lockfile
           pnpm run build:artifacts

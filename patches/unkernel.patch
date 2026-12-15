@@ -1,0 +1,22 @@
+diff --git a/js/core/worker-serve.ts b/js/core/worker-serve.ts
+index 875148c..a7e0c70 100644
+--- a/js/core/worker-serve.ts
++++ b/js/core/worker-serve.ts
+@@ -56,6 +56,8 @@ export interface ServeKernelOptions {
+ 	readFile?: Platform["readFile"];
+ 	/** The device kinds the worker builds from specs (the binding's registry). */
+ 	devices?: DeviceRegistry;
++	/** A packet tunnel hosted in this worker, when the owner supplies none. */
++	netTunnel?: import("./net.ts").NetTunnel;
+ 	/** Starts the threads of an SMP kernel's other CPUs (Platform.spawnCpu), from this worker. */
+ 	spawnCpu?: Platform["spawnCpu"];
+ 	/** Why spawnCpu cannot work in this worker (Platform.whyNoCpus). */
+@@ -443,7 +445,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
+ 				disks: spec.disks,
+ 				distro: spec.distro,
+ 				net: spec.net,
+-				netTunnel: tunnel,
++				netTunnel: tunnel ?? options.netTunnel,
+ 				onDiskError: (index, err) => {
+ 					const e = err as Error | undefined;
+ 					post({ t: "disk-error", index, error: { name: e?.name ?? "Error", message: e?.message ?? String(err), stack: e?.stack } });

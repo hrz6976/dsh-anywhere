@@ -57,6 +57,7 @@ export type EasyTierRpcResponse =
   | { readonly kind: 'res'; readonly id: number; readonly ok: false; readonly error: string }
 
 export type EasyTierWorkerEvent =
+  | { readonly kind: 'evt'; readonly event: 'packets'; readonly packets: Uint8Array[] }
   | { readonly kind: 'evt'; readonly event: 'status'; readonly status: EasyTierStatus }
   | { readonly kind: 'evt'; readonly event: 'coreEvent'; readonly coreKind: string; readonly message: string }
   | { readonly kind: 'evt'; readonly event: 'wasmProgress'; readonly loaded: number; readonly total: number }

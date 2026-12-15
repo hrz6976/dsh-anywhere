@@ -2,8 +2,8 @@
  * Browser WASM runtime wrapper for `easytier-core` (`prebuilds/easytier.wasm.gz`).
  *
  * Reuses upstream's `WasiClock`, `WasiPreview1`, and `WebSocketHost` shims from
- * `vendor/easytier/easytier-js/runtime/src` with zero upstream patches, and drives
- * both the TCP and UDP smoltcp data-plane exports (ABI v4).
+ * `vendor/easytier/easytier-js/runtime/src` and drives both the VM packet tunnel
+ * and the TCP and UDP smoltcp data-plane exports (ABI v4).
  */
 import { WasiClock } from '#easytier-runtime/wasi-clock.ts'
 import { WasiPreview1 } from '#easytier-runtime/wasi-preview1.ts'
@@ -68,6 +68,7 @@ interface CoreExports {
   easytier_instance_create: WasmCallable
   easytier_instance_start: WasmCallable
   easytier_instance_stop: WasmCallable
+  easytier_instance_send_packet: WasmCallable
   easytier_instance_drive: WasmCallable
   easytier_instance_notify_completions: WasmCallable
   easytier_instance_state: WasmCallable
@@ -105,6 +106,7 @@ interface PromisingExports {
   instanceCreate: PromisingExport
   instanceStart: PromisingExport
   instanceStop: PromisingExport
+  instanceSendPacket: PromisingExport
   instanceDrive: PromisingExport
   notifyCompletions: PromisingExport
   instanceState: PromisingExport
@@ -301,10 +303,29 @@ export class EasyTierWasmRuntime {
     private readonly tomlConfig: string,
     outboundWebSocketFactory: (url: string) => RuntimeWebSocket = url => new WebSocket(url) as unknown as RuntimeWebSocket,
     onEvent?: (event: EasyTierCoreEvent) => void,
+    private readonly onPacket?: (packet: Uint8Array<ArrayBuffer>) => void,
   ) {
     this.host = new WebSocketHost(outboundWebSocketFactory, onEvent)
     this.ready = this.enqueue(() => this.initialize())
     this.host.setWakeGuest(() => { this.requestHostCompletion() })
+  }
+
+  async sendPackets(packets: Uint8Array[]): Promise<void> {
+    await this.ready
+    await this.enqueue(async () => {
+      this.requireRunning()
+      for (const packet of packets) {
+        const ptr = await this.copyIntoGuest(packet)
+        try {
+          const status = await this.call('instanceSendPacket', [this.instanceHandle, ptr, packet.byteLength])
+          await this.requireSuccess(Number(status), 'send IP packet')
+        } finally {
+          await this.call('bufferFree', [ptr])
+        }
+      }
+      await this.driveUntilIdle()
+      this.armNextDrive()
+    })
   }
 
   async health(): Promise<EasyTierRuntimeHealth> {
@@ -701,7 +722,15 @@ export class EasyTierWasmRuntime {
     const wasi = new WasiPreview1(clock)
     instance = new WebAssembly.Instance(this.module, {
       wasi_snapshot_preview1: wasi.imports,
-      easytier_host: this.host.imports,
+      easytier_host: {
+        ...this.host.imports,
+        // Upstream's WebSocket-only host acknowledges and discards IP packets.
+        try_packet_write: (handle: bigint, ptr: number, size: number) => {
+          if (handle !== PACKET_SINK_HANDLE) return -3 // HOST_INVALID
+          this.onPacket?.(this.readGuest(ptr, size))
+          return 0
+        },
+      },
     })
     const raw = instance.exports as unknown as CoreExports
     this.memory = raw.memory
@@ -932,6 +961,7 @@ export class EasyTierWasmRuntime {
       instanceCreate: w(raw.easytier_instance_create),
       instanceStart: w(raw.easytier_instance_start),
       instanceStop: w(raw.easytier_instance_stop),
+      instanceSendPacket: w(raw.easytier_instance_send_packet),
       instanceDrive: w(raw.easytier_instance_drive),
       notifyCompletions: w(raw.easytier_instance_notify_completions),
       instanceState: w(raw.easytier_instance_state),
@@ -975,7 +1005,7 @@ export class EasyTierWasmRuntime {
     return ptr
   }
 
-  private readGuest(ptr: number, length: number): Uint8Array {
+  private readGuest(ptr: number, length: number): Uint8Array<ArrayBuffer> {
     return new Uint8Array(this.requireMemory().buffer, ptr, length).slice()
   }
 
