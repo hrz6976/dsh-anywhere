@@ -3,6 +3,9 @@ import type { Process, Sandbox } from '@wasmer/sdk/browser'
 import type initWasmer from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
 import type { WasmerCore } from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
 import { installHostFileSystemWorkerBridge } from '../../../../node_modules/@wasmer/sdk/dist/host-filesystem.js'
+import { installWispNetworkGlobals } from '../../../../node_modules/@wasmer/sdk/dist/wisp-network.js'
+import { EdgeNetwork } from './network.ts'
+import { configureGuestNetwork, guestNetwork } from '../../vm/guest-network.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 installHostFileSystemWorkerBridge()
@@ -105,8 +108,17 @@ async function createSandbox(launch: EdgeLaunch, client: Sandbox['wasmer'], sdk:
     const url = new URL('./ptc.mjs' + self.location.search, self.location.href)
     builder.file('ptc.mjs', await read(url.href))
   }
-  builder.network('disabled')
-  return new sdk.Sandbox(client, await builder.start())
+  const network = launch.command === 'ptc' ? undefined : new EdgeNetwork(guestNetwork())
+  if (network) {
+    installWispNetworkGlobals()
+    builder.networkWisp(network)
+  } else builder.network('disabled')
+  try {
+    return new sdk.Sandbox(client, await builder.start(), undefined, network)
+  } catch (error) {
+    network?.close()
+    throw error
+  }
 }
 
 let proc: Process | undefined
@@ -137,6 +149,7 @@ async function run(sandbox: Sandbox, req: EdgeLaunch) {
 
 const failed = (error: unknown) => send({ type: 'error', message: String(error) })
 self.onmessage = ({ data }: MessageEvent<EdgeRequest>) => {
+  if (configureGuestNetwork(data)) return
   if (data.type === 'launch') {
     void launch(data).then(code => send({ type: 'exit', code }), failed)
   } else if (data.type === 'kill') {

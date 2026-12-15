@@ -36,6 +36,14 @@ declare module '#unkernel/core/net-wisp.ts' {
   export { wispBackend } from 'unkernel/web'
 }
 
+declare module '#unkernel/core/tailscale/bytes.ts' {
+  export class ChunkQueue {
+    readonly length: number
+    push(chunk: Uint8Array): void
+    take(n: number): Uint8Array
+  }
+}
+
 declare module '#unkernel/core/worker-serve.ts' {
   import type { DeviceRegistry } from '#unkernel/core/devices.ts'
   import type { ToWorker } from '#unkernel/core/worker-protocol.ts'

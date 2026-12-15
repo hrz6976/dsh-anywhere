@@ -29,6 +29,7 @@ export function configureWispOptions() {
   configured = true
   logging.set_level(logging.WARN)
   Object.assign(wisp.options, {
+    dns_method: 'lookup',
     allow_private_ips: false,
     allow_loopback_ips: false,
     allow_udp_streams: false,

@@ -102,6 +102,7 @@ describe('wisp-fetch adaptive direct-first + epoxy-tls Wisp fallback', () => {
     upstreamPort = (upstreamServer.address() as AddressInfo).port
 
     configureWispOptions()
+    expect(wispServer.options.dns_method).toBe('lookup')
     // Route synthetic `*.example.test` hostnames in this isolated Node unit test to `upstreamServer` on 127.0.0.1.
     wispServer.options.allow_loopback_ips = true
     wispServer.options.dns_method = async () => '127.0.0.1'

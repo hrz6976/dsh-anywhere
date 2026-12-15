@@ -52,13 +52,17 @@ export async function startMockRemoteHost(): Promise<{ info: MockRemoteHostInfo;
   }
 }
 
-export async function startLoopbackWispServer(): Promise<{ url: string; readonly connections: number; close: () => Promise<void> }> {
+export async function startLoopbackWispServer(testHostname?: string): Promise<{ url: string; readonly connections: number; close: () => Promise<void> }> {
   logging.set_level(logging.ERROR)
   Object.assign(wisp.options, {
     allow_private_ips: true,
     allow_loopback_ips: true,
     allow_udp_streams: false,
     allow_tcp_streams: true,
+    dns_method: testHostname ? (name: string) => {
+      if (name !== testHostname) throw Error('Unexpected test destination ' + name)
+      return '127.0.0.1'
+    } : 'lookup',
     wisp_version: 1,
   })
   const srv: Server = createServer((_req, res) => {

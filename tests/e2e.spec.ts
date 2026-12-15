@@ -10,6 +10,8 @@ import { sshCommand } from '../src/shared/ssh-workspace.ts'
 import type { EdgeLaunch, EdgeResponse } from '../src/worker/modules/edge/protocol.ts'
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
+import { packTar } from '../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -429,6 +431,63 @@ test('kwbox installs local dependencies and runs their scripts and bin entries o
   `], { cwd: '/workspaces/default' }))
   expect(result.exitCode, result.stdout + result.stderr).toBe(0)
   expect(result.stdout).toContain('cli-ok')
+})
+
+test('kwbox routes Node fetch, npm, pnpm and npx through the configured Wisp relay', async ({ page }) => {
+  test.setTimeout(140_000)
+  // This name resolves only at the test relay. No CORS headers or public registry access.
+  const hostname = 'registry.kwbox.test'
+  const relay = await startLoopbackWispServer(hostname)
+  const pkg = { name: 'kwbox-demo', version: '1.0.0', bin: { 'kwbox-demo': 'bin.cjs' } }
+  const archive = gzipSync(packTar({
+    'package/package.json': Buffer.from(JSON.stringify(pkg)),
+    'package/bin.cjs': Buffer.from('#!/usr/bin/env node\nconsole.log(require("./index.js"))\n'),
+    'package/index.js': Buffer.from('module.exports = "registry-ok"'),
+  }))
+  let registry = ''
+  let downloads = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/kwbox-demo.tgz') {
+      downloads++
+      res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(archive)
+    } else if (req.url === '/kwbox-demo') {
+      const dist = { tarball: registry + 'kwbox-demo.tgz', integrity: 'sha512-' + createHash('sha512').update(archive).digest('base64') }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        name: pkg.name, 'dist-tags': { latest: pkg.version }, versions: { [pkg.version]: { ...pkg, dist } },
+      }))
+    } else res.writeHead(404).end()
+  })
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('Missing registry address')
+    registry = 'http://' + hostname + ':' + address.port + '/'
+    await page.goto('/')
+    await page.locator('[data-composer-input]').waitFor()
+    const result = await page.evaluate(async ({ wispUrl, registry }) => {
+      const api = (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__
+      await api.setPreferences({ wispUrl })
+      return api.vmExec('bash', ['-ec', `
+        export npm_config_registry=${registry} npm_config_fetch_retries=0 npm_config_fund=false npm_config_audit=false
+        node -e 'fetch(process.env.npm_config_registry+"kwbox-demo").then(r=>r.json()).then(x=>console.log(x.name))'
+        mkdir npm-project pnpm-project
+        echo '{"name":"test","version":"1.0.0"}' > npm-project/package.json
+        cp npm-project/package.json pnpm-project/
+        (cd npm-project && npm install kwbox-demo && cat node_modules/kwbox-demo/index.js)
+        (cd pnpm-project && pnpm add kwbox-demo && node -p 'require("kwbox-demo")')
+        npx --yes kwbox-demo
+      `], { cwd: '/workspaces/default' })
+    }, { wispUrl: relay.url, registry })
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0)
+    expect(result.stdout).toContain('kwbox-demo')
+    expect(result.stdout.match(/registry-ok/g)).toHaveLength(3)
+    expect(downloads).toBeGreaterThanOrEqual(2)
+    expect(relay.connections).toBeGreaterThanOrEqual(4)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+    await relay.close()
+  }
 })
 
 test('upload', async ({ page }) => {

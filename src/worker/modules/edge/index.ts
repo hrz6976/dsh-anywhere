@@ -1,5 +1,6 @@
 import { resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
 import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../../opfs-vfs.ts'
+import { attachGuestNetwork } from '../../vm/network-host.ts'
 import { edgeMounts, EdgeStorage } from './storage.ts'
 import { prepareProfilePnpm } from './plugins.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
@@ -29,12 +30,14 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
   const stdout = pipe(), stderr = pipe()
   const done = Promise.withResolvers<Exit>()
   const worker = new Worker(new URL('./edge-worker.js' + self.location.search, self.location.href), { type: 'module' })
+  const detach = command === 'ptc' ? undefined : attachGuestNetwork(worker)
   const send = (message: EdgeRequest) => worker.postMessage(message)
   let stopped = false
   let finish: Awaited<ReturnType<typeof prepareProfilePnpm>>
   function stop(outcome: Exit | Error) {
     if (stopped) return
     stopped = true
+    detach?.()
     worker.terminate()
     storage.close()
     stdout.output.close()

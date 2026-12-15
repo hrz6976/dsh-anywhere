@@ -31,15 +31,7 @@ import { createTailscaleCommands } from './tailscale-command.ts'
 import { cachedVmAsset, loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
-import type {
-  UnkernelEasyTierPortMessage,
-  UnkernelNetBackendMessage,
-  UnkernelTailscalePortMessage,
-  VmNetworkBackend,
-} from './unkernel-worker.ts'
-import type { TailscaleWorkerClient } from '../tailscale/client.ts'
-import type { EasyTierWorkerClient } from '../easytier/client.ts'
-import { getEffectiveWispUrl, getHostPreferences } from '../preferences.ts'
+import { attachGuestNetwork, vmTailscaleClient } from './network-host.ts'
 
 export const DATA_DISK_NAME = 'dsh-data'
 export const DATA_DISK_VERSION = 'v1'
@@ -52,47 +44,7 @@ export function setVmMemoryMiB(value: number): void {
 
 let store: OpfsVfs | undefined
 let imageStore: MemoryVfs | undefined
-let vmTailscale: TailscaleWorkerClient | null = null
-let vmEasyTier: EasyTierWorkerClient | null = null
-let kernelWorker: Worker | null = null
 const imageReady = Promise.withResolvers<MemoryVfs>()
-
-/**
- * Share the Tailscale node with the VM. The kernel worker routes tailnet traffic to it; everything
- * else follows the Settings-selected backend. Attaching never restarts the VM: a running kernel
- * worker receives a fresh port immediately.
- */
-export function setVmTailscaleClient(client: TailscaleWorkerClient | null): void {
-  vmTailscale = client
-  if (kernelWorker !== null) void sendTailscalePort(kernelWorker)
-}
-
-async function sendTailscalePort(w: Worker): Promise<void> {
-  const port = vmTailscale !== null ? await vmTailscale.createPort().catch(() => null) : null
-  const msg: UnkernelTailscalePortMessage = { t: 'dsh-tailscale-port', port }
-  w.postMessage(msg, port !== null ? [port] : [])
-}
-
-/** Share the EasyTier mesh node with the VM without restarting it. */
-export function setVmEasyTierClient(client: EasyTierWorkerClient | null): void {
-  vmEasyTier = client
-  if (kernelWorker !== null) void sendEasyTierPort(kernelWorker)
-}
-
-async function sendEasyTierPort(w: Worker): Promise<void> {
-  const port = vmEasyTier !== null ? await vmEasyTier.createPort().catch(() => null) : null
-  const msg: UnkernelEasyTierPortMessage = { t: 'dsh-easytier-port', port }
-  w.postMessage(msg, port !== null ? [port] : [])
-}
-
-/** Point the VM's public egress at Wisp, Tailscale, or EasyTier without restarting it. */
-let storedCidr: string | null = null
-export function setVmNetworkBackend(backend: VmNetworkBackend, cidr: string | null = storedCidr): void {
-  storedCidr = cidr
-  if (kernelWorker === null) return
-  const msg: UnkernelNetBackendMessage = { t: 'dsh-net-backend', backend, wispUrl: getEffectiveWispUrl(), cidr }
-  kernelWorker.postMessage(msg)
-}
 
 export function setVmStore(vfs: OpfsVfs): void {
   store = vfs
@@ -285,14 +237,10 @@ export async function getVmStatus(): Promise<VmSupportStatus> {
 }
 
 function buildNetSpec(): NetSpec {
-  const wispUrl = getEffectiveWispUrl()
-  const backend: VmNetworkBackend = getHostPreferences().networkBackend
   return {
     kind: 'net',
     backend: {
       kind: 'dsh-routed',
-      backend,
-      wispServers: wispUrl === '' ? [] : [wispUrl],
       routes: DIRECT_HTTP_ROUTES,
     } as unknown as NetSpec['backend'],
   }
@@ -302,10 +250,7 @@ function spawnDshUnkernelWorker(): WorkerEndpoint {
   const buildQuery = new URL(import.meta.url).search
   const workerUrl = new URL(`./unkernel-worker.js${buildQuery}`, import.meta.url)
   const w = new Worker(workerUrl, { type: 'module', name: 'unkernel' })
-  kernelWorker = w
-  if (vmTailscale !== null) void sendTailscalePort(w)
-  if (vmEasyTier !== null) void sendEasyTierPort(w)
-  setVmNetworkBackend(getHostPreferences().networkBackend)
+  const detach = attachGuestNetwork(w)
   return {
     post: (msg, transfer) => { w.postMessage(msg, transfer ?? []) },
     listen(h) {
@@ -317,7 +262,7 @@ function spawnDshUnkernelWorker(): WorkerEndpoint {
       })
     },
     terminate: () => {
-      if (kernelWorker === w) kernelWorker = null
+      detach()
       w.terminate()
     },
   }
@@ -413,7 +358,7 @@ async function bootOnce(): Promise<RunningVm> {
               dropCaches,
               getWasmUrl: () => resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase),
             }),
-            ...createTailscaleCommands({ getClient: () => vmTailscale }),
+            ...createTailscaleCommands({ getClient: vmTailscaleClient }),
           },
           ...(net !== undefined ? { net } : {}),
           log: (line) => { console.info(`[unkernel] ${line}`) },
