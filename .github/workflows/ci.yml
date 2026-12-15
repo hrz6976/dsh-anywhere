@@ -78,6 +78,9 @@ jobs:
         env:
           DSH_DISTROS_BASE: ${{ vars.DSH_DISTROS_BASE || '/_pkg' }}
 
+      # Unit tests import the patched Harness sources and their pnpm dependencies.
+      - run: npm run test:unit
+
       # Large immutable prebuilds and npm WASM payloads are already present in git/node_modules
       # on every runner and are re-linked by `scripts/link-dist-assets.mjs` after download.
       - uses: actions/upload-artifact@v7.0.1
@@ -126,7 +129,6 @@ jobs:
           path: dist
       - run: node scripts/link-dist-assets.mjs
       - run: (cd go/remote-core && go test -race ./...) && (cd go/ssh && go test -race ./...)
-      - run: npm run test:unit
       - run: npm run test:cloudflare
 
   e2e:
