@@ -1,6 +1,6 @@
 /**
  * Layer 1/2 Browser E2E verification for:
- * 1. Single-core, zero-`SharedArrayBuffer` (`window.crossOriginIsolated === false`) execution.
+ * 1. Cross-origin isolation and shared memory availability on cold boot.
  * 2. On-demand native Python packages: cold boot + core coding-agent tools (`git`, `rg`, `jq`, `bwrap`)
  *    make zero requests to Python packages and zero requests
  *    to R2 assets or ephemeral sub-Worker bundles.
@@ -14,8 +14,6 @@ import { join } from 'node:path'
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test'
 
 interface BridgeBrowserWindow {
-  crossOriginIsolated: boolean
-  performance: Performance & { memory?: { usedJSHeapSize: number } }
   __DSH_BROWSER__: {
     vmStatus(): Promise<{ support: { ok: boolean; problems: string[] } }>
     vmExec(
@@ -58,7 +56,7 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
   },
 })
 
-test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-demand WASM bridges succeed end-to-end', async ({ page, browserName }) => {
+test('Layer 1/2: isolated cold boot keeps Python/FFmpeg/Office lazy, and on-demand WASM bridges succeed end-to-end', async ({ page, browserName }) => {
   test.setTimeout(150_000)
 
   let pythonRequests = 0
@@ -82,8 +80,7 @@ test('Layer 1/2: zero-SAB cold boot keeps Python/FFmpeg/Office lazy, and on-dema
   await page.goto('/')
   await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
 
-  const crossOriginIsolated = await page.evaluate(() => (globalThis as unknown as BridgeBrowserWindow).crossOriginIsolated)
-  expect(crossOriginIsolated).toBe(false)
+  expect(await page.evaluate(() => crossOriginIsolated && typeof SharedArrayBuffer === 'function')).toBe(true)
 
   const status = await page.evaluate(() => (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmStatus())
   test.skip(!status.support.ok, `${browserName} lacks Wasm JSPI support`)

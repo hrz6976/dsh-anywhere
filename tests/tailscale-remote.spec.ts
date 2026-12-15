@@ -1,5 +1,6 @@
 import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
+import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
 test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
@@ -12,7 +13,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const workers: string[] = []
     page.on('worker', worker => workers.push(new URL(worker.url()).pathname))
     // Count node creation without contacting Tailscale's control plane.
-    await page.route('**/tailscale-worker.js*', route => route.fulfill({ contentType: 'text/javascript', body: `
+    await page.route('**/tailscale-worker.js*', route => route.fulfill({ headers: ISOLATION_HEADERS, contentType: 'text/javascript', body: `
       self.onmessage = ({ data: { port } }) => {
         port.onmessage = ({ data }) => port.postMessage({ kind: 'res', id: data.id, ok: true, result: { ok: true } })
       }
