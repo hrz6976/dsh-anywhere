@@ -43,7 +43,7 @@ export function createMeshPlugins(base: URL, host: ReturnType<typeof createBrows
       setMeshStopped('tailscale', false)
       setMeshStopped('easytier', false)
       rememberSubnet(null)
-      if (active.tailscale?.client) await active.tailscale.client.resetState()
+      if (active.tailscale?.client) await active.tailscale.reset()
       else await deleteNode(TAILSCALE_DB_NAME)
       if (active.easytier?.client) await active.easytier.client.resetState()
       else await deleteNode(EASYTIER_DB_NAME)

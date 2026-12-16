@@ -34,7 +34,11 @@ export function createTailscaleNode(url: URL, attach: (port: MessagePort | null)
     async logout() {
       node.signal.throwIfAborted()
       setMeshStopped('tailscale', true)
-      return await node.client?.logout() ?? { ok: true }
+      const client = node.client
+      if (!client) return { ok: true } as const
+      const result = await client.logout()
+      if (client === node.client) node.disconnect()
+      return result
     },
     setPrefs: async (prefs: { exitNodeId?: string; routeAll?: boolean }) => (await node.ready()).setPrefs(prefs),
     onEvent(listener: (evt: TailscaleWorkerEvent) => void) {
@@ -44,6 +48,12 @@ export function createTailscaleNode(url: URL, attach: (port: MessagePort | null)
   }
   return Object.assign(node, {
     api,
+    async reset() {
+      const client = node.client
+      if (!client) return
+      await client.resetState()
+      if (client === node.client) node.disconnect()
+    },
     async restore() {
       if (await savedNode('tailscale') && !meshStopped('tailscale') && !node.signal.aborted && !node.client) {
         await api.start()

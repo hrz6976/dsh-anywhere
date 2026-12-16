@@ -345,16 +345,6 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       requireNode().login()
       return { ok: true }
 
-    case 'logout': {
-      if (node !== null) {
-        await node.logout()
-      }
-      authUrl = null
-      netMap = null
-      broadcastStatus()
-      return { ok: true }
-    }
-
     case 'setConfig': {
       const patch = (req.payload ?? {}) as Partial<TailscaleNodeConfig>
       currentConfig = await store.setConfig(patch)
@@ -386,15 +376,21 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       await store.flush()
       return { flushed: true }
 
+    case 'logout':
     case 'resetState': {
+      const reset = req.op === 'resetState'
       for (const client of ports.values()) closeStreams(client)
       if (node !== null) {
-        try { await node.logout() } catch { /* best-effort logout */ }
+        try { await node.logout() } catch (error) { if (!reset) throw error }
         node.close()
         node = null
       }
-      await store.clearAll()
-      currentConfig = {}
+      if (reset) {
+        await store.clearAll()
+        currentConfig = {}
+      } else {
+        await store.flush()
+      }
       ipnState = 'NoState'
       netMap = null
       authUrl = null
@@ -402,7 +398,7 @@ async function handleRequest(port: MessagePort, req: TailscaleRpcRequest): Promi
       phase = 'idle'
       releaseLock?.()
       broadcastStatus()
-      return { reset: true }
+      return reset ? { reset: true } : { ok: true }
     }
 
     case 'httpFetch': {

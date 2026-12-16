@@ -8,7 +8,7 @@ export function meshWorker<C extends MeshClient>(
   url: URL, name: string, connect: (worker: Worker) => C,
   makePort: (worker: Worker) => MessagePort, attach: (port: MessagePort | null) => Promise<unknown>,
 ) {
-  const lifetime = new AbortController()
+  let lifetime = new AbortController()
   let worker: Worker | undefined
   let client: C | undefined
   let attached: Promise<unknown> | undefined
@@ -17,30 +17,40 @@ export function meshWorker<C extends MeshClient>(
     if (!worker) throw new Error(`${name} is offline`)
     return makePort(worker)
   }
+  function close() {
+    client?.close()
+    worker?.terminate()
+    worker = client = attached = undefined
+  }
   return {
-    signal: lifetime.signal,
+    get signal() { return lifetime.signal },
     port,
     get client() { return client },
     async ready() {
-      lifetime.signal.throwIfAborted()
+      const { signal } = lifetime
+      signal.throwIfAborted()
       if (!client) {
         worker = new Worker(url, { type: 'module', name })
         client = connect(worker)
       }
-      attached ??= attach(port()).catch(error => { attached = undefined; throw error })
+      attached ??= attach(port()).catch(error => { if (!signal.aborted) attached = undefined; throw error })
       await attached
-      lifetime.signal.throwIfAborted()
+      signal.throwIfAborted()
       return client
+    },
+    // A successful logout/reset has already persisted state. Retire its SSH
+    // connections without disabling the plugin for the next sign-in.
+    disconnect() {
+      if (lifetime.signal.aborted || !worker) return
+      lifetime.abort()
+      void attach(null).catch(console.error)
+      close()
+      lifetime = new AbortController()
     },
     dispose() {
       lifetime.abort()
       if (!client || !worker) return
       void attach(null).catch(console.error)
-      const close = () => {
-        client?.close()
-        worker?.terminate()
-        worker = client = undefined
-      }
       // A wedged WASM runtime must not keep the node alive after removal.
       const timer = setTimeout(close, 1000)
       void client.flush().catch(console.error).finally(() => { clearTimeout(timer); close() })
