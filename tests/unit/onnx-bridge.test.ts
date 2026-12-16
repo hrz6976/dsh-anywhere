@@ -283,3 +283,17 @@ print("PY_ORT_OK")
     expect(isOnnxWorkerAlive()).toBe(false)
   }, 60_000)
 })
+
+it('releases the ONNX bootstrap binary after initialization and reuses the runtime', async () => {
+  const ort = await import('onnxruntime-web/jspi')
+  const { runOnnxInWorker } = await import('../../src/worker/modules/onnx/runner.ts')
+  const inspect = (key: string, bytes?: Uint8Array) => runOnnxInWorker({
+    op: 'inspect', provider: 'wasm', wasmUrl: WASM_URL, model: { key, bytes },
+  })
+  expect(await inspect('add')).toMatchObject({ modelMissing: true })
+  expect(ort.env.wasm.wasmBinary === undefined).toBe(true)
+  expect(await inspect('add', buildBinaryOnnxModel())).toMatchObject({ ok: true })
+  expect(ort.env.wasm.wasmBinary === undefined).toBe(true)
+  expect(await inspect('add')).toMatchObject({ ok: true })
+  expect(await inspect('sub', buildBinaryOnnxModel('Sub'))).toMatchObject({ ok: true })
+})

@@ -152,6 +152,7 @@ async function getSession(model: OnnxModelRef, choice: OnnxProviderChoice): Prom
     executionProviders: providers,
     ...(model.externalData?.length ? { externalData: [...model.externalData] } : {}),
   })
+  ort.env.wasm.wasmBinary = undefined
   lastSession = { key, provider: providers[0]!, session }
   return lastSession
 }
@@ -207,7 +208,7 @@ export async function runOnnxInWorker(
       }
     }
 
-    await initWasm(req.wasmUrl, onProgress)
+    if (req.model.bytes !== undefined) await initWasm(req.wasmUrl, onProgress)
     const cached = await getSession(req.model, req.provider)
     if (cached === null) return { ok: false, modelMissing: true }
     const { session, provider } = cached
