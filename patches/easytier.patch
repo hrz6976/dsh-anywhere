@@ -1,3 +1,20 @@
+diff --git a/easytier-core/src/instance/config.rs b/easytier-core/src/instance/config.rs
+index 8f7d90a..ab4374b 100644
+--- a/easytier-core/src/instance/config.rs
++++ b/easytier-core/src/instance/config.rs
+@@ -282,7 +282,11 @@ impl CoreInstanceConfig {
+         let peer = PortablePeerManagerConfig {
+             snapshot: peer_snapshot,
+             route_algo: RouteAlgoType::Ospf,
+-            exit_nodes: if host.ignore_unsupported_config && !host.proxy_enabled {
++            // Outbound-only clients can use a remote exit without serving as a proxy.
++            exit_nodes: if host.ignore_unsupported_config
++                && !host.proxy_enabled
++                && host.connectivity != CoreConnectivityMode::OutboundOnly
++            {
+                 Vec::new()
+             } else {
+                 config.get_exit_nodes()
 diff --git a/easytier-core/src/wasi/adapter/event.rs b/easytier-core/src/wasi/adapter/event.rs
 index 8b5c139..8d63f59 100644
 --- a/easytier-core/src/wasi/adapter/event.rs
