@@ -56,6 +56,18 @@ export class LocalMounts implements Fs {
     this.revision++
   }
 
+  list() {
+    return [...this.mounts.values()].map(({ alias, writable }) => ({ path: '/mnt/' + alias, writable }))
+  }
+
+  // File versions must not survive alias reuse, even if size and time coincide.
+  identity(path: string) {
+    const key = (this.mounts.get(path.split('/')[1])?.id ?? '') + path
+    let hash = 2166136261
+    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619)
+    return hash >>> 0
+  }
+
   private check(mount: LocalMount) {
     if (this.mounts.get(mount.alias) !== mount) fail('ESTALE', '/' + mount.alias)
   }
@@ -164,6 +176,33 @@ export class LocalMounts implements Fs {
       await stream.abort().catch(() => {})
       throw error
     }
+  }
+
+  // A whole-file Host write uses one browser swap, without a POSIX staging
+  // directory, synthetic hard links, or copy-and-delete replacement.
+  async publish(path: string, data: Uint8Array, exclusive: boolean, observed?: {
+    ino: bigint; size: bigint; mtimeMs: bigint
+  }, signal?: AbortSignal) {
+    await this.access(path, true, async (mount, parts) => {
+      signal?.throwIfAborted()
+      const name = parts.pop()!
+      const parent = await directory(mount.handle, parts, !observed)
+      const entry = await lookup(parent, name)
+      if (entry && exclusive) fail('EEXIST', path)
+      if (entry?.kind === 'directory') fail('EISDIR', path)
+      if (observed && (!entry || BigInt(this.identity(path)) !== observed.ino)) fail('ESTALE', path)
+      this.check(mount)
+      signal?.throwIfAborted()
+      const handle = entry ?? await parent.getFileHandle(name, { create: true })
+      await this.commit(mount, handle, false, async stream => {
+        await stream.write(data as Uint8Array<ArrayBuffer>)
+        if (observed || exclusive) {
+          const current = await handle.getFile()
+          if (observed && (BigInt(current.size) !== observed.size || BigInt(current.lastModified) !== observed.mtimeMs)) fail('ESTALE', path)
+          if (exclusive && current.size !== 0) fail('EEXIST', path)
+        }
+      }, signal)
+    })
   }
 
   private descriptor(path: string, mount: LocalMount, handle: FileSystemFileHandle, writable: boolean, append: boolean): FsFile {

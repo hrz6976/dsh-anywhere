@@ -106,11 +106,15 @@ function timestamp(previous = 0): number {
 
 function stats(node: Node, bigint?: boolean): VfsStats | VfsBigIntStats {
   const dir = isDirectory(node)
+  const link = isLink(node)
+  const size = dir ? 0 : link ? encoder.encode(node.target).length : node.size
+  return fileStats(node, bigint, 2n, dir, size, link, isFile(node) ? node.paths.size : 1)
+}
+
+export function fileStats(node: Metadata, bigint: boolean | undefined, dev: bigint, dir: boolean, size: number, link = false, nlink = 1): VfsStats | VfsBigIntStats {
   const time = new Date(node.time / 1000)
   const atime = node.atime ?? node.time
-  const link = isLink(node)
   const mode = (dir ? 0o040000 : link ? 0o120000 : 0o100000) | node.mode
-  const size = dir ? 0 : link ? encoder.encode(node.target).length : node.size
   const methods = {
     isFile: () => !dir && !link, isDirectory: () => dir, isSymbolicLink: () => link,
     isFIFO: () => false, isSocket: () => false, isBlockDevice: () => false, isCharacterDevice: () => false,
@@ -124,7 +128,7 @@ function stats(node: Node, bigint?: boolean): VfsStats | VfsBigIntStats {
   const ms = BigInt(Math.trunc(node.time / 1000))
   const ns = BigInt(node.time) * 1000n
   return {
-    size: BigInt(size), mode: BigInt(mode), dev: 2n, ino: BigInt(node.ino), nlink: BigInt(isFile(node) ? node.paths.size : 1),
+    size: BigInt(size), mode: BigInt(mode), dev, ino: BigInt(node.ino), nlink: BigInt(nlink),
     mtime: time, ctime: time, atime: new Date(atime / 1000), birthtime: time,
     mtimeMs: ms, ctimeMs: ms, atimeMs: BigInt(Math.trunc(atime / 1000)), birthtimeMs: ms,
     mtimeNs: ns, ctimeNs: ns, atimeNs: BigInt(atime) * 1000n, birthtimeNs: ns, ...methods,

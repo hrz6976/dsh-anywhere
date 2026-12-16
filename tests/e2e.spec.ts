@@ -1972,9 +1972,7 @@ PY`,
   })
 })
 
-test('chrome-only: manage shared local folders in the session panel and remount after restart', async ({ page }) => {
-  test.setTimeout(120_000)
-  await mockModel(page, [[{ type: 'text', text: 'Mount test ready' }]])
+async function openLocalMounts(page: Page) {
   await onboard(page)
   await send(page, 'Start a session')
   await expect(page.getByText('Mount test ready', { exact: true }).first()).toBeVisible()
@@ -1987,6 +1985,13 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   const show = page.locator('[data-session-panel-toggle]')
   await expect(show).toBeVisible({ timeout: 5000 })
   if (await show.getAttribute('aria-expanded') !== 'true') await show.click()
+  return toggle
+}
+
+test('chrome-only: manage shared local folders in the session panel and remount after restart', async ({ page }) => {
+  test.setTimeout(120_000)
+  await mockModel(page, [[{ type: 'text', text: 'Mount test ready' }]])
+  const toggle = await openLocalMounts(page)
   await page.evaluate(() => {
     let index = 0
     Object.assign(window, { showDirectoryPicker: async ({ mode }: { mode: string }) => {
@@ -2025,4 +2030,48 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('')
   await toggle.click()
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+})
+
+test('chrome-only: local mount tools share writes with sandboxed Bash and respect read-only sessions', async ({ page }) => {
+  test.setTimeout(120_000)
+  const file_path = '/mnt/tools/nested/result.txt'
+  const results = await mockModel(page, [
+    [{ type: 'text', text: 'Mount test ready' }],
+    [{ type: 'tool_use', id: 'new', name: 'write', input: { file_path, content: 'from Host\n' } }],
+    [{ type: 'tool_use', id: 'read', name: 'read', input: { file_path } }],
+    [{ type: 'tool_use', id: 'edit', name: 'edit', input: { file_path, old_string: 'Host', new_string: 'edit' } }],
+    [{ type: 'tool_use', id: 'bash', name: 'bash', input: { description: 'append', command: 'cat ' + file_path + '; echo guest >> ' + file_path } }],
+    [{ type: 'tool_use', id: 'again', name: 'read', input: { file_path } }],
+    [{ type: 'text', text: 'Mount tools done' }],
+    [{ type: 'tool_use', id: 'deny-file', name: 'write', input: { file_path: '/mnt/tools/no.txt', content: 'no' } }],
+    [{ type: 'tool_use', id: 'deny-shell', name: 'bash', input: { description: 'check', command: 'echo no > /mnt/tools/no.txt' } }],
+    [{ type: 'text', text: 'Readonly done' }],
+  ])
+  await openLocalMounts(page)
+  await page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: async () => (await navigator.storage.getDirectory()).getDirectoryHandle('tools', { create: true }) })
+  })
+  await page.getByRole('button', { name: '添加本地文件夹' }).click()
+  await expect(page.getByText('/mnt/tools', { exact: true })).toBeVisible()
+  await choosePermission(page, '工作区内修改')
+  await send(page, 'Use the local folder')
+  await expect.poll(() => results.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
+  expect(results.filter(r => r.error)).toEqual([])
+  expect(results.find(r => r.id === 'read')?.text).toContain('from Host')
+  expect(results.find(r => r.id === 'bash')?.text).toContain('from edit')
+  expect(results.find(r => r.id === 'again')?.text).toContain('guest')
+  await expect(page.getByText('Mount tools done', { exact: true }).first()).toBeVisible()
+  await choosePermission(page, '仅可查看')
+  await send(page, 'Check permissions')
+  await expect.poll(() => results.length).toBeGreaterThanOrEqual(7)
+  expect(results.find(r => r.id === 'deny-file')?.error).toBe(true)
+  const files = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('tools')
+    const nested = await folder.getDirectoryHandle('nested')
+    return {
+      denied: await folder.getFileHandle('no.txt').then(() => false, () => true),
+      content: await (await (await nested.getFileHandle('result.txt')).getFile()).text(),
+    }
+  })
+  expect(files).toEqual({ denied: true, content: 'from edit\nguest\n' })
 })

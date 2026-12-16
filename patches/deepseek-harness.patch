@@ -2198,3 +2198,59 @@ index eba57e054f..7dde286511 100644
 +  '@dsh-browser/local-mounts',
    '@deepseek-ai/dsh-timeline',
    '@deepseek-ai/dsh-experimental-terminal-bundle',
+diff --git a/packages/util/file-operations/src/index.ts b/packages/util/file-operations/src/index.ts
+index d9ad570be2..7c1b058059 100644
+--- a/packages/util/file-operations/src/index.ts
++++ b/packages/util/file-operations/src/index.ts
+@@ -466,5 +466,5 @@ export async function fileOperation(
+   const publish = async (
+     path: string, display: string, content: string | Uint8Array, mode: number | undefined,
+-    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean } = {},
++    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean; observed?: BigIntStats | undefined } = {},
+   ): Promise<void> => {
+     const cancellable = options.cancellable ?? true
+@@ -473,4 +473,16 @@ export async function fileOperation(
+     const platform = hooks.platform ?? env.platform
+     check()
++    // A browser mount publishes via its own writable stream. It cannot hard-link a staged file.
++    const direct = (fs as typeof fs & {
++      publishFile?(path: string, content: string | Uint8Array, exclusive: boolean, observed?: BigIntStats, signal?: AbortSignal): Promise<void> | undefined
++    }).publishFile
++    try {
++      const pending = direct?.(path, content, options.createIfAbsent === true, options.observed, cancellable ? env.signal : undefined)
++      if (pending !== undefined) return await pending
++    } catch (error) {
++      if (options.createIfAbsent && codeOf(error) === 'EEXIST') await guardedCreateFailure(error, path, display)
++      if (codeOf(error) === 'ESTALE') throw changed('write', display)
++      throw writeFailure(display, error)
++    }
+     const directory = P.dirname(path)
+     try { await fs.mkdir(directory, { recursive: true }) } catch (error) { throw writeFailure(display, error) }
+@@ -738,5 +750,5 @@ export async function fileOperation(
+         : null
+       await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
+-        createIfAbsent: expected?.kind === 'createIfAbsent',
++        createIfAbsent: expected?.kind === 'createIfAbsent', observed: existing ?? undefined,
+       })
+       return result('write', { operation: existing === null ? 'create' : 'update', version: await versionAfter(path), before })
+@@ -750,5 +762,5 @@ export async function fileOperation(
+       const after = literalEdit(before, edit, display)
+       if (!fits(before.length + after.length)) throw tooLarge('edit', display)
+-      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n))
++      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n), { observed: existing })
+       return result('edit', { version: await versionAfter(path), before, after })
+     }
+@@ -763,5 +775,5 @@ export async function fileOperation(
+       const { path, display, verb, content, crlf, version } = request
+       const existing = await requireFile(path, display, verb, version)
+-      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n))
++      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n), { observed: existing })
+       return result('store', { version: await versionAfter(path) })
+     }
+@@ -790,5 +802,5 @@ export async function fileOperation(
+       // After this checkpoint both effects complete and are reported, even if cancellation arrives.
+       await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
+-        createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false,
++        createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false, observed: existing ?? undefined,
+       })
+       const operation = existing === null ? 'create' : 'update'

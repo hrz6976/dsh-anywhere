@@ -28,6 +28,8 @@ import { vmBridgeModule } from './vm/bridge.ts'
 import * as workerOs from '#dsh-runtime/node/builtin_modules/implemented/os.ts'
 import * as workerCrypto from '#dsh-runtime/node/builtin_modules/implemented/crypto.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
+import { createReadStream, mountOperations } from './mounted-files.ts'
+import * as fsPromises from '#dsh-runtime/node/builtin_modules/implemented/fs/promises.ts'
 import * as workerFs from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
 import type { StaticModuleFactory } from '#dsh-runtime/module-system/module-loader.ts'
 
@@ -128,6 +130,10 @@ export function extendNodeBuiltins(table: Record<string, StaticModuleFactory>): 
     userInfo,
     homedir: () => USER_HOME,
     tmpdir: () => HOST_TMP,
+  })
+  extendModule(table, 'fs/promises', fsPromises as unknown as ModuleFace, mountOperations)
+  extendModule(table, 'fs', workerFs as unknown as ModuleFace, {
+    createReadStream, promises: { ...workerFs.promises, ...mountOperations },
   })
   Object.assign(workerFs.realpathSync, { native: workerFs.realpathSync })
   table['@dsh-browser/ssh-tool'] = () => sshToolModule

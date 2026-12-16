@@ -95,7 +95,7 @@ describe('OPFS filesystem', () => {
     await store.flush()
     // `/tmp` stays RAM-only: only the 3 persistent files create OPFS blobs.
     expect(device.blobs.files.size).toBe(3)
-    expect(vfs.readdirSync('/')).toEqual(['opt', 'root', 'tmp', 'workspaces'])
+    expect(vfs.readdirSync('/')).toEqual(['mnt', 'opt', 'root', 'tmp', 'workspaces'])
     expect(vfs.readdirSync(DSH_ROOT)).toEqual(['bundles'])
     expect(vfs.readdirSync(USER_HOME)).toEqual(['.dsh', '.gitconfig'])
     expect(vfs.readdirSync(HOST_TMP)).toEqual(['scratch'])

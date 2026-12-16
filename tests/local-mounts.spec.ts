@@ -33,6 +33,11 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     await fs.setattr(path, { size: 3 })
     const truncated = await text()
     const collision = await errno(() => fs.create(path))
+    const exclusive = await errno(() => fs.publish(path, enc.encode('wrong'), true))
+    const staleEdit = await errno(() => fs.publish(path, enc.encode('wrong'), false, {
+      ino: BigInt(fs.identity(path)), size: 100n, mtimeMs: 0n,
+    }))
+    if (await text() !== truncated) throw Error('guarded write replaced an existing file')
     const escape = await errno(() => fs.create('/docs/../other'))
     const virtual = await errno(() => fs.mkdir('/other'))
     const original = FileSystemWritableFileStream.prototype.close
@@ -48,10 +53,10 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     const content = await text()
     const listed = await fs.readdir('/')
     fs.set([])
-    return { overwritten, appended, truncated, collision, escape, virtual, failed, stale, denied, content,
+    return { overwritten, appended, truncated, collision, exclusive, staleEdit, escape, virtual, failed, stale, denied, content,
       listed: listed.map(x => x.name), removed: await errno(() => fs.getattr(path)) }
   }, source)
-  expect(result).toEqual({ overwritten: '1x34', appended: '1x34AB', truncated: '1x3', collision: 'EEXIST',
+  expect(result).toEqual({ overwritten: '1x34', appended: '1x34AB', truncated: '1x3', collision: 'EEXIST', exclusive: 'EEXIST', staleEdit: 'ESTALE',
     escape: 'EINVAL', virtual: 'EROFS', failed: 'ENOSPC', stale: 'ESTALE', denied: 'EROFS',
     content: '1x3', listed: ['docs'], removed: 'ENOENT' })
 })
