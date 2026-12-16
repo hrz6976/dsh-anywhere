@@ -12,7 +12,10 @@ function decodeTarAscii(buf: Uint8Array, start: number, length: number): string 
   return new TextDecoder().decode(buf.subarray(start, end))
 }
 
-export async function extractTarStream(stream: ReadableStream<Uint8Array>): Promise<Map<string, Uint8Array>> {
+export async function extractTarStream(
+  stream: ReadableStream<Uint8Array>,
+  filter?: (name: string) => boolean,
+): Promise<Map<string, Uint8Array>> {
   const entries = new Map<string, Uint8Array>()
   const headerBuf = new Uint8Array(512)
   let headerFill = 0
@@ -59,7 +62,7 @@ export async function extractTarStream(stream: ReadableStream<Uint8Array>): Prom
           const size = Number.parseInt(decodeTarAscii(headerBuf, 124, 12).trim() || '0', 8)
           const typeFlag = headerBuf[156]!
           padRemaining = (512 - (size % 512)) % 512
-          if (typeFlag === 0 || typeFlag === 48) {
+          if ((typeFlag === 0 || typeFlag === 48) && (!filter || filter(name))) {
             const buf = new Uint8Array(size)
             entries.set(name, buf)
             if (size > 0) {
@@ -79,7 +82,11 @@ export async function extractTarStream(stream: ReadableStream<Uint8Array>): Prom
   return entries
 }
 
-export async function readTarGzArchive(url: string, tracker?: DownloadProgressTracker): Promise<Map<string, Uint8Array> | null> {
+export async function readTarGzArchive(
+  url: string,
+  tracker?: DownloadProgressTracker,
+  filter?: (name: string) => boolean,
+): Promise<Map<string, Uint8Array> | null> {
   if (url.startsWith('file://')) {
     const { createReadStream } = await import('node:fs')
     const { Readable } = await import('node:stream')
@@ -87,7 +94,7 @@ export async function readTarGzArchive(url: string, tracker?: DownloadProgressTr
     try {
       const compressed = Readable.toWeb(createReadStream(fileURLToPath(url))) as ReadableStream<Uint8Array>
       const decompressed = compressed.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-      return await extractTarStream(decompressed)
+      return await extractTarStream(decompressed, filter)
     } catch {
       return null
     }
@@ -108,7 +115,7 @@ export async function readTarGzArchive(url: string, tracker?: DownloadProgressTr
       },
     }))
     const decompressed = metered.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-    return await extractTarStream(decompressed)
+    return await extractTarStream(decompressed, filter)
   } catch {
     tracker?.addTotal(null)
     return null

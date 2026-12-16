@@ -68,8 +68,9 @@ async function recoverPdf(
     integrity: 'sha256-' + btoa(String.fromCharCode(...digest)), signal,
   })
   if (!response.ok || !response.body) throw new OfficeWorkerError('unavailable', 'Shared font archive is missing.')
-  const fonts = await extractTarStream(response.body.pipeThrough(new DecompressionStream('gzip')))
-  const fontBytes = fonts.get('usr/share/fonts/dsh/LXGWWenKai-Regular.ttf')
+  const path = 'usr/share/fonts/dsh/LXGWWenKai-Regular.ttf'
+  const fonts = await extractTarStream(response.body.pipeThrough(new DecompressionStream('gzip')), name => name === path)
+  const fontBytes = fonts.get(path)
   if (!fontBytes) throw new OfficeWorkerError('unavailable', 'Missing shared font: LXGWWenKai-Regular.ttf')
   signal?.throwIfAborted()
   const output = await Ream.parse(req.bytes).convert('pdf', { fontBytes })
