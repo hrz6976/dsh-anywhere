@@ -135,13 +135,24 @@ for (const [name, dir] of browserPlugins) workspaces.set(name, dir)
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
 workspaces.set(linuxRuntimeManifest.name, LINUX_RUNTIME_DIR)
 
+function resolveWorkspaceVersion(dep: string, spec: string, workspaces: ReadonlyMap<string, string>): string {
+  if (!spec.startsWith('workspace:')) return spec
+  const suffix = spec.slice('workspace:'.length)
+  if (suffix !== '*' && suffix !== '~' && suffix !== '^') return suffix
+  const dir = workspaces.get(dep)
+  if (dir === undefined) throw new Error(`Missing workspace package ${dep} for installation dependency ${spec}`)
+  const version = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }).version
+  if (version === undefined) throw new Error(`Workspace package ${dep} at ${dir} declares no version`)
+  return suffix === '*' ? version : `${suffix}${version}`
+}
+
 const baseInstallation = installationManifest(DSH_REPO)
 const installationPkg = JSON.parse(readFileSync(baseInstallation.manifest, 'utf8')) as {
   dependencies?: Record<string, string>
 }
 const filteredDeps: Record<string, string> = {}
 for (const [dep, ver] of Object.entries(installationPkg.dependencies ?? {})) {
-  if (!UNPACKABLE_PACKAGES.has(dep)) filteredDeps[dep] = ver
+  if (!UNPACKABLE_PACKAGES.has(dep)) filteredDeps[dep] = resolveWorkspaceVersion(dep, ver, workspaces)
 }
 for (const bundle of [...CONNECTOR_BUNDLES, ...browserPlugins.keys()]) {
   if (UNPACKABLE_PACKAGES.has(bundle)) continue
