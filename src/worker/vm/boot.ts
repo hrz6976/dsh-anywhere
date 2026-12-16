@@ -126,10 +126,9 @@ if [ "$SHLVL" = 1 ]; then
 fi
 `
 
+let resumeIdleVm = false
 const INIT_SCRIPT = [
   '! mountpoint -q /tmp || umount -l /tmp',
-  // Clear temporary files and Linux tool caches together on each VM boot.
-  `rm -rf ${linuxEnv.TMPDIR}`,
   `mkdir -m 700 -p ${linuxEnv.TMPDIR} ${linuxEnv.XDG_CACHE_HOME}`,
   'for cmd in /run/kw/bin/*; do',
   '  [ -L "$cmd" ] || continue',
@@ -144,6 +143,7 @@ const INIT_SCRIPT = [
 
 interface RunningVm {
   readonly kernel: WorkerKernel
+  readonly bootProcesses: string
   readonly backend: 'opfs'
   readonly bootMs: number
   readonly dropCaches: () => Promise<void>
@@ -151,6 +151,9 @@ interface RunningVm {
 
 let active: RunningVm | null = null
 let booting: Promise<RunningVm> | null = null
+let idleStop: Promise<void> | undefined
+let idleTimer: ReturnType<typeof setTimeout> | undefined
+let users = 0
 type RuntimeManifest = DistroManifest & { packages: ToolPackages }
 let cachedBootManifest: Promise<DistroManifest> | null = null
 let cachedManifest: Promise<RuntimeManifest> | null = null
@@ -387,7 +390,13 @@ async function bootOnce(): Promise<RunningVm> {
     throw error
   }
   void kernel.exited.finally(() => URL.revokeObjectURL(alpineUrl)).catch(() => {})
-  const init = await kernel.exec('sh', ['-euc', INIT_SCRIPT + '\n' + packageLaunchers(manifest.packages) + '\n' + onnxGuestInit()], { user: 'root' })
+  // Idle wakeups are part of the same Host session. Keep its private TMPDIR.
+  const script = [
+    resumeIdleVm ? '' : `rm -rf ${linuxEnv.TMPDIR}`,
+    INIT_SCRIPT, packageLaunchers(manifest.packages), onnxGuestInit(),
+    'echo /proc/[0-9]*',
+  ].join('\n')
+  const init = await kernel.exec('sh', ['-euc', script], { user: 'root' })
   if (init.exitCode !== 0) {
     kernel.stop()
     throw new Error(`dsh-browser: Linux VM guest mount init failed (code=${String(init.exitCode)}): ${init.stderr}`)
@@ -395,10 +404,12 @@ async function bootOnce(): Promise<RunningVm> {
   await kernel.mount(HOST_TMP, mountVfs(disk, HOST_TMP))
   const state: RunningVm = {
     kernel,
+    bootProcesses: init.stdout.trim().split('\n').at(-1)!,
     backend: 'opfs',
     dropCaches,
     bootMs: Math.round(performance.now() - started),
   }
+  resumeIdleVm = false
   active = state
   void kernel.exited.then(() => {
     if (active?.kernel === kernel) {
@@ -408,33 +419,88 @@ async function bootOnce(): Promise<RunningVm> {
   return state
 }
 
-/** Prepare the mounted volumes before starting a host-requested subprocess. */
-async function getLinuxVm(): Promise<RunningVm> {
-  if (active === null) booting ??= bootOnce().finally(() => { booting = null })
-  const vm = active ?? await booting!
-  await vm.dropCaches()
-  return vm
+// A command can leave a detached server behind. Ignore only kernel threads,
+// the boot processes and this probe's own shell and kwtty parent.
+const IDLE_PROBE = [
+  '[ -e /proc/1/exe ] || exit 1',
+  'for proc in /proc/[0-9]*; do',
+  '  case "$proc" in /proc/$$|/proc/$PPID) continue ;; esac',
+  '  case " $1 " in *" $proc "*) continue ;; esac',
+  '  [ ! -e "$proc/exe" ] || exit 1',
+  'done',
+].join('\n')
+
+function scheduleIdleStop() {
+  clearTimeout(idleTimer)
+  if (users === 0 && active) {
+    idleTimer = setTimeout(() => { void stopIdleLinuxVm() }, IOS_APP ? 300_000 : 600_000)
+  }
+}
+
+export async function stopIdleLinuxVm(): Promise<void> {
+  if (idleStop) return idleStop
+  const vm = active
+  if (!vm || users || booting) return
+  clearTimeout(idleTimer)
+  idleStop = (async () => {
+    const result = await vm.kernel.exec('sh', ['-ec', IDLE_PROBE, 'idle', vm.bootProcesses], { user: 'root', timeout: 3000 })
+    if (result.exitCode !== 0 || users || active !== vm) return
+    if (!await vm.kernel.sync() || users || active !== vm) return
+    active = null
+    resumeIdleVm = true
+    await vm.kernel.stop()
+  })().catch(error => {
+    console.warn('Could not stop idle Linux VM', error)
+  }).finally(() => {
+    idleStop = undefined
+    scheduleIdleStop()
+  })
+  return idleStop
+}
+
+function releaseVm() {
+  users--
+  if (!users) scheduleIdleStop()
+}
+
+/** Reserve before the first await, including startup and filesystem refresh. */
+async function acquireVm(): Promise<RunningVm> {
+  users++
+  clearTimeout(idleTimer)
+  try {
+    if (idleStop) await idleStop
+    if (!active) booting ??= bootOnce().finally(() => { booting = null })
+    const vm = active ?? await booting!
+    await vm.dropCaches()
+    return vm
+  } catch (error) {
+    releaseVm()
+    throw error
+  }
 }
 
 /** Terminals, subprocesses and execa shells can all run kwbox commands. */
 export async function getLinuxLauncher(writeRoots?: readonly string[]) {
-  const { kernel } = await getLinuxVm()
-  async function launch<T extends { ended: Promise<unknown> }>(start: (env: Record<string, string>) => Promise<T>) {
+  async function launch<T extends { ended: Promise<unknown> }>(
+    start: (kernel: WorkerKernel, env: Record<string, string>) => Promise<T>,
+  ) {
+    const { kernel } = await acquireVm()
     const grant = grantNodeWrites(writeRoots)
+    const release = () => { grant.release(); releaseVm() }
     try {
-      const proc = await start(grant.env)
-      void proc.ended.then(grant.release, grant.release)
+      const proc = await start(kernel, grant.env)
+      void proc.ended.then(release, release)
       return proc
     } catch (error) {
-      grant.release()
+      release()
       throw error
     }
   }
   return {
     spawn: (file: string, args: readonly string[], opts: PipeOptions) =>
-      launch(env => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
+      launch((kernel, env) => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
     spawnTerminal: (file: string, args: readonly string[], opts: PtyOptions) =>
-      launch(env => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
+      launch((kernel, env) => kernel.spawn(file, args, { ...opts, env: { ...linuxEnv, ...opts.env, ...env } })),
   }
 }
 
@@ -444,19 +510,19 @@ export async function execInVm(
   args: readonly string[] = [],
   opts: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean } = {},
 ): Promise<VmExecOutput> {
-  const { kernel } = await getLinuxVm()
+  const { kernel } = await acquireVm()
   const grant = grantNodeWrites()
-  const res: ExecResult<string> = await kernel.exec(file, args, {
-    cwd: opts.cwd,
-    env: { HOME: '/root', ...linuxEnv, ...opts.env, ...grant.env },
-    user: 'root',
-  }).finally(grant.release)
-  if (opts.syncAfter) await Promise.all([kernel.sync(), store?.flush()])
-  return {
-    exitCode: res.exitCode,
-    signal: res.signal,
-    stdout: res.stdout,
-    stderr: res.stderr,
+  try {
+    const res: ExecResult<string> = await kernel.exec(file, args, {
+      cwd: opts.cwd,
+      env: { HOME: '/root', ...linuxEnv, ...opts.env, ...grant.env },
+      user: 'root',
+    })
+    if (opts.syncAfter) await Promise.all([kernel.sync(), store?.flush()])
+    return { exitCode: res.exitCode, signal: res.signal, stdout: res.stdout, stderr: res.stderr }
+  } finally {
+    grant.release()
+    releaseVm()
   }
 }
 
@@ -472,6 +538,9 @@ export async function syncLinuxVmIfRunning(): Promise<void> {
 
 /** Flush durable ext4 writes and stop the Linux VM, releasing its OPFS SyncAccessHandle lock. */
 export async function stopLinuxVm(): Promise<void> {
+  if (idleStop) await idleStop
+  clearTimeout(idleTimer)
+  resumeIdleVm = false
   const pending = booting
   if (pending !== null) {
     try { await pending } catch { /* boot already failed */ }

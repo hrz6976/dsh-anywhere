@@ -355,3 +355,26 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     ])
   }
 })
+
+test('chrome-only idle shutdown waits for detached jobs and preserves session files on restart', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
+  const host = page.workers().find(worker => new URL(worker.url()).pathname.endsWith('/dsh-browser/worker.js'))!
+  await host.evaluate(() => {
+    const schedule = globalThis.setTimeout
+    globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
+      schedule(callback, delay === 600_000 ? 250 : delay, ...args)) as typeof setTimeout
+  })
+  const status = () => page.evaluate(async () => (await (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStatus()).running)
+  const run = (script: string) => page.evaluate(command =>
+    (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-ec', command]), script)
+  const start = await run('echo kept > "$TMPDIR/idle"; sleep 3 </dev/null >/dev/null 2>&1 &')
+  expect(start.exitCode, start.stderr).toBe(0)
+  await page.waitForTimeout(1000)
+  expect(await status()).toBe(true)
+  await expect.poll(status, { timeout: 12_000 }).toBe(false)
+  const resumed = await run('cat "$TMPDIR/idle"')
+  expect(resumed.exitCode, resumed.stderr).toBe(0)
+  expect(resumed.stdout.trim()).toBe('kept')
+  await page.evaluate(() => (globalThis as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmStop())
+})
