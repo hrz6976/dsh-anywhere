@@ -7,7 +7,7 @@
  */
 import {
   DownloadProgressTracker,
-  readResponseBytes,
+  compileWasmResponse,
   type ProgressCallback,
 } from '../../vm/fetch-progress.ts'
 import { readTarGzArchive } from '../../vm/tar-gz.ts'
@@ -23,10 +23,11 @@ export interface FfmpegRunRequest {
   readonly cwd: string
   readonly stdin: Uint8Array
   readonly dirs: readonly string[]
-  readonly files: readonly StagedFile[]
+  readonly files: StagedFile[]
   readonly coreJsUrl: string
   readonly wasmUrl: string
   readonly fontArchiveUrl?: string
+  readonly neededFonts?: readonly string[]
 }
 
 export interface FfmpegRunResponse {
@@ -45,6 +46,7 @@ interface EmscriptenFs {
   mkdirTree(path: string): void
   chdir(path: string): void
   writeFile(path: string, data: Uint8Array, opts: { canOwn: boolean }): void
+  unlink(path: string): void
   readFile(path: string): Uint8Array
   readdir(path: string): string[]
   lstat(path: string): { mode: number; mtime: Date }
@@ -69,27 +71,34 @@ const STAGED_SENTINEL_TS = 1
 const encoder = new TextEncoder()
 
 class ByteCollector {
-  private buf = new Uint8Array(4096)
-  private len = 0
+  private readonly chunks: Uint8Array[] = []
+  private chunk = new Uint8Array(64 * 1024)
+  private used = 0
 
   push(byte: number | null): void {
     if (byte === null) return
-    if (this.len >= this.buf.byteLength) {
-      const next = new Uint8Array(this.buf.byteLength * 2)
-      next.set(this.buf)
-      this.buf = next
+    if (this.used === this.chunk.length) {
+      this.chunks.push(this.chunk)
+      this.chunk = new Uint8Array(this.chunk.length)
+      this.used = 0
     }
-    this.buf[this.len++] = byte & 0xff
+    this.chunk[this.used++] = byte
   }
 
   pushBytes(bytes: Uint8Array): void {
-    for (let i = 0; i < bytes.byteLength; i += 1) {
-      this.push(bytes[i]!)
-    }
+    for (const byte of bytes) this.push(byte)
   }
 
   toUint8Array(): Uint8Array {
-    return this.buf.slice(0, this.len)
+    const out = new Uint8Array(this.chunks.length * this.chunk.length + this.used)
+    let offset = 0
+    for (const chunk of this.chunks) {
+      out.set(chunk, offset)
+      offset += chunk.length
+    }
+    out.set(this.chunk.subarray(0, this.used), offset)
+    this.chunks.length = 0
+    return out
   }
 }
 
@@ -134,33 +143,17 @@ let cachedFactoryUrl: string | null = null
 let cachedFactory: Promise<FfmpegCoreFactory> | null = null
 let cachedWasmUrl: string | null = null
 let cachedWasmModule: Promise<WebAssembly.Module> | null = null
-let cachedFontsUrl: string | null = null
-let cachedFonts: Promise<StagedFile[]> | null = null
-
-async function loadFonts(fontArchiveUrl: string, onProgress?: ProgressCallback): Promise<StagedFile[]> {
-  if (cachedFonts !== null && cachedFontsUrl === fontArchiveUrl) return await cachedFonts
-  cachedFontsUrl = fontArchiveUrl
-  cachedFonts = (async () => {
-    const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', onProgress, { expectedResponses: 1 })
-    tracker.start()
-    const entries = await readTarGzArchive(fontArchiveUrl, tracker)
-    if (entries === null) throw new Error(`Failed to fetch fonts archive from ${fontArchiveUrl}`)
-    const out: StagedFile[] = []
-    for (const [entryPath, data] of entries) {
-      if (!/\.(?:ttf|otf|ttc)$/i.test(entryPath)) continue
-      const base = entryPath.slice(entryPath.lastIndexOf('/') + 1)
-      if (!base) continue
-      out.push({ path: `/dsh-fonts/${base}`, data })
-    }
-    return out
-  })()
-  cachedFonts.catch(() => {
-    if (cachedFontsUrl === fontArchiveUrl) {
-      cachedFonts = null
-      cachedFontsUrl = null
-    }
+async function loadFonts(url: string, names: readonly string[], onProgress?: ProgressCallback): Promise<StagedFile[]> {
+  const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', onProgress)
+  tracker.start()
+  const wanted = new Set(names.map(name => name.toLowerCase()))
+  const entries = await readTarGzArchive(url, tracker, path => {
+    const file = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+    const family = file.replace(/(?:-[^.]+)?\.(ttf|otf|ttc)$/, '')
+    return wanted.has(file) || wanted.has(family)
   })
-  return await cachedFonts
+  if (entries === null) throw new Error(`Failed to fetch fonts archive from ${url}`)
+  return Array.from(entries, ([path, data]) => ({ path: '/dsh-fonts/' + path.slice(path.lastIndexOf('/') + 1), data }))
 }
 
 async function loadFactory(coreJsUrl: string): Promise<FfmpegCoreFactory> {
@@ -201,9 +194,7 @@ async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): P
     tracker.start()
     const res = await fetch(wasmUrl)
     if (!res.ok) throw new Error(`Failed to fetch ffmpeg-core.wasm (${String(res.status)}) from ${wasmUrl}`)
-    const bytes = await readResponseBytes(res, tracker)
-    tracker.initializing()
-    return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>)
+    return await compileWasmResponse(res, tracker)
   })()
   cachedWasmModule.catch(() => {
     if (cachedWasmUrl === wasmUrl) {
@@ -221,7 +212,7 @@ export async function runFfmpegInMemory(
   const [createCore, wasmModule, fonts] = await Promise.all([
     loadFactory(req.coreJsUrl),
     loadWasmModule(req.wasmUrl, onProgress),
-    req.fontArchiveUrl ? loadFonts(req.fontArchiveUrl, onProgress) : Promise.resolve<StagedFile[]>([]),
+    req.fontArchiveUrl && req.neededFonts ? loadFonts(req.fontArchiveUrl, req.neededFonts, onProgress) : Promise.resolve<StagedFile[]>([]),
   ])
 
   let stdinOffset = 0
@@ -259,6 +250,9 @@ export async function runFfmpegInMemory(
     core.FS.utime(file.path, STAGED_SENTINEL_TS, STAGED_SENTINEL_TS)
     staged.add(file.path)
   }
+  // The worker owns these buffers. Leave MEMFS as their only owner.
+  req.files.length = 0
+  fonts.length = 0
   core.FS.chdir(req.cwd || '/')
 
   const prog = req.tool === 'ffprobe' ? './ffprobe' : './ffmpeg'
@@ -290,6 +284,14 @@ export async function runFfmpegInMemory(
 
   const outputs: StagedFile[] = []
   if (trappedCode === null) {
+    for (const path of staged) {
+      try {
+        const st = core.FS.lstat(path)
+        if (core.FS.isFile(st.mode) && st.mtime.getTime() === STAGED_SENTINEL_TS) core.FS.unlink(path)
+      } catch {
+        // The command may already have removed or renamed an input.
+      }
+    }
     collectModifiedFiles(core.FS, '/', staged, outputs)
   }
 

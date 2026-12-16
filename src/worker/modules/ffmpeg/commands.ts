@@ -83,8 +83,8 @@ async function processFilterGraph(
   fs: SharedFileIO,
   cwd: string,
   fileMap: Map<string, Uint8Array>,
-): Promise<{ rewritten: string; needsFonts: boolean }> {
-  let needsFonts = false
+  neededFonts: Set<string>,
+): Promise<string> {
   const stageFile = async (rawPath: string): Promise<Uint8Array | undefined> => {
     const abs = resolveGuestPath(cwd, unescapeFilterValue(rawPath))
     assertSharedPath(abs)
@@ -133,6 +133,7 @@ async function processFilterGraph(
           hasFontsDir = true
         } else if ((name === 'subtitles' || name === 'ass') && key === 'force_style') {
           hasForceStyle = true
+          textSample += unescapeFilterValue(val)
         } else if (name === 'drawtext' && key === 'fontfile') {
           hasFontFile = true
           await stageFile(val)
@@ -146,16 +147,22 @@ async function processFilterGraph(
 
       const extra: string[] = []
       if ((name === 'subtitles' || name === 'ass') && !hasFontsDir) {
-        needsFonts = true
+        const cjk = CJK_RE.test(textSample)
+        const family = cjk ? 'NotoSansSC' : 'LiberationSans'
+        neededFonts.add(family)
+        // ASS styles and inline overrides can request multiple families.
+        for (const match of textSample.matchAll(/(?:^Style:\s*[^,]*,|FontName=|\\fn)([^,}\\\r\n]+)/gim)) {
+          neededFonts.add(match[1].replace(/\s/g, ''))
+        }
         extra.push('fontsdir=/dsh-fonts')
         if (name === 'subtitles' && !hasForceStyle) {
-          const fontName = CJK_RE.test(textSample) ? 'Noto Sans SC' : 'Liberation Sans'
+          const fontName = cjk ? 'Noto Sans SC' : 'Liberation Sans'
           extra.push(`force_style='FontName=${fontName}'`)
         }
       } else if (name === 'drawtext' && !hasFontFile) {
-        needsFonts = true
-        const fontFile = CJK_RE.test(textSample) ? '/dsh-fonts/NotoSansSC-Regular.otf' : '/dsh-fonts/LiberationSans-Regular.ttf'
-        extra.push(`fontfile=${fontFile}`)
+        const fontFile = CJK_RE.test(textSample) ? 'NotoSansSC-Regular.otf' : 'LiberationSans-Regular.ttf'
+        neededFonts.add(fontFile)
+        extra.push(`fontfile=/dsh-fonts/${fontFile}`)
       }
 
       if (extra.length > 0) {
@@ -165,7 +172,7 @@ async function processFilterGraph(
     }
     chains[ci] = filters.join(',')
   }
-  return { rewritten: chains.join(';'), needsFonts }
+  return chains.join(';')
 }
 
 async function stageInputs(
@@ -173,20 +180,18 @@ async function stageInputs(
   cwd: string,
   tool: 'ffmpeg' | 'ffprobe',
   args: readonly string[],
-): Promise<{ dirs: string[]; files: StagedFile[]; args: string[]; needsFonts: boolean }> {
+): Promise<{ dirs: string[]; files: StagedFile[]; args: string[]; neededFonts: string[] }> {
   const dirSet = new Set<string>([resolveGuestPath('/', cwd || '/')])
   const fileMap = new Map<string, Uint8Array>()
   const rewrittenArgs = [...args]
-  let needsFonts = false
+  const neededFonts = new Set<string>()
 
   const placeholders = new Set<string>()
   let format = ''
   for (const [i, tok] of args.entries()) {
     const prev = args[i - 1]
     if (tool === 'ffmpeg' && prev !== undefined && FILTER_FLAGS.has(prev)) {
-      const processed = await processFilterGraph(tok, fs, cwd, fileMap)
-      rewrittenArgs[i] = processed.rewritten
-      if (processed.needsFonts) needsFonts = true
+      rewrittenArgs[i] = await processFilterGraph(tok, fs, cwd, fileMap, neededFonts)
       continue
     }
     if (prev === '-f') format = tok
@@ -232,7 +237,7 @@ async function stageInputs(
     dirs: [...dirSet],
     files: [...fileMap.entries()].map(([path, data]) => ({ path, data })),
     args: rewrittenArgs,
-    needsFonts,
+    neededFonts: [...neededFonts],
   }
 }
 
@@ -270,7 +275,7 @@ async function handleFfmpeg(
         files: staged.files,
         coreJsUrl: urls.coreJsUrl,
         wasmUrl: urls.wasmUrl,
-        ...(staged.needsFonts && urls.fontArchiveUrl ? { fontArchiveUrl: urls.fontArchiveUrl } : {}),
+        ...(staged.neededFonts.length && urls.fontArchiveUrl ? { fontArchiveUrl: urls.fontArchiveUrl, neededFonts: staged.neededFonts } : {}),
       },
       {
         transferInput: true,

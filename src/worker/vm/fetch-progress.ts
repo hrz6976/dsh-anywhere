@@ -135,3 +135,16 @@ export async function readResponseBytes(
   }
   return out
 }
+
+export async function compileWasmResponse(res: Response, tracker?: DownloadProgressTracker): Promise<WebAssembly.Module> {
+  if (!res.body) throw new Error('Missing WebAssembly response body')
+  tracker?.addTotal(Number(res.headers.get('content-length')) || null)
+  const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      tracker?.addLoaded(chunk.byteLength)
+      controller.enqueue(chunk)
+    },
+    flush() { tracker?.initializing() },
+  }))
+  return WebAssembly.compileStreaming(new Response(body, { headers: { 'Content-Type': 'application/wasm' } }))
+}
