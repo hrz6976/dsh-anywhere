@@ -29,7 +29,7 @@ async function recipeInputs(kernel: Uint8Array) {
   const patches = tools + '/erofs-utils-patches'
   const sources = [
     'scripts/build-alpine-erofs.ts', 'scripts/pack-python.ts', 'scripts/pack-opencv.ts', 'scripts/guest-prebuilds.ts',
-    'scripts/stage-office-fonts.ts', 'src/worker/modules/office/runner.ts',
+    'scripts/stage-office-fonts.ts', 'src/worker/modules/office/fontconfig.ts',
     tools + '/pins.sh', ...readdirSync(join(root, patches)).filter(p => p.endsWith('.patch')).map(p => patches + '/' + p),
   ]
   const inputs: Record<string, string> = {}

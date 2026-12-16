@@ -34,7 +34,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { ensureOfficeFonts } from './stage-office-fonts.ts'
-import { fontsConfXml } from '../src/worker/modules/office/runner.ts'
+import { fontsConfXml } from '../src/worker/modules/office/fontconfig.ts'
 
 export const MOUNT_PYTHON_LAYER_SNIPPET = [
   'pydev=""',
