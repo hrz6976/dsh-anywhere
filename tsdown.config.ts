@@ -116,6 +116,7 @@ export default defineConfig([
   // Edge.js owns its WASIX workers and mounts only the directories granted by the Host.
   {
     entry: { 'edge-worker': 'src/worker/modules/edge/worker.ts' },
+    define,
     plugins: [unkernelAliasPlugin],
     outDir: browserDir,
     format: ['esm'],

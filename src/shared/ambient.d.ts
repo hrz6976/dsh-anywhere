@@ -90,6 +90,10 @@ declare module '#unkernel/web/platform.ts' {
   export function webPlatform(defaultKernel: URL): Record<string, unknown>
 }
 
+declare module '#unkernel/web/memory.ts' {
+  export function isMobile(): boolean
+}
+
 declare module '#unkernel/web/devices.ts' {
   import type { DeviceRegistry } from '#unkernel/core/devices.ts'
   export const webDevices: DeviceRegistry

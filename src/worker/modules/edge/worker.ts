@@ -4,6 +4,7 @@ import type initWasmer from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk
 import type { WasmerCore } from '../../../../node_modules/@wasmer/sdk/pkg/wasmer_sdk_js.js'
 import { installHostFileSystemWorkerBridge } from '../../../../node_modules/@wasmer/sdk/dist/host-filesystem.js'
 import { installWispNetworkGlobals } from '../../../../node_modules/@wasmer/sdk/dist/wisp-network.js'
+import { createWasmerMemory } from './memory.ts'
 import { EdgeNetwork } from './network.ts'
 import { configureGuestNetwork, guestNetwork } from '../../vm/guest-network.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
@@ -72,12 +73,10 @@ async function read(url: string, gzip = false) {
 async function createRuntime(archive: string) {
   const base = new URL('./wasmer/', self.location.href)
   const sdk: typeof import('@wasmer/sdk/browser') = await import(new URL('dist/index.js', base).href)
-  // The SDK defaults to a 4 GiB shared memory reservation per runtime. On
-  // WebKit a replacement can start before a terminated worker is reclaimed.
   const init: typeof initWasmer = (await import(new URL('pkg/wasmer_sdk_js.js', base).href)).default
   await init({
     module_or_path: new URL('pkg/wasmer_sdk_js_bg.wasm', base),
-    memory: new WebAssembly.Memory({ initial: 25, maximum: 768 * 16, shared: true }),
+    memory: createWasmerMemory(),
   })
   const client = new sdk.Wasmer()
   // SDK 0.19.1 exposes native directory mounts on its lower-level builder only.
