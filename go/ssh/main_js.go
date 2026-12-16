@@ -4,8 +4,15 @@ package main
 
 import (
 	"fmt"
+	"runtime/debug"
 	"syscall/js"
 )
+
+// Collect earlier because Go cannot shrink a grown WebAssembly memory.
+func init() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(24 << 20)
+}
 
 func main() {
 	createFn := js.FuncOf(func(_ js.Value, args []js.Value) any {
