@@ -19,7 +19,7 @@ export async function readFonts(
 ) {
   async function open(asset: FontAsset) {
     signal?.throwIfAborted()
-    const res = await runtimeAsset(asset.url, signal)
+    const res = await runtimeAsset(asset.url, { signal })
     if (!res.ok) throw Error('Missing font asset: ' + asset.url)
     const bytes = await new Response(meteredBody(res, tracker)).arrayBuffer()
     const digest = await crypto.subtle.digest('SHA-256', bytes)

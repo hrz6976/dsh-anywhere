@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test'
+import { VM_ASSET_CACHE } from '../src/shared/protocol.ts'
 
 interface BridgeBrowserWindow {
   __DSH_BROWSER__: {
@@ -169,6 +170,25 @@ print("E2E_RECALC", wb["Sheet1"]["A3"].value)
   expect(officeWorkerRequests).toBeGreaterThan(0)
   expect(cjkRequests).toEqual([])
   expect(pythonRequests).toBe(3)
+
+  const cached = await page.evaluate(async name => {
+    const keys = await (await caches.open(name)).keys()
+    return keys.map(key => new URL(key.url).pathname).filter(path => path.includes('/libreoffice.'))
+  }, VM_ASSET_CACHE)
+  expect(cached).toHaveLength(4)
+  expect(cached).toContainEqual(expect.stringMatching(/\.metadata\.json$/))
+
+  if (browserName === 'chromium') {
+    await page.context().setOffline(true)
+    const offline = await page.evaluate(() =>
+      (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmExec('bash', ['-ec', `
+        dsoffice capabilities --json | jq -e '.recalculation.available == true'
+        dsoffice recalculate --input /workspaces/default/e2e.xlsx --output /workspaces/default/offline.xlsx
+        test -s /workspaces/default/offline.xlsx
+      `]),
+    )
+    expect(offline.exitCode, offline.stderr).toBe(0)
+  }
 
   await page.evaluate(() => (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmStop())
 })

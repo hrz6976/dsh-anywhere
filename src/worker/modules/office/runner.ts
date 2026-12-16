@@ -163,7 +163,7 @@ interface LoadedFontAsset {
 
 interface LoadedWasmAssets {
   readonly programDirectory: string
-  readonly metadataLocation: string
+  readonly metadata: string | Blob
   readonly factory: LokFactory
   readonly wasmModule: WebAssembly.Module
   readonly dataBuffer: ArrayBuffer
@@ -255,7 +255,7 @@ async function probeWasmSource(source: OfficeWasmSource | null): Promise<string 
     return existsSync(fileURLToPath(source.wasm)) ? source.version : null
   }
   try {
-    const res = await fetch(source.wasm, { method: 'HEAD', cache: 'force-cache' })
+    const res = await runtimeAsset(source.wasm, { method: 'HEAD' })
     return res.ok ? source.version : null
   } catch {
     return null
@@ -283,12 +283,17 @@ async function loadWasmAssets(
   const data = await runtimeAsset(source.data)
   if (!data.ok) throw new OfficeWorkerError('unavailable', 'Missing LibreOffice data.')
   const dataBuffer = await new Response(meteredBody(data, tracker).pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const metadataLocation = source.metadata.startsWith('file://')
-    ? (await import('node:url')).fileURLToPath(source.metadata)
-    : source.metadata
+  let metadata: string | Blob
+  if (source.metadata.startsWith('file://')) {
+    metadata = (await import('node:url')).fileURLToPath(source.metadata)
+  } else {
+    const response = await runtimeAsset(source.metadata)
+    if (!response.ok) throw new OfficeWorkerError('unavailable', 'Missing LibreOffice metadata.')
+    metadata = await response.blob()
+  }
   const fonts = await readFonts(source.fonts, selectOfficeFonts(extension, bytes), tracker)
   tracker.initializing()
-  return { programDirectory: source.programDirectory, metadataLocation, factory, wasmModule, dataBuffer, fonts }
+  return { programDirectory: source.programDirectory, metadata, factory, wasmModule, dataBuffer, fonts }
 }
 
 interface LokFontMatchRequest {
@@ -460,6 +465,8 @@ async function withLokSession<T>(
     return out
   }
 
+  // The Emscripten loader reads a path in Node and fetches a URL in workers.
+  const metadataLocation = typeof assets.metadata === 'string' ? assets.metadata : URL.createObjectURL(assets.metadata)
   try {
     module = await assets.factory({
       noInitialRun: true,
@@ -481,7 +488,7 @@ async function withLokSession<T>(
       },
       getPreloadedPackage: () => assets.dataBuffer,
       locateFile(name: string) {
-        if (name === 'soffice.data.js.metadata') return assets.metadataLocation
+        if (name === 'soffice.data.js.metadata') return metadataLocation
         return name
       },
       dshResolveSystemFontFaces(req: LokFontMatchRequest) {
@@ -586,6 +593,7 @@ async function withLokSession<T>(
     fatal ||= err instanceof WebAssembly.RuntimeError
     throw err
   } finally {
+    if (typeof assets.metadata !== 'string') URL.revokeObjectURL(metadataLocation)
     if (module && !fatal) {
       if (document) {
         try {

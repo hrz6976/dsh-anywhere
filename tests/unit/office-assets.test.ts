@@ -28,6 +28,20 @@ it('opens a cached runtime without fetching it again', async () => {
   }
 })
 
+it('discovers a cached Office engine while offline', async () => {
+  const { runOfficeJob } = await import('../../src/worker/modules/office/runner.ts')
+  const source = { ...manifest.libreoffice, fonts: manifest.fonts, wasm: 'https://invalid.test/libreoffice.wasm.gz' }
+  const match = vi.fn(async () => new Response('cached'))
+  vi.stubGlobal('caches', { open: async () => ({ match }) })
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+  try {
+    expect(await runOfficeJob({ op: 'discover', source })).toMatchObject({ wasmAvailable: true })
+    expect(match).toHaveBeenCalledWith(source.wasm)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('separates five CJK faces from the Western and symbol archive', () => {
   const { fonts } = manifest
   expect(fonts.base.url).toMatch(/^fonts-base\.[a-f0-9]{16}\.tar\.gz$/)
