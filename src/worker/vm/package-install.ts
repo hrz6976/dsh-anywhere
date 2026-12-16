@@ -1,7 +1,8 @@
+import { runtimeAsset } from './runtime-asset.ts'
 import { fetchAsset } from './fetch-asset.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
 import type { ToolPackages } from '../../shared/protocol.ts'
-import { DownloadProgressTracker, formatByteSize, readResponseBytes } from './fetch-progress.ts'
+import { DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
 import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
@@ -94,9 +95,9 @@ export function packageCommands(
     const tracker = new DownloadProgressTracker('[dsh]', name, log, { expectedResponses: urls.length })
     tracker.start()
     for (const url of urls) {
-      const response = await fetchAsset(url, { cache: 'force-cache' })
+      const response = name === 'office' ? await runtimeAsset(url) : await fetchAsset(url, { cache: 'force-cache' })
       if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
-      await readResponseBytes(response, tracker)
+      await meteredBody(response, tracker).pipeTo(new WritableStream())
     }
     log(`Cached ${name}.`)
   }

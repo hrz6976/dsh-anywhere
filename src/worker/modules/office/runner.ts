@@ -3,16 +3,20 @@
  *
  * Engine selection inside the disposable `office-worker.js` sub-Worker:
  * 1. Single-threaded `dsh-libreoffice-kit` WASM (`USE_PTHREADS=0`, zero `SharedArrayBuffer`,
- *    `128–153 MiB` linear heap on Calc/Impress) when `libreoffice.<hash>.tar.gz` is available:
+ *    `128–153 MiB` linear heap on Calc/Impress) when `libreoffice.<hash>.wasm.gz` is available:
  *    full LibreOffice Writer, Calc (`recalculate`), Impress, and PDFium `renderImages`.
  * 2. Pure-TS `reamkit` fallback when WASM assets are not deployed: zero-download conversion
  *    of `.doc`/`.docx`/`.ppt`/`.pptx`/`.xls`/`.xlsx` to `pdf`/`html`/`md`/`svg`/`docx`/`xlsx`.
  */
-import { extractTarStream, readTarGzArchive } from '../../vm/tar-gz.ts'
+import type { DistroManifest } from '../../../shared/protocol.ts'
+import { runtimeAsset } from '../../vm/runtime-asset.ts'
+import { extractTarStream } from '../../vm/tar-gz.ts'
 import { fontsConfXml, normalizeFontKey, NORMALIZED_SUBSTITUTIONS, profileXml } from './fontconfig.ts'
 import { zlibSync } from 'fflate'
 import {
   DownloadProgressTracker,
+  compileWasmResponse,
+  meteredBody,
   readResponseBytes,
   type ProgressCallback,
 } from '../../vm/fetch-progress.ts'
@@ -70,9 +74,7 @@ export interface RenderedImageMeta {
   readonly byteLength: number
 }
 
-export interface OfficeWasmSource {
-  readonly archiveUrl: string
-  readonly version: string
+export type OfficeWasmSource = DistroManifest['libreoffice'] & {
   readonly fontArchiveUrl: string
   readonly fontArchiveSha256: string
 }
@@ -134,25 +136,6 @@ export type OfficeJobResponse =
     readonly missingFonts: string[]
   }
 
-interface PrebuildFontFace {
-  readonly file: string
-  readonly family: string
-}
-
-interface PrebuildManifest {
-  readonly version?: string
-  readonly status?: string
-  readonly engine?: {
-    readonly kind?: string
-    readonly programDirectory?: string
-    readonly metadata: string
-    readonly loader: string
-    readonly wasm: string
-    readonly data: string
-    readonly fontFaces: readonly PrebuildFontFace[]
-  }
-}
-
 interface EmscriptenFs {
   mkdirTree(path: string): void
   writeFile(path: string, data: Uint8Array): void
@@ -180,7 +163,6 @@ interface LoadedFontAsset {
 }
 
 interface LoadedWasmAssets {
-  readonly version: string
   readonly programDirectory: string
   readonly metadataLocation: string
   readonly factory: LokFactory
@@ -287,18 +269,17 @@ async function evaluateCjsLoader(codeText: string, loaderName: string): Promise<
   return mod.exports as LokFactory
 }
 
-let cachedSourceKey: string | null = null
-let cachedAssetsPromise: Promise<LoadedWasmAssets | null> | null = null
+let cachedEngine: { wasm: string; loader: string; factory: LokFactory; wasmModule: WebAssembly.Module } | undefined
 
 async function probeWasmSource(source: OfficeWasmSource | null): Promise<string | null> {
-  if (!source?.archiveUrl) return null
-  if (source.archiveUrl.startsWith('file://')) {
+  if (!source?.wasm) return null
+  if (source.wasm.startsWith('file://')) {
     const { existsSync } = await import('node:fs')
     const { fileURLToPath } = await import('node:url')
-    return existsSync(fileURLToPath(source.archiveUrl)) ? source.version : null
+    return existsSync(fileURLToPath(source.wasm)) ? source.version : null
   }
   try {
-    const res = await fetch(source.archiveUrl, { method: 'HEAD', cache: 'force-cache' })
+    const res = await fetch(source.wasm, { method: 'HEAD', cache: 'force-cache' })
     return res.ok ? source.version : null
   } catch {
     return null
@@ -306,89 +287,43 @@ async function probeWasmSource(source: OfficeWasmSource | null): Promise<string 
 }
 
 async function loadWasmAssets(source: OfficeWasmSource | null, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
-  if (!source?.archiveUrl) return null
-  const key = `${source.archiveUrl}|${source.fontArchiveUrl}`
-  if (cachedAssetsPromise !== null && cachedSourceKey === key) return await cachedAssetsPromise
-  cachedSourceKey = key
-  cachedAssetsPromise = (async () => {
-    const tracker = source.archiveUrl.startsWith('file://')
-      ? undefined
-      : new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, {
-        expectedResponses: 2,
-      })
-    tracker?.start()
-    const archive = await readTarGzArchive(source.archiveUrl, tracker)
-    if (archive === null) return null
-
-    const rawManifest = archive.get('libreoffice.json')
-    if (!rawManifest) return null
-    let manifest: PrebuildManifest
-    try {
-      manifest = JSON.parse(new TextDecoder().decode(rawManifest)) as PrebuildManifest
-    } catch {
-      return null
-    }
-    if (manifest.status !== 'built' || manifest.engine?.kind !== 'wasm') return null
-    const eng = manifest.engine
-    const loaderBytes = archive.get(eng.loader)
-    const wasmBytes = archive.get(eng.wasm)
-    const dataBytes = archive.get(eng.data)
-    const metadataBytes = archive.get(eng.metadata)
-    if (!loaderBytes || !wasmBytes || !dataBytes || !metadataBytes) return null
-
-    tracker?.initializing()
-    const [factory, wasmModule] = await Promise.all([
-      evaluateCjsLoader(new TextDecoder().decode(loaderBytes), eng.loader),
-      WebAssembly.compile(wasmBytes as Uint8Array<ArrayBuffer>),
-    ])
-
-    archive.clear()
-    const fontArchive = await readUrlBytes(source.fontArchiveUrl, tracker)
-    if (!fontArchive || await sha256Hex(fontArchive) !== source.fontArchiveSha256) {
-      throw new OfficeWorkerError('unavailable', 'Shared font archive is missing or has an invalid checksum.')
-    }
-    const fontStream = new ReadableStream<Uint8Array>({
-      start(controller) { controller.enqueue(fontArchive); controller.close() },
-    })
-      .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-    const fontEntries = await extractTarStream(fontStream)
-    const fonts = eng.fontFaces.map(({ file, family }) => {
-      const name = file.slice(file.lastIndexOf('/') + 1)
-      const bytes = fontEntries.get('usr/share/fonts/dsh/' + name)
-      if (!bytes?.length) throw new OfficeWorkerError('unavailable', 'Missing shared font: ' + name)
-      return { name, family, bytes }
-    })
-
-    const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
-    let metadataLocation: string
-    if (isBrowserWorker) {
-      metadataLocation = URL.createObjectURL(new Blob([metadataBytes as Uint8Array<ArrayBuffer>], { type: 'application/json' }))
-    } else {
-      const { writeFile } = await import('node:fs/promises')
-      const { tmpdir } = await import('node:os')
-      const { join } = await import('node:path')
-      metadataLocation = join(tmpdir(), `dsh-libreoffice-data-${String(process.pid)}.metadata`)
-      await writeFile(metadataLocation, metadataBytes)
-    }
-
-    const dataBuffer = dataBytes.buffer as ArrayBuffer
-    return {
-      version: manifest.version ?? source.version,
-      programDirectory: eng.programDirectory ?? '/instdir/program',
-      metadataLocation,
-      factory,
-      wasmModule,
-      dataBuffer,
-      fonts,
-    }
-  })()
-  cachedAssetsPromise.catch(() => {
-    if (cachedSourceKey === key) {
-      cachedAssetsPromise = null
-      cachedSourceKey = null
-    }
+  if (!source?.wasm) return null
+  const tracker = new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, { expectedResponses: 4 })
+  tracker.start()
+  if (cachedEngine?.wasm !== source.wasm || cachedEngine.loader !== source.loader) {
+    const response = await runtimeAsset(source.wasm).catch(() => null)
+    if (!response?.ok) return null
+    const wasmModule = await compileWasmResponse(response, tracker, true)
+    const loader = await runtimeAsset(source.loader)
+    if (!loader.ok) throw new OfficeWorkerError('unavailable', 'Missing LibreOffice loader.')
+    const code = await new Response(meteredBody(loader, tracker).pipeThrough(new DecompressionStream('gzip'))).text()
+    const factory = await evaluateCjsLoader(code, 'libreoffice.cjs')
+    cachedEngine = { wasm: source.wasm, loader: source.loader, factory, wasmModule }
+  }
+  const { wasmModule, factory } = cachedEngine
+  const data = await runtimeAsset(source.data)
+  if (!data.ok) throw new OfficeWorkerError('unavailable', 'Missing LibreOffice data.')
+  const dataBuffer = await new Response(meteredBody(data, tracker).pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  const metadataLocation = source.metadata.startsWith('file://')
+    ? (await import('node:url')).fileURLToPath(source.metadata)
+    : source.metadata
+  const fontArchive = await readUrlBytes(source.fontArchiveUrl, tracker)
+  if (!fontArchive || await sha256Hex(fontArchive) !== source.fontArchiveSha256) {
+    throw new OfficeWorkerError('unavailable', 'Shared font archive is missing or has an invalid checksum.')
+  }
+  const fontStream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(fontArchive); controller.close() },
   })
-  return await cachedAssetsPromise
+    .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+  const fontEntries = await extractTarStream(fontStream)
+  const fonts = source.fontFaces.map(({ file, family }) => {
+    const name = file.slice(file.lastIndexOf('/') + 1)
+    const bytes = fontEntries.get('usr/share/fonts/dsh/' + name)
+    if (!bytes?.length) throw new OfficeWorkerError('unavailable', 'Missing shared font: ' + name)
+    return { name, family, bytes }
+  })
+  tracker.initializing()
+  return { programDirectory: source.programDirectory, metadataLocation, factory, wasmModule, dataBuffer, fonts }
 }
 
 interface LokFontMatchRequest {

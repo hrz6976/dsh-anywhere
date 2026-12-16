@@ -9,11 +9,13 @@
  */
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { createReadStream, linkSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { linkSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { createGunzip } from 'node:zlib'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
+import { readTarGzArchive } from '../src/worker/vm/tar-gz.ts'
+import type { DistroManifest } from '../src/shared/protocol.ts'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
 import { injectManifest } from 'workbox-build'
@@ -220,7 +222,7 @@ async function packLinuxVmAssets() {
   }
   const { digests } = await guestPrebuilds(upKernel, false)
   const keys = Object.fromEntries(Object.entries(digests)
-    .filter(([name]) => name !== 'index.json')
+    .filter(([name]) => name !== 'index.json' && name !== 'libreoffice.tar.gz')
     .map(([name, digest]) => [name, publish(join(PROJECT_ROOT, 'prebuilds', name), name, digest)]))
 
   // Keep Wasmer's relative import graph intact, including its nested Worker and WASM URLs.
@@ -298,42 +300,29 @@ async function packLinuxVmAssets() {
     wasmBytes: sshWasmBytes.byteLength,
   }
 
-  // Read `version` from the first tar entry (`libreoffice.json`) without decompressing the full 126 MiB WASM.
-  const libreofficeVersion = await new Promise<string>((resolveVersion, rejectVersion) => {
-    const src = createReadStream(join(PROJECT_ROOT, 'prebuilds', 'libreoffice.tar.gz'))
-    const gz = createGunzip()
-    const chunks: Buffer[] = []
-    let total = 0
-    let targetSize = -1
-    const finish = (err?: Error) => {
-      src.destroy()
-      gz.destroy()
-      if (err) rejectVersion(err)
-    }
-    gz.on('error', finish)
-    src.on('error', finish)
-    gz.on('data', (chunk: Buffer) => {
-      chunks.push(chunk)
-      total += chunk.length
-      if (targetSize === -1 && total >= 512) {
-        const header = Buffer.concat(chunks, total)
-        const name = header.subarray(0, 100).toString('ascii').replace(/\0.*$/, '')
-        if (name !== 'libreoffice.json') {
-          finish(new Error(`Expected libreoffice.json as first entry of libreoffice.tar.gz, got "${name}"`))
-          return
-        }
-        targetSize = Number.parseInt(header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim(), 8)
-      }
-      if (targetSize >= 0 && total >= 512 + targetSize) {
-        const buf = Buffer.concat(chunks, total)
-        const meta = JSON.parse(buf.subarray(512, 512 + targetSize).toString('utf8')) as { version?: string }
-        finish()
-        resolveVersion(meta.version ?? '0.1.3-st')
-      }
-    })
-    gz.on('end', () => finish(new Error('Unexpected EOF reading libreoffice.json from libreoffice.tar.gz')))
-    src.pipe(gz)
-  })
+  function publishBytes(name: string, bytes: Uint8Array) {
+    const key = objectKey(name, createHash('sha256').update(bytes).digest('hex'))
+    writeFileSync(join(DIST_DIR, key), bytes)
+    r2Keys.push(key)
+    return key
+  }
+
+  // Split the pinned upstream tarball at build time. The browser compiles
+  // the Wasm stream before opening the Emscripten data package.
+  const archive = await readTarGzArchive(pathToFileURL(join(PROJECT_ROOT, 'prebuilds/libreoffice.tar.gz')).href)
+  if (!archive) throw Error('Could not extract LibreOffice prebuild')
+  const { version, status, engine } = JSON.parse(new TextDecoder().decode(archive.get('libreoffice.json'))) as {
+    version: string; status: string; engine: DistroManifest['libreoffice'] & { kind: string }
+  }
+  if (status !== 'built' || engine.kind !== 'wasm') throw Error('Expected a built LibreOffice Wasm engine')
+  const libreoffice: DistroManifest['libreoffice'] = {
+    version, programDirectory: engine.programDirectory, fontFaces: engine.fontFaces,
+    wasm: publishBytes('libreoffice.wasm.gz', gzipSync(archive.get(engine.wasm)!)),
+    data: publishBytes('libreoffice.data.gz', gzipSync(archive.get(engine.data)!)),
+    loader: publishBytes('libreoffice.cjs.gz', gzipSync(archive.get(engine.loader)!)),
+    metadata: publishBytes('libreoffice.metadata.json', archive.get(engine.metadata)!),
+  }
+  archive.clear()
 
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
@@ -345,7 +334,7 @@ async function packLinuxVmAssets() {
       core: coreFileName,
       index: keys['index.json'],
       ffmpeg,
-      libreoffice: { archive: keys['libreoffice.tar.gz'], version: libreofficeVersion },
+      libreoffice,
       onnx,
       tailscale,
       easytier,

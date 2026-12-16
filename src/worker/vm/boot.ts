@@ -337,9 +337,8 @@ async function bootOnce(): Promise<RunningVm> {
                   resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
                   resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
                 ],
-                ...(manifest.libreoffice?.archive
-                  ? { office: [resolveDistrosUrl(manifest.libreoffice.archive, self.location.href, manifest.distrosBase)] }
-                  : {}),
+                office: [manifest.libreoffice.wasm, manifest.libreoffice.loader, manifest.libreoffice.data, manifest.libreoffice.metadata]
+                  .map(path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase)),
                 onnx: [resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase)],
               },
             ),

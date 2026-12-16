@@ -136,15 +136,19 @@ export async function readResponseBytes(
   return out
 }
 
-export async function compileWasmResponse(res: Response, tracker?: DownloadProgressTracker): Promise<WebAssembly.Module> {
-  if (!res.body) throw new Error('Missing WebAssembly response body')
+export function meteredBody(res: Response, tracker?: DownloadProgressTracker) {
+  if (!res.body) throw new Error('Missing runtime response body')
   tracker?.addTotal(Number(res.headers.get('content-length')) || null)
-  const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+  return res.body.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
     transform(chunk, controller) {
       tracker?.addLoaded(chunk.byteLength)
       controller.enqueue(chunk)
     },
-    flush() { tracker?.initializing() },
   }))
+}
+
+export async function compileWasmResponse(res: Response, tracker?: DownloadProgressTracker, gzip = false): Promise<WebAssembly.Module> {
+  const metered = meteredBody(res, tracker)
+  const body = gzip ? metered.pipeThrough(new DecompressionStream('gzip')) : metered
   return WebAssembly.compileStreaming(new Response(body, { headers: { 'Content-Type': 'application/wasm' } }))
 }

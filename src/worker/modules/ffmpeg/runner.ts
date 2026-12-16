@@ -194,7 +194,9 @@ async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): P
     tracker.start()
     const res = await fetch(wasmUrl)
     if (!res.ok) throw new Error(`Failed to fetch ffmpeg-core.wasm (${String(res.status)}) from ${wasmUrl}`)
-    return await compileWasmResponse(res, tracker)
+    const module = await compileWasmResponse(res, tracker)
+    tracker.initializing()
+    return module
   })()
   cachedWasmModule.catch(() => {
     if (cachedWasmUrl === wasmUrl) {

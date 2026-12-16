@@ -23,9 +23,13 @@ import { manifest, servePythonPackages } from './python-fixture.ts'
 import { shareVmWorkspace } from './shared-vm-fixture.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
+const asset = (name: string) => pathToFileURL(join(ROOT, 'dist', name)).href
 const OFFICE_WASM_SOURCE: OfficeWasmSource = {
-  archiveUrl: pathToFileURL(join(ROOT, 'dist', manifest.libreoffice.archive)).href,
-  version: manifest.libreoffice.version,
+  ...manifest.libreoffice,
+  wasm: asset(manifest.libreoffice.wasm),
+  loader: asset(manifest.libreoffice.loader),
+  data: asset(manifest.libreoffice.data),
+  metadata: asset(manifest.libreoffice.metadata),
   fontArchiveUrl: pathToFileURL(join(ROOT, 'dist', manifest.packages.fonts.url)).href,
   fontArchiveSha256: manifest.packages.fonts.sha256,
 }

@@ -24,10 +24,12 @@ export async function resolveOfficeSource(): Promise<OfficeWasmSource | null> {
   try {
     const manifest = await getDistroManifest()
     const fonts = manifest.packages.fonts
-    if (!manifest.libreoffice?.archive || !fonts) return null
+    const engine = manifest.libreoffice
+    if (!engine?.wasm || !fonts) return null
+    const url = (path: string) => resolveDistrosUrl(path, self.location.href, manifest.distrosBase)
     return {
-      archiveUrl: resolveDistrosUrl(manifest.libreoffice.archive, self.location.href, manifest.distrosBase),
-      version: manifest.libreoffice.version,
+      ...engine,
+      wasm: url(engine.wasm), data: url(engine.data), loader: url(engine.loader), metadata: url(engine.metadata),
       fontArchiveUrl: resolveDistrosUrl(fonts.url, self.location.href, manifest.distrosBase),
       fontArchiveSha256: fonts.sha256,
     }

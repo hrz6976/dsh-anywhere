@@ -17,7 +17,6 @@ const manifest = JSON.parse(readFileSync(join(dist, 'vm/distro-manifest.json'), 
 const packages = JSON.parse(readFileSync(join(dist, manifest.index), 'utf8'))
 
 ensureLink(join(prebuilds, 'alpine-core.erofs'), manifest.core)
-ensureLink(join(prebuilds, 'libreoffice.tar.gz'), manifest.libreoffice.archive)
 ensureLink(join(prebuilds, 'tailscale.wasm.gz'), manifest.tailscale.wasm)
 ensureLink(join(prebuilds, 'easytier.wasm.gz'), manifest.easytier.wasm)
 ensureLink(join(prebuilds, 'ssh.wasm.gz'), manifest.ssh.wasm)

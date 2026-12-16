@@ -95,8 +95,13 @@ export interface DistroManifest {
     readonly wasm: string
   }
   readonly libreoffice: {
-    readonly archive: string
+    readonly wasm: string
+    readonly loader: string
+    readonly metadata: string
+    readonly data: string
     readonly version: string
+    readonly programDirectory: string
+    readonly fontFaces: readonly { file: string; family: string }[]
   }
   readonly onnx: {
     readonly wasm: string
