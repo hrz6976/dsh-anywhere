@@ -218,7 +218,7 @@ export function prepareVmAssets() {
     }
     const [kernel, alpine] = await Promise.all(bootAssets(manifest).map(([asset, url, size]) => load(asset, url, size)))
     return { kernel, alpine }
-  }).catch((error: unknown) => { assetLoad = undefined; throw error })
+  }).finally(() => { assetLoad = undefined })
   return assetLoad
 }
 
@@ -290,7 +290,6 @@ async function bootOnce(): Promise<RunningVm> {
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
   const assets = await prepareVmAssets()
-  if (IOS_APP) assetLoad = undefined // The next boot can read the local bundle again.
   const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
   let lastRevision = disk.hostRevision
