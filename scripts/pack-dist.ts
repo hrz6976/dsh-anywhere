@@ -45,7 +45,8 @@ const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'))
   config: { unpackablePackages: string[] }
 }
 const UNPACKABLE_PACKAGES = new Set(pkg.config.unpackablePackages)
-const networkPlugins = new Map([
+const browserPlugins = new Map([
+  ['@dsh-browser/local-mounts', join(PROJECT_ROOT, 'plugins/local-mounts')],
   ['@dsh-browser/tailscale', join(PROJECT_ROOT, 'plugins/tailscale')],
   ['@dsh-browser/easytier', join(PROJECT_ROOT, 'plugins/easytier')],
 ])
@@ -56,7 +57,7 @@ const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, u
   'agent-preset-registry': { default: 'chat' },
   'session-persistence-jsonl': { compression: 'none' },
   'ptc-runtime': { launch: { kind: 'node-script', executable: '/opt/dsh/bin/edge-ptc', bootstrapPath: '/workspace/ptc.mjs' } },
-  'sandbox-policy': { workspaceRoot: '/workspaces/default' },
+  'sandbox-policy': { workspaceRoot: '/workspaces/default', additionalWritableRoots: ['/mnt'] },
   'fs-sandbox': { cwd: '/workspaces/default' },
   'office-kit': { outputDirectory: '/root/.dsh/cache/office-kit' },
   'spill-local': { root: '/root/.dsh/cache/spills' },
@@ -75,7 +76,7 @@ function findRow(rows: unknown, id: string): { config?: unknown } | undefined {
 function readBundlePatches(bundle: string) {
   const cliDir = join(DSH_REPO, 'apps/cli')
   const manifest = join(cliDir, 'package.json')
-  const dir = networkPlugins.get(bundle) ?? resolveBundleDir('dsh-browser-build', bundle, manifest, cliDir)
+  const dir = browserPlugins.get(bundle) ?? resolveBundleDir('dsh-browser-build', bundle, manifest, cliDir)
   const declaration = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
     dsh?: { bundle?: Parameters<typeof bundlePatchPaths>[1] }
   }).dsh?.bundle
@@ -130,7 +131,7 @@ const platformPatch = [
   },
 ]
 const workspaces = indexWorkspacePackages(DSH_REPO) as Map<string, string>
-for (const [name, dir] of networkPlugins) workspaces.set(name, dir)
+for (const [name, dir] of browserPlugins) workspaces.set(name, dir)
 workspaces.set(pluginManifest.name, PLUGIN_DIR)
 workspaces.set(linuxRuntimeManifest.name, LINUX_RUNTIME_DIR)
 
@@ -142,7 +143,7 @@ const filteredDeps: Record<string, string> = {}
 for (const [dep, ver] of Object.entries(installationPkg.dependencies ?? {})) {
   if (!UNPACKABLE_PACKAGES.has(dep)) filteredDeps[dep] = ver
 }
-for (const bundle of [...CONNECTOR_BUNDLES, ...networkPlugins.keys()]) {
+for (const bundle of [...CONNECTOR_BUNDLES, ...browserPlugins.keys()]) {
   if (UNPACKABLE_PACKAGES.has(bundle)) continue
   const dir = workspaces.get(bundle)
   if (dir === undefined) continue

@@ -213,3 +213,5 @@ export class LocalMounts implements Fs {
     }, opened)
   }
 }
+
+export const localMounts = new LocalMounts()

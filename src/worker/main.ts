@@ -12,6 +12,7 @@ import { isSshWorkspace, sshRoot } from '../shared/ssh-workspace.ts'
 import '../shared/polyfills.ts'
 import { configureEdge } from './modules/edge/index.ts'
 import { restoreProfilePlugins, watchProfilePlugins } from './modules/edge/plugins.ts'
+import { localMounts, type LocalMount } from './mounts.ts'
 import { attachSshTools } from './ssh-tool.ts'
 import { createWorkerHost, type WorkerHost } from '#dsh-runtime/worker-host.ts'
 import '#dsh-runtime/node/builtin_modules/implemented/buffer.ts'
@@ -166,7 +167,11 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { flushed: true, backend: disk.backend }
     case 'storageStatus':
       return { backend: disk.backend, usage: disk.usage() }
+    case 'setLocalMounts':
+      localMounts.set(req.payload as LocalMount[])
+      return
     case 'resetStorage':
+      localMounts.set([])
       resetHostPreferences()
       wisp.setWispUrl(getEffectiveWispUrl())
       http.learned.clear()
@@ -344,6 +349,7 @@ self.addEventListener('message', (event: MessageEvent) => {
     setVmNetworkBackend(getHostPreferencesStatus().networkBackend, savedCidr)
     setVmMemoryMiB(data.memoryMiB)
     controlPort = port
+    localMounts.onDenied = mount => port.postMessage({ event: 'local-mount-denied', id: mount.id } satisfies ControlEvent)
     attachSshTools(port)
     configureAccountBridge(config, (evt: ControlEvent) => { port.postMessage(evt) })
     attachControlPort(port)

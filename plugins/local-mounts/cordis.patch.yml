@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-browser-local-mounts
+      name: '@dsh-browser/local-mounts'

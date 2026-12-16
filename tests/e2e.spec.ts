@@ -32,6 +32,7 @@ interface BrowserApiWindow {
       setSecret(id: string, secret: { password: string }): Promise<unknown>
     }
     vmStatus(): Promise<{ running: boolean }>
+    vmStop(): Promise<unknown>
     flush(): Promise<unknown>
     vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
     writeFile(path: string, bytes: Uint8Array): Promise<unknown>
@@ -1969,4 +1970,59 @@ PY`,
     await modal.getByRole('button', { name: '完成登录' }).click()
     await modal.getByText(/state mismatch/).waitFor({ timeout: 10_000 })
   })
+})
+
+test('chrome-only: manage shared local folders in the session panel and remount after restart', async ({ page }) => {
+  test.setTimeout(120_000)
+  await mockModel(page, [[{ type: 'text', text: 'Mount test ready' }]])
+  await onboard(page)
+  await send(page, 'Start a session')
+  await expect(page.getByText('Mount test ready', { exact: true }).first()).toBeVisible()
+  await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: /本地文件夹$/ })
+  await expect(toggle).toHaveAttribute('aria-checked', 'false', { timeout: 4000 })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('treeitem', { name: /^Title/ }).first().click()
+  const show = page.locator('[data-session-panel-toggle]')
+  await expect(show).toBeVisible({ timeout: 5000 })
+  if (await show.getAttribute('aria-expanded') !== 'true') await show.click()
+  await page.evaluate(() => {
+    let index = 0
+    Object.assign(window, { showDirectoryPicker: async ({ mode }: { mode: string }) => {
+      const root = await navigator.storage.getDirectory()
+      if (mode !== (index ? 'read' : 'readwrite')) throw Error('unexpected picker mode')
+      const folder = await root.getDirectoryHandle(index++ ? '报告 (2026)' : '报告 2026', { create: true })
+      const file = await folder.getFileHandle('input.txt', { create: true })
+      const writable = await file.createWritable()
+      await writable.write('abc')
+      await writable.close()
+      return folder
+    } })
+  })
+  const add = page.getByRole('button', { name: '添加本地文件夹' })
+  await add.click({ timeout: 6000 })
+  await expect(page.getByText('/mnt/报告-2026', { exact: true })).toBeVisible()
+  await page.getByRole('checkbox', { name: '只读' }).check()
+  await add.click({ timeout: 6000 })
+  await expect(page.getByText('/mnt/报告-2026-2', { exact: true })).toBeVisible()
+  const run = (command: string) => page.evaluate(async command =>
+    (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('bash', ['-ec', command]), command)
+  expect(await run('echo xyz >> /mnt/报告-2026/input.txt; cat /mnt/报告-2026/input.txt')).toMatchObject({ exitCode: 0, stdout: 'abcxyz\n' })
+  expect((await run('echo no > /mnt/报告-2026-2/input.txt')).exitCode).not.toBe(0)
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStop())
+  expect((await run('cat /mnt/报告-2026/input.txt')).stdout).toBe('abcxyz\n')
+  await page.getByRole('button', { name: '卸载 /mnt/报告-2026', exact: true }).click()
+  await expect(page.getByText('/mnt/报告-2026', { exact: true })).toHaveCount(0)
+  expect((await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+  await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('')
+  await toggle.click()
+  await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
 })

@@ -11,6 +11,8 @@ export function createCompositeVfs(image: MemoryVfs, disk: OpfsVfs): Vfs {
   image.seedDirectory(USER_HOME)
   image.seedDirectory(WORKSPACES)
   image.seedDirectory(HOST_TMP)
+  // Harness validates writable roots with realpathSync.native and statSync.
+  image.seedDirectory('/mnt')
 
   function locate(path: string, follow = true, recursive = false): { store: Vfs; path: string; volume?: string } {
     if (!volume(path) && !volume(vfsPath(path))) return { store: image, path }

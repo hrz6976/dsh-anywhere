@@ -33,6 +33,7 @@ import { packageCommands, packageLaunchers } from './package-install.ts'
 import { createTailscaleCommands } from './tailscale-command.ts'
 import { cachedVmAsset, loadVmAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
+import { localMounts } from '../mounts.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
 import { attachGuestNetwork, vmTailscaleClient } from './network-host.ts'
 
@@ -297,12 +298,13 @@ async function bootOnce(): Promise<RunningVm> {
   const assets = await prepareVmAssets()
   const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
-  let lastRevision = disk.hostRevision
+  const revisionOf = () => disk.hostRevision + localMounts.revision
+  let lastRevision = revisionOf()
   let dropping: Promise<void> | undefined
   const dropCaches = async (): Promise<void> => {
-    while (lastRevision !== disk.hostRevision) {
+    while (lastRevision !== revisionOf()) {
       dropping ??= (async () => {
-        const revision = disk.hostRevision
+        const revision = revisionOf()
         const result = await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
         if (result.exitCode !== 0) throw new Error('Could not refresh shared Linux files: ' + result.stderr)
         lastRevision = revision
@@ -327,6 +329,7 @@ async function bootOnce(): Promise<RunningVm> {
             { kind: 'data', template: 'bundled', backend: 'opfs', name: DATA_DISK_NAME, version: DATA_DISK_VERSION },
           ],
           mounts: {
+            '/mnt': localMounts,
             [WORKSPACES]: mountVfs(disk, WORKSPACES),
             [USER_HOME]: mountVfs(disk, USER_HOME),
             [DSH_ROOT]: { fs: mountReadOnlyVfs(image, DSH_ROOT), readOnly: true },

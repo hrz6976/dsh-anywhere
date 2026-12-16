@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Local folders",
+    "description": "Mount folders from your computer under /mnt in the session panel. All local workspaces share them."
+  }
+}

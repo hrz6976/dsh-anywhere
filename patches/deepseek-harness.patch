@@ -2175,24 +2175,26 @@ index cfa2570fe5..a803b23f55 100644
          specifier: workspace:*
          version: link:../ui-session
 diff --git a/packages/util/official-bundles/src/bundles.ts b/packages/util/official-bundles/src/bundles.ts
-index 27a240e94c..955c9d540b 100644
+index 27a240e94c..1346de4847 100644
 --- a/packages/util/official-bundles/src/bundles.ts
 +++ b/packages/util/official-bundles/src/bundles.ts
-@@ -66,4 +66,6 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
+@@ -66,4 +66,7 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
   */
  export const OPTIONAL_BUNDLES: readonly string[] = [
 +  '@dsh-browser/tailscale',
 +  '@dsh-browser/easytier',
++  '@dsh-browser/local-mounts',
    '@deepseek-ai/dsh-timeline',
    '@deepseek-ai/dsh-office-frame-forwarding-bundle',
 diff --git a/packages/util/official-bundles/src/plugin-manager.ts b/packages/util/official-bundles/src/plugin-manager.ts
-index eba57e054f..4d190faf2d 100644
+index eba57e054f..7dde286511 100644
 --- a/packages/util/official-bundles/src/plugin-manager.ts
 +++ b/packages/util/official-bundles/src/plugin-manager.ts
-@@ -74,4 +74,6 @@ export const MORE_BUNDLES: readonly string[] = [
+@@ -74,4 +74,7 @@ export const MORE_BUNDLES: readonly string[] = [
  /** Official bundles the plugin manager marks with the Experimental badge. */
  export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
 +  '@dsh-browser/tailscale',
 +  '@dsh-browser/easytier',
++  '@dsh-browser/local-mounts',
    '@deepseek-ai/dsh-timeline',
    '@deepseek-ai/dsh-experimental-terminal-bundle',

@@ -8,6 +8,7 @@ import {
 import {
   deliverCallback, listenForBroadcastCallbacks, resolveHostConfig, suppressIosBlankPopup,
 } from './account-bridge.ts'
+import { createLocalMounts } from './local-mounts.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
 import { createAppUpdates } from './app-updates.ts'
 import { trackBoot } from './boot-progress.ts'
@@ -73,6 +74,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-host' })
   const ctrl = createControlClient(worker, config)
   const api = createBrowserApi(ctrl)
+  const localMounts = createLocalMounts(ctrl)
   const networks = createMeshPlugins(new URL(import.meta.url), api)
   const save = () => Promise.all([api.flush(), networks.flush()])
   const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, save)
@@ -111,6 +113,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
   })
   ;(globalThis as Record<string, unknown>).__DSH_BROWSER__ = {
     ...api,
+    localMounts,
     updates,
     config,
     networks,
@@ -126,6 +129,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
       await (await getRemoteHostStore()).clearAll()
       localStorage.removeItem(INSTANCE_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
+      await localMounts.reset()
       await networks.reset()
       return await api.resetStorage()
     },

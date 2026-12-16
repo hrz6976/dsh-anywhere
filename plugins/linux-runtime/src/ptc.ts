@@ -26,7 +26,7 @@ export function launchPtc(spec: SubprocessSpawnSpec): SubprocessHandle | undefin
   const writable = policy?.mode === 'workspace-write'
   const roots = policy ? [
     { path: policy.workspaceRoot, writable },
-    ...writable ? (policy.additionalWritableRoots ?? []).map(path => ({ path, writable })) : [],
+    ...writable ? (policy.additionalWritableRoots ?? []).filter(path => path !== '/mnt').map(path => ({ path, writable })) : [],
   ] : [{ path: '/workspaces', writable: true }, { path: '/root', writable: true }]
   const process = spawnPtc(spec.argv.slice(1), spec.cwd, roots)
   const input = process.stdin.getWriter()
