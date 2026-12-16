@@ -6,8 +6,7 @@ import type { CommandsOption } from 'unkernel/web'
 import { resolveDistrosUrl } from '../../../shared/protocol.ts'
 import { getDistroManifest } from '../../vm/boot.ts'
 import { createEphemeralWorkerPool, transferableBytes, WorkerCrashError, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
-import { fetchAsset } from '../../vm/fetch-asset.ts'
-import { extractTarStream } from '../../vm/tar-gz.ts'
+import { readFonts, resolveFonts } from '../../vm/runtime-fonts.ts'
 import { buildOfficeCommands, type OfficeCommandsOptions } from './commands.ts'
 import {
   validateOutputBytes,
@@ -23,15 +22,14 @@ export async function resolveOfficeSource(): Promise<OfficeWasmSource | null> {
   if (!isBrowserWorker) return null
   try {
     const manifest = await getDistroManifest()
-    const fonts = manifest.packages.fonts
+    const fonts = manifest.fonts
     const engine = manifest.libreoffice
     if (!engine?.wasm || !fonts) return null
     const url = (path: string) => resolveDistrosUrl(path, self.location.href, manifest.distrosBase)
     return {
       ...engine,
       wasm: url(engine.wasm), data: url(engine.data), loader: url(engine.loader), metadata: url(engine.metadata),
-      fontArchiveUrl: resolveDistrosUrl(fonts.url, self.location.href, manifest.distrosBase),
-      fontArchiveSha256: fonts.sha256,
+      fonts: resolveFonts(fonts, url),
     }
   } catch {
     return null
@@ -65,14 +63,8 @@ async function recoverPdf(
   const { Ream } = await import(url.href) as typeof import('./ream.ts')
 
   // Use the packaged CJK TrueType font. Without fontBytes Ream contacts a font CDN.
-  const digest = source.fontArchiveSha256.match(/../g)!.map(hex => Number.parseInt(hex, 16))
-  const response = await fetchAsset(source.fontArchiveUrl, {
-    integrity: 'sha256-' + btoa(String.fromCharCode(...digest)), signal,
-  })
-  if (!response.ok || !response.body) throw new OfficeWorkerError('unavailable', 'Shared font archive is missing.')
-  const path = 'usr/share/fonts/dsh/LXGWWenKai-Regular.ttf'
-  const fonts = await extractTarStream(response.body.pipeThrough(new DecompressionStream('gzip')), name => name === path)
-  const fontBytes = fonts.get(path)
+  const [font] = await readFonts(source.fonts, face => face.name === 'LXGWWenKai-Regular.ttf', undefined, signal)
+  const fontBytes = font?.bytes
   if (!fontBytes) throw new OfficeWorkerError('unavailable', 'Missing shared font: LXGWWenKai-Regular.ttf')
   signal?.throwIfAborted()
   const output = await Ream.parse(req.bytes).convert('pdf', { fontBytes })

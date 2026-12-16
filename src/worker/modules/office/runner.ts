@@ -10,14 +10,13 @@
  */
 import type { DistroManifest } from '../../../shared/protocol.ts'
 import { runtimeAsset } from '../../vm/runtime-asset.ts'
-import { extractTarStream } from '../../vm/tar-gz.ts'
+import { readFonts } from '../../vm/runtime-fonts.ts'
 import { fontsConfXml, normalizeFontKey, NORMALIZED_SUBSTITUTIONS, profileXml } from './fontconfig.ts'
 import { zlibSync } from 'fflate'
 import {
   DownloadProgressTracker,
   compileWasmResponse,
   meteredBody,
-  readResponseBytes,
   type ProgressCallback,
 } from '../../vm/fetch-progress.ts'
 
@@ -75,8 +74,7 @@ export interface RenderedImageMeta {
 }
 
 export type OfficeWasmSource = DistroManifest['libreoffice'] & {
-  readonly fontArchiveUrl: string
-  readonly fontArchiveSha256: string
+  readonly fonts: DistroManifest['fonts']
 }
 
 export type OfficeJobRequest =
@@ -138,7 +136,7 @@ export type OfficeJobResponse =
 
 interface EmscriptenFs {
   mkdirTree(path: string): void
-  writeFile(path: string, data: Uint8Array): void
+  writeFile(path: string, data: Uint8Array, options?: { canOwn: boolean }): void
   analyzePath(path: string): { exists: boolean }
   stat(path: string): { mode: number; size: number }
   isFile(mode: number): boolean
@@ -226,29 +224,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function readUrlBytes(url: string, tracker?: DownloadProgressTracker): Promise<Uint8Array | null> {
-  if (url.startsWith('file://')) {
-    const { readFile } = await import('node:fs/promises')
-    const { fileURLToPath } = await import('node:url')
-    try {
-      return new Uint8Array(await readFile(fileURLToPath(url)))
-    } catch {
-      return null
-    }
-  }
-  try {
-    const res = await fetch(url)
-    if (!res.ok) {
-      tracker?.addTotal(null)
-      return null
-    }
-    return await readResponseBytes(res, tracker)
-  } catch {
-    tracker?.addTotal(null)
-    return null
-  }
-}
-
 async function evaluateCjsLoader(codeText: string, loaderName: string): Promise<LokFactory> {
   const isBrowserWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope
   const nodeRequire = !isBrowserWorker
@@ -307,21 +282,7 @@ async function loadWasmAssets(source: OfficeWasmSource | null, onProgress?: Prog
   const metadataLocation = source.metadata.startsWith('file://')
     ? (await import('node:url')).fileURLToPath(source.metadata)
     : source.metadata
-  const fontArchive = await readUrlBytes(source.fontArchiveUrl, tracker)
-  if (!fontArchive || await sha256Hex(fontArchive) !== source.fontArchiveSha256) {
-    throw new OfficeWorkerError('unavailable', 'Shared font archive is missing or has an invalid checksum.')
-  }
-  const fontStream = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(fontArchive); controller.close() },
-  })
-    .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-  const fontEntries = await extractTarStream(fontStream)
-  const fonts = source.fontFaces.map(({ file, family }) => {
-    const name = file.slice(file.lastIndexOf('/') + 1)
-    const bytes = fontEntries.get('usr/share/fonts/dsh/' + name)
-    if (!bytes?.length) throw new OfficeWorkerError('unavailable', 'Missing shared font: ' + name)
-    return { name, family, bytes }
-  })
+  const fonts = await readFonts(source.fonts, () => true, tracker)
   tracker.initializing()
   return { programDirectory: source.programDirectory, metadataLocation, factory, wasmModule, dataBuffer, fonts }
 }
@@ -423,7 +384,7 @@ async function withLokSession<T>(
       let p = mountedFontPaths.get(f.name)
       if (p === undefined) {
         p = `/dsh-fonts/${f.name}`
-        memFs.writeFile(p, f.bytes)
+        memFs.writeFile(p, f.bytes, { canOwn: true })
         mountedFontPaths.set(f.name, p)
       }
       records.push({ path: p, family: f.family })
@@ -542,7 +503,7 @@ async function withLokSession<T>(
           })
           if (pdf) {
             for (const font of assets.fonts) {
-              mod.FS.writeFile(`/usr/share/fonts/dsh-pdfium/${font.name}`, font.bytes)
+              mod.FS.writeFile(`/usr/share/fonts/dsh-pdfium/${font.name}`, font.bytes, { canOwn: true })
             }
           } else {
             // Seed default metric-compatible Western + Symbol faces; CJK & other families mount on demand via dshResolveSystemFontFaces.

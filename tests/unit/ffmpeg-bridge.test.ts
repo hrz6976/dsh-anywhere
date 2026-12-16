@@ -6,6 +6,7 @@
  * - `bwrap` & `assertWritableGuestPath` read-only / attachment protection (`EROFS`)
  * - Cancellation (`AbortSignal`) and idle Worker termination (`0 B` retained WASM linear memory)
  */
+import { resolveFonts } from '../../src/worker/vm/runtime-fonts.ts'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -23,7 +24,6 @@ import { shareVmWorkspace } from './shared-vm-fixture.ts'
 const ROOT = resolve(import.meta.dirname, '../..')
 const CORE_JS_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core'))).href
 const WASM_URL = pathToFileURL(fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm'))).href
-const FONTS_ARCHIVE_URL = pathToFileURL(join(ROOT, 'prebuilds/fonts.tar.gz')).href
 
 describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
   let vm: { exec: WorkerKernel['exec']; stop: () => Promise<void> }
@@ -46,7 +46,7 @@ describe('Modular Ephemeral WASM FFmpeg & FFprobe bridge', () => {
         dropCaches: async () => {
           await kernel.exec('sh', ['-ec', 'echo 3 > /proc/sys/vm/drop_caches'], { user: 'root' })
         },
-        getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL, fontArchiveUrl: FONTS_ARCHIVE_URL }),
+        getWasmUrls: () => ({ coreJsUrl: CORE_JS_URL, wasmUrl: WASM_URL, fonts: resolveFonts(manifest.fonts, name => pathToFileURL(join(ROOT, 'dist', name)).href) }),
       }),
       log: () => {},
       onOutput: () => {},

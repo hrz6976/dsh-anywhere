@@ -10,7 +10,8 @@ import {
   compileWasmResponse,
   type ProgressCallback,
 } from '../../vm/fetch-progress.ts'
-import { readTarGzArchive } from '../../vm/tar-gz.ts'
+import type { RuntimeFonts } from '../../../shared/protocol.ts'
+import { readFonts } from '../../vm/runtime-fonts.ts'
 
 export interface StagedFile {
   readonly path: string
@@ -26,7 +27,7 @@ export interface FfmpegRunRequest {
   readonly files: StagedFile[]
   readonly coreJsUrl: string
   readonly wasmUrl: string
-  readonly fontArchiveUrl?: string
+  readonly fonts?: RuntimeFonts
   readonly neededFonts?: readonly string[]
 }
 
@@ -143,17 +144,14 @@ let cachedFactoryUrl: string | null = null
 let cachedFactory: Promise<FfmpegCoreFactory> | null = null
 let cachedWasmUrl: string | null = null
 let cachedWasmModule: Promise<WebAssembly.Module> | null = null
-async function loadFonts(url: string, names: readonly string[], onProgress?: ProgressCallback): Promise<StagedFile[]> {
+
+async function loadFonts(fonts: RuntimeFonts, names: readonly string[], onProgress?: ProgressCallback): Promise<StagedFile[]> {
   const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', onProgress)
   tracker.start()
   const wanted = new Set(names.map(name => name.toLowerCase()))
-  const entries = await readTarGzArchive(url, tracker, path => {
-    const file = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
-    const family = file.replace(/(?:-[^.]+)?\.(ttf|otf|ttc)$/, '')
-    return wanted.has(file) || wanted.has(family)
-  })
-  if (entries === null) throw new Error(`Failed to fetch fonts archive from ${url}`)
-  return Array.from(entries, ([path, data]) => ({ path: '/dsh-fonts/' + path.slice(path.lastIndexOf('/') + 1), data }))
+  const faces = await readFonts(fonts, ({ name, family }) =>
+    wanted.has(name.toLowerCase()) || wanted.has(family.toLowerCase().replace(/\s/g, '')), tracker)
+  return faces.map(({ name, bytes }) => ({ path: '/dsh-fonts/' + name, data: bytes }))
 }
 
 async function loadFactory(coreJsUrl: string): Promise<FfmpegCoreFactory> {
@@ -214,7 +212,7 @@ export async function runFfmpegInMemory(
   const [createCore, wasmModule, fonts] = await Promise.all([
     loadFactory(req.coreJsUrl),
     loadWasmModule(req.wasmUrl, onProgress),
-    req.fontArchiveUrl && req.neededFonts ? loadFonts(req.fontArchiveUrl, req.neededFonts, onProgress) : Promise.resolve<StagedFile[]>([]),
+    req.fonts && req.neededFonts ? loadFonts(req.fonts, req.neededFonts, onProgress) : Promise.resolve<StagedFile[]>([]),
   ])
 
   let stdinOffset = 0

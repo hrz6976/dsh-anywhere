@@ -7,6 +7,7 @@
  *    emits `dist/open-in-app/apps` and Cloudflare Workers `dist/_headers`.
  * 4. Injects the hashed precache manifest into `dist/sw.js` via `workbox-build`.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { linkSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -15,7 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { readTarGzArchive } from '../src/worker/vm/tar-gz.ts'
-import type { DistroManifest } from '../src/shared/protocol.ts'
+import type { DistroManifest, RuntimeFonts } from '../src/shared/protocol.ts'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
 import { injectManifest } from 'workbox-build'
@@ -312,17 +313,49 @@ async function packLinuxVmAssets() {
   const archive = await readTarGzArchive(pathToFileURL(join(PROJECT_ROOT, 'prebuilds/libreoffice.tar.gz')).href)
   if (!archive) throw Error('Could not extract LibreOffice prebuild')
   const { version, status, engine } = JSON.parse(new TextDecoder().decode(archive.get('libreoffice.json'))) as {
-    version: string; status: string; engine: DistroManifest['libreoffice'] & { kind: string }
+    version: string; status: string; engine: Omit<DistroManifest['libreoffice'], 'version'> & {
+      kind: string; fontFaces: { file: string; family: string }[]
+    }
   }
   if (status !== 'built' || engine.kind !== 'wasm') throw Error('Expected a built LibreOffice Wasm engine')
   const libreoffice: DistroManifest['libreoffice'] = {
-    version, programDirectory: engine.programDirectory, fontFaces: engine.fontFaces,
+    version, programDirectory: engine.programDirectory,
     wasm: publishBytes('libreoffice.wasm.gz', gzipSync(archive.get(engine.wasm)!)),
     data: publishBytes('libreoffice.data.gz', gzipSync(archive.get(engine.data)!)),
     loader: publishBytes('libreoffice.cjs.gz', gzipSync(archive.get(engine.loader)!)),
     metadata: publishBytes('libreoffice.metadata.json', archive.get(engine.metadata)!),
   }
   archive.clear()
+
+  // The Linux guest still installs the intact font package. Host workers can
+  // load the small faces together and fetch individual CJK faces separately.
+  function publishFont(name: string, bytes: Uint8Array) {
+    const compressed = gzipSync(bytes)
+    const sha256 = createHash('sha256').update(compressed).digest('hex')
+    return { url: publishBytes(name, compressed), sha256 }
+  }
+  const temp = mkdtempSync(join(tmpdir(), 'dsh-fonts-'))
+  let fonts: RuntimeFonts
+  try {
+    execFileSync('tar', ['-xzf', join(PROJECT_ROOT, 'prebuilds/fonts.tar.gz'), '-C', temp])
+    const dir = join(temp, 'usr/share/fonts/dsh')
+    const base: string[] = []
+    const faces = engine.fontFaces.map(({ file, family }) => {
+      const name = file.split('/').at(-1)!
+      if (['Noto Sans SC', 'Noto Serif SC', 'LXGW WenKai'].includes(family)) {
+        const asset = publishFont(`fonts.${name}.gz`, readFileSync(join(dir, name)))
+        return { name, family, asset }
+      }
+      base.push(name)
+      return { name, family }
+    })
+    const tar = execFileSync('tar', ['--format=ustar', '-cf', '-', '-C', dir, ...base], {
+      maxBuffer: 32 * 1024 * 1024, env: { ...process.env, COPYFILE_DISABLE: '1' },
+    })
+    fonts = { base: publishFont('fonts-base.tar.gz', tar), faces }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
 
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
@@ -335,6 +368,7 @@ async function packLinuxVmAssets() {
       index: keys['index.json'],
       ffmpeg,
       libreoffice,
+      fonts,
       onnx,
       tailscale,
       easytier,

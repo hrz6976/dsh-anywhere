@@ -10,7 +10,7 @@ it('publishes independent Office assets instead of a monolithic runtime archive'
   expect(wasm).toMatch(/^libreoffice\.[a-f0-9]{16}\.wasm\.gz$/)
   for (const asset of [wasm, data, loader, metadata]) expect(published).toContain(asset)
   expect(published.some(key => /^libreoffice\..+\.tar\.gz$/.test(key))).toBe(false)
-  expect(manifest.libreoffice.fontFaces).toHaveLength(34)
+  expect(manifest.fonts.faces).toHaveLength(34)
 })
 
 it('opens a cached runtime without fetching it again', async () => {
@@ -26,4 +26,26 @@ it('opens a cached runtime without fetching it again', async () => {
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('separates five CJK faces from the Western and symbol archive', () => {
+  const { fonts } = manifest
+  expect(fonts.base.url).toMatch(/^fonts-base\.[a-f0-9]{16}\.tar\.gz$/)
+  expect(fonts.faces.filter(face => face.asset)).toHaveLength(5)
+  expect(fonts.faces.filter(face => !face.asset)).toHaveLength(29)
+})
+
+it('reads only selected font assets and rejects a bad digest', async () => {
+  const { readFonts, resolveFonts } = await import('../../src/worker/vm/runtime-fonts.ts')
+  const { pathToFileURL } = await import('node:url')
+  const source = resolveFonts(manifest.fonts, key => pathToFileURL(join(dist, key)).href)
+  const missing = { url: 'file:///does-not-exist.gz', sha256: '' }
+  const cjk = await readFonts({ ...source, base: missing }, face => face.name === 'LXGWWenKai-Regular.ttf')
+  expect(cjk.map(face => face.name)).toEqual(['LXGWWenKai-Regular.ttf'])
+  const latin = await readFonts({
+    ...source, faces: source.faces.map(face => face.asset ? { ...face, asset: missing } : face),
+  }, face => face.name === 'LiberationSans-Regular.ttf')
+  expect(latin.map(face => face.name)).toEqual(['LiberationSans-Regular.ttf'])
+  await expect(readFonts({ ...source, base: { ...source.base, sha256: 'bad' } },
+    face => face.name === 'LiberationSans-Regular.ttf')).rejects.toThrow('checksum')
 })

@@ -13,18 +13,12 @@ import {
 } from '../../vm/guest-paths.ts'
 import type { FfmpegRunRequest, FfmpegRunResponse, StagedFile } from './runner.ts'
 
+type FfmpegAssets = Pick<FfmpegRunRequest, 'coreJsUrl' | 'wasmUrl' | 'fonts'>
+
 export interface FfmpegCommandsOptions {
   readonly fs: SharedFileIO
   readonly dropCaches: () => Promise<void>
-  readonly getWasmUrls: () => Promise<{
-    readonly coreJsUrl: string
-    readonly wasmUrl: string
-    readonly fontArchiveUrl?: string
-  }> | {
-    readonly coreJsUrl: string
-    readonly wasmUrl: string
-    readonly fontArchiveUrl?: string
-  }
+  readonly getWasmUrls: () => FfmpegAssets | Promise<FfmpegAssets>
   readonly runWorker: (req: FfmpegRunRequest, opts?: EphemeralRunOptions) => Promise<FfmpegRunResponse>
   readonly workerEntryUrl?: string
 }
@@ -275,7 +269,7 @@ async function handleFfmpeg(
         files: staged.files,
         coreJsUrl: urls.coreJsUrl,
         wasmUrl: urls.wasmUrl,
-        ...(staged.neededFonts.length && urls.fontArchiveUrl ? { fontArchiveUrl: urls.fontArchiveUrl, neededFonts: staged.neededFonts } : {}),
+        ...(staged.neededFonts.length && urls.fonts ? { fonts: urls.fonts, neededFonts: staged.neededFonts } : {}),
       },
       {
         transferInput: true,

@@ -12,7 +12,7 @@ it('selects distinct drawtext faces across filters and keeps explicit font files
   const { ffmpeg } = buildFfmpegCommands({
     fs: { stat: async () => undefined } as never,
     dropCaches: async () => {},
-    getWasmUrls: () => ({ wasmUrl: '', coreJsUrl: '', fontArchiveUrl: 'fonts' }),
+    getWasmUrls: () => ({ wasmUrl: '', coreJsUrl: '', fonts: { base: { url: '', sha256: '' }, faces: [] } }),
     runWorker,
   })
   await ffmpeg({

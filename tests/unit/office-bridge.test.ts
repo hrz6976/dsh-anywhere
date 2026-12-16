@@ -6,6 +6,7 @@
  * - Verifies sandbox write protection (`EROFS`) and idle Worker auto-termination (`0 B` idle RAM)
  * - Runs full single-threaded WASM `recalculate` & `renderImages` assertions when `soffice.wasm` is staged
  */
+import { resolveFonts } from '../../src/worker/vm/runtime-fonts.ts'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -30,8 +31,7 @@ const OFFICE_WASM_SOURCE: OfficeWasmSource = {
   loader: asset(manifest.libreoffice.loader),
   data: asset(manifest.libreoffice.data),
   metadata: asset(manifest.libreoffice.metadata),
-  fontArchiveUrl: pathToFileURL(join(ROOT, 'dist', manifest.packages.fonts.url)).href,
-  fontArchiveSha256: manifest.packages.fonts.sha256,
+  fonts: resolveFonts(manifest.fonts, asset),
 }
 
 describe('Modular Ephemeral Office sub-Worker & dsoffice / soffice guest CLI bridge', () => {

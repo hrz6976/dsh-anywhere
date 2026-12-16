@@ -82,7 +82,18 @@ export interface PackagePaths {
 
 export type ToolPackages = Record<string, PackagePaths & { url: string; bytes: number; sha256: string }>
 
+export interface FontAsset {
+  readonly url: string
+  readonly sha256: string
+}
+
+export interface RuntimeFonts {
+  readonly base: FontAsset
+  readonly faces: readonly { name: string; family: string; asset?: FontAsset }[]
+}
+
 export interface DistroManifest {
+  readonly fonts: RuntimeFonts
   readonly distrosBase?: string
   readonly edge: string
   readonly kernel: string
@@ -101,7 +112,6 @@ export interface DistroManifest {
     readonly data: string
     readonly version: string
     readonly programDirectory: string
-    readonly fontFaces: readonly { file: string; family: string }[]
   }
   readonly onnx: {
     readonly wasm: string

@@ -1,3 +1,4 @@
+import { resolveFonts } from './runtime-fonts.ts'
 import { fetchAsset } from './fetch-asset.ts'
 /**
  * Linux VM lifecycle manager for `dsh-host` (`unkernel` UP kernel in a nested Worker).
@@ -348,7 +349,7 @@ async function bootOnce(): Promise<RunningVm> {
               getWasmUrls: () => ({
                 coreJsUrl: resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
                 wasmUrl: resolveDistrosUrl(manifest.ffmpeg.wasm, self.location.href, manifest.distrosBase),
-                ...(manifest.packages.fonts ? { fontArchiveUrl: resolveDistrosUrl(manifest.packages.fonts.url, self.location.href, manifest.distrosBase) } : {}),
+                fonts: resolveFonts(manifest.fonts, path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase)),
               }),
             }),
             ...createOfficeCommands({
