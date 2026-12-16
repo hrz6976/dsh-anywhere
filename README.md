@@ -69,7 +69,9 @@ For a local Anywhere workspace, choose either sign-in method below.
 
 The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --user <package>` or a virtual environment for Python packages. For system packages, use `apk add <package>`. If the agent gets a read-only filesystem error, it can request approval for that command alone.
 
-Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`$XDG_CACHE_HOME` under `$TMPDIR`). Both clear when the VM boots. pip caching is off by default. Run `unset PIP_NO_CACHE_DIR` to allow caching in the current shell. Node, npm and pnpm keep their own cache settings.
+Linux stops after 10 idle minutes in the browser or 5 minutes in the iOS app. An active terminal, command or background process keeps it running. The next command restarts Linux automatically. Save work in the workspace or home directory. Changes on the VM's temporary root filesystem disappear when it stops.
+
+Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`$XDG_CACHE_HOME` under `$TMPDIR`). These survive automatic idle restarts within a session and clear on the first Linux boot of a new session. pip caching is off by default. Run `unset PIP_NO_CACHE_DIR` to allow caching in the current shell. Node, npm and pnpm keep their own cache settings.
 
 Use an explicit path under `/tmp` or the workspace to exchange files with Node, Office and other host commands. Those shared paths have limited memory mapping support. For memory maps of files opened for writing, use `$TMPDIR`.
 
@@ -171,7 +173,7 @@ To sign in to another DSH server, open **Settings → Hosts → Manage instances
 
 - **Permissions** — Both TCP and UDP are limited to public destinations. The relay blocks private and reserved addresses, local names and SMTP ports. It does not request [local network access](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Optional Tailscale and EasyTier routes remain separate.
 - **Background execution** — When leaving the foreground, the app requests [time to save the workspace](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time). Keep the app in the foreground for long jobs and active SSH sessions. iOS can suspend them or reclaim the web content process. If that happens, the app reloads the UI when active.
-- **Memory and storage** — The app releases idle Office, FFmpeg and ONNX workers and skips a second cache of the bundled Linux image. WebKit still applies [storage quotas and eviction policies](https://webkit.org/blog/14403/updates-to-storage-policy/). Export important workspaces as ZIP files from **Settings → Data → Workspaces and storage**.
+- **Memory and storage** — The app releases idle Office, FFmpeg, ONNX and Edge.js workers. Before an Office or FFmpeg job, it can also stop an idle Linux VM early. The app skips a second cache of the bundled Linux image, Office runtime and fonts. WebKit still applies [storage quotas and eviction policies](https://webkit.org/blog/14403/updates-to-storage-policy/). Export important workspaces as ZIP files from **Settings → Data → Workspaces and storage**.
 
 To check a Debug build, add `--check-runtime` to the scheme’s launch arguments. Look for `DSH check` in the Xcode console with the storage backend, JSPI support, the loopback relay URL and the result of running `uname -sm` in Linux. Run the relay tests with `(cd ios && go test -race ./...)`. Each optional network check should exit with code 0.
 
@@ -245,7 +247,8 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - `npm run prebuilds:update` regenerates the core EROFS image, `python.tar.gz`, `python-packages.tar.gz`, `poppler-utils.tar.gz`, `fonts.tar.gz`, and `index.json` (requires Zig 0.17.1; pass `-- --force` to refresh upstream packages).
   - The Python packages archive includes headless OpenCV. When the build cache is empty, refreshing the guest packages cross-compiles it using Zig, CMake, Ninja and Python 3. Normal app builds use the checked-in archives.
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
-- **LibreOffice prebuild**: built from pinned `vendor/dsh-libreoffice-kit` + `patches/dsh-libreoffice-kit.patch`, packed as `prebuilds/libreoffice.tar.gz` (~44 MiB).
+- **LibreOffice prebuild** — The pinned `vendor/dsh-libreoffice-kit` and `patches/dsh-libreoffice-kit.patch` produce `prebuilds/libreoffice.tar.gz` (~44 MiB). The app build splits that archive into Wasm, loader, data and metadata files for streaming compilation and offline reuse.
+- **Fonts** — Office and FFmpeg share a Western and symbol font archive and five individually downloadable CJK faces. Linux keeps the complete `fonts.tar.gz` for Poppler and Fontconfig. The extra font assets add about 49 MiB to the distribution and iOS bundle.
 - **Edge.js prebuild** — `npm run prebuilds:edge` verifies the pinned packages and uses Wasmer CLI 7.6.0 to bundle `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19` for offline use. Normal builds use `prebuilds/edge.webc.gz` (~27 MiB).
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `5cbf6b8d6` (`0.3.0-rc.2`), applied via `npm run patch:upstream`.
