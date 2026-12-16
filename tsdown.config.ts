@@ -147,6 +147,7 @@ export default defineConfig([
   // 1b. Ephemeral FFmpeg WASM sub-Worker (spawned lazily on first `ffmpeg` / `ffprobe` call)
   {
     entry: { 'ffmpeg-worker': 'src/worker/modules/ffmpeg/worker.ts' },
+    define,
     outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
@@ -165,6 +166,7 @@ export default defineConfig([
       'office-worker': 'src/worker/modules/office/worker.ts',
       'office-ream': 'src/worker/modules/office/ream.ts',
     },
+    define,
     outDir: browserDir,
     format: ['esm'],
     platform: 'browser',
