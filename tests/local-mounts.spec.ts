@@ -15,11 +15,11 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     const fs = new LocalMounts()
     const root = await navigator.storage.getDirectory()
     const handle = await root.getDirectoryHandle('test', { create: true })
-    const rw = { alias: 'docs', handle, writable: true, id: '1' }
+    const mount = { alias: 'docs', handle, id: '1' }
     const errno = async (op: () => unknown) => {
       try { await op() } catch (e) { return (e as { code: string }).code }
     }
-    fs.set([rw])
+    fs.set([mount])
     const path = '/docs/x.txt'
     const file = await fs.create(path)
     const enc = new TextEncoder()
@@ -47,12 +47,13 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     }
     const failed = await errno(() => file.write!(0, enc.encode('no')))
     FileSystemWritableFileStream.prototype.close = original
-    fs.set([{ ...rw, writable: false, id: '2' }])
+    fs.set([{ ...mount, id: '2' }])
     const stale = await errno(() => file.write!(0, enc.encode('no')))
-    const denied = await errno(() => fs.remove(path, false))
     const content = await text()
+    await fs.remove(path, false)
+    const missing = await errno(() => fs.snapshot(path))
     const listed = await fs.readdir('/')
-    fs.set([rw])
+    fs.set([mount])
     const getDir = handle.getDirectoryHandle.bind(handle)
     handle.getDirectoryHandle = async (...args) => {
       const dir = await getDir(...args)
@@ -62,11 +63,11 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     const unmounted = await errno(() => fs.publish('/docs/first/second/test', enc.encode('cancelled'), true))
     const second = await (await getDir('first')).getDirectoryHandle('second').then(() => true, () => false)
     if (second || unmounted !== 'ESTALE') throw Error('created a directory after unmount')
-    return { overwritten, appended, truncated, collision, exclusive, staleEdit, escape, virtual, failed, stale, denied, content,
+    return { overwritten, appended, truncated, collision, exclusive, staleEdit, escape, virtual, failed, stale, missing, content,
       listed: listed.map(x => x.name), removed: await errno(() => fs.getattr(path)) }
   }, source)
   expect(result).toEqual({ overwritten: '1x34', appended: '1x34AB', truncated: '1x3', collision: 'EEXIST', exclusive: 'EEXIST', staleEdit: 'ESTALE',
-    escape: 'EINVAL', virtual: 'EROFS', failed: 'ENOSPC', stale: 'ESTALE', denied: 'EROFS',
+    escape: 'EINVAL', virtual: 'EROFS', failed: 'ENOSPC', stale: 'ESTALE', missing: 'ENOENT',
     content: '1x3', listed: ['docs'], removed: 'ENOENT' })
 })
 

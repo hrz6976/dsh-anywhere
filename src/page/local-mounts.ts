@@ -1,14 +1,10 @@
 import type { LocalMount } from '../worker/mounts.ts'
 import type { ControlClient } from './control.ts'
 
-type Access = { mode: 'read' | 'readwrite' }
+const access = { mode: 'readwrite' } as const
 type Directory = FileSystemDirectoryHandle & {
-  queryPermission(options: Access): Promise<PermissionState>
-  requestPermission(options: Access): Promise<PermissionState>
-}
-
-function access(writable: boolean): Access {
-  return { mode: writable ? 'readwrite' : 'read' }
+  queryPermission(options: typeof access): Promise<PermissionState>
+  requestPermission(options: typeof access): Promise<PermissionState>
 }
 
 // Persist just the registry. Never copy the selected files into browser storage.
@@ -99,8 +95,8 @@ export function createLocalMounts(ctrl: ControlClient) {
       void run(async current => {
         const folders = await registry()
         const pending: string[] = []
-        for (const { id, handle, writable } of folders) {
-          const permission = await (handle as Directory).queryPermission(access(writable)).catch(() => 'denied')
+        for (const { id, handle } of folders) {
+          const permission = await (handle as Directory).queryPermission(access).catch(() => 'denied')
           if (permission !== 'granted') pending.push(id)
         }
         if (!current()) return
@@ -109,13 +105,13 @@ export function createLocalMounts(ctrl: ControlClient) {
       })
       return stop
     },
-    add: (writable: boolean) => run(async current => {
-      const handle = await (window as unknown as { showDirectoryPicker(o: Access): Promise<Directory> })
-        .showDirectoryPicker(access(writable))
+    add: () => run(async current => {
+      const handle = await (window as unknown as { showDirectoryPicker(o: typeof access): Promise<Directory> })
+        .showDirectoryPicker(access)
       if (!current()) return
       for (const m of state.folders) if (await handle.isSameEntry(m.handle)) return
       const alias = aliasFor(handle.name, state.folders)
-      await save([...state.folders, { handle, writable, alias, id: crypto.randomUUID() }], current)
+      await save([...state.folders, { handle, alias, id: crypto.randomUUID() }], current)
     }),
     remove: (id: string) => run(current => save(state.folders.filter(m => m.id !== id), current)),
     dismiss() {
@@ -123,7 +119,7 @@ export function createLocalMounts(ctrl: ControlClient) {
       update({ prompt: undefined })
     },
     restore: (m: LocalMount) => run(async current => {
-      const permission = await (m.handle as Directory).requestPermission(access(m.writable))
+      const permission = await (m.handle as Directory).requestPermission(access)
       if (current()) {
         cooldown = Date.now() + 15_000
         update({ prompt: undefined, pending: permission === 'granted' ? state.pending.filter(id => id !== m.id) : state.pending })

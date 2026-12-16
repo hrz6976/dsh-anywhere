@@ -8,11 +8,10 @@ export function apply(ctx) {
     order: ctx.systemPrompt.getContextOrder('WORKING_DIRECTORY') + 1,
     text: ({ agent }) => {
       if (!agent || agent.session.header.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return ''
-      const mounts = listLocalMounts()
-      if (!mounts.length) return ''
-      const paths = mounts.map(m => m.path + (m.writable ? ' (read/write)' : ' (read only)'))
+      const paths = listLocalMounts()
+      if (!paths.length) return ''
       return 'Local folders shared across browser workspaces. Changes affect files on the user’s computer. '
-        + 'Use bash or file tools, not Node.js. ' + paths.join(', ')
+        + 'Use Bash or file tools to access these paths. ' + paths.join(', ')
     },
   })
 }

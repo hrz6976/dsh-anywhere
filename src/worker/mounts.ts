@@ -4,7 +4,6 @@ export interface LocalMount {
   id: string
   alias: string
   handle: FileSystemDirectoryHandle
-  writable: boolean
 }
 
 function fail(code: string, path: string): never {
@@ -38,10 +37,10 @@ async function lookup(parent: FileSystemDirectoryHandle, name: string) {
   }
 }
 
-function attr(mount: LocalMount, file?: File): FsAttr {
+function attr(file?: File): FsAttr {
   return file
-    ? { type: 'file', mode: mount.writable ? 0o644 : 0o444, size: file.size, mtimeMs: file.lastModified, version: 0 }
-    : { type: 'dir', mode: mount.writable ? 0o755 : 0o555 }
+    ? { type: 'file', mode: 0o644, size: file.size, mtimeMs: file.lastModified, version: 0 }
+    : { type: 'dir', mode: 0o755 }
 }
 
 // A single permanent 9p export. All paths here are relative to the export root,
@@ -57,14 +56,14 @@ export class LocalMounts implements Fs {
     for (const m of records) {
       if (!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(m.alias) || next.has(m.alias)) fail('EINVAL', '/' + m.alias)
       const current = this.mounts.get(m.alias)
-      next.set(m.alias, current?.id === m.id && current.writable === m.writable ? current : m)
+      next.set(m.alias, current?.id === m.id ? current : m)
     }
     this.mounts = next
     this.revision++
   }
 
   list() {
-    return [...this.mounts.values()].map(({ alias, writable }) => ({ path: '/mnt/' + alias, writable }))
+    return [...this.mounts.keys()].map(alias => '/mnt/' + alias)
   }
 
   // File versions must not survive alias reuse, even if size and time coincide.
@@ -88,7 +87,6 @@ export class LocalMounts implements Fs {
     if (write && !parts.length) fail('EROFS', path)
     const mount = this.mounts.get(alias)
     if (!mount) fail('ENOENT', path)
-    if (write && !mount.writable) fail('EROFS', path)
     const run = async () => {
       this.check(mount)
       try {
@@ -114,11 +112,11 @@ export class LocalMounts implements Fs {
   async getattr(path: string): Promise<FsAttr> {
     if (path === '/') return { type: 'dir', mode: 0o555 }
     return this.access(path, false, async (mount, parts) => {
-      if (!parts.length) return attr(mount)
+      if (!parts.length) return attr()
       const name = parts.pop()!
       const entry = await lookup(await directory(mount.handle, parts), name)
       if (!entry) fail('ENOENT', path)
-      return attr(mount, entry.kind === 'file' ? await entry.getFile() : undefined)
+      return attr(entry.kind === 'file' ? await entry.getFile() : undefined)
     })
   }
 
@@ -222,7 +220,7 @@ export class LocalMounts implements Fs {
 
   private descriptor(path: string, mount: LocalMount, handle: FileSystemFileHandle, writable: boolean, append: boolean): FsFile {
     return {
-      getattr: () => this.access(path, false, async () => attr(mount, await handle.getFile()), mount),
+      getattr: () => this.access(path, false, async () => attr(await handle.getFile()), mount),
       read: (offset, length) => this.access(path, false, async () =>
         new Uint8Array(await (await handle.getFile()).slice(offset, offset + length).arrayBuffer()), mount),
       ...(writable && {

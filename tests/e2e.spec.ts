@@ -1997,7 +1997,7 @@ test('chrome-only: manage shared local folders in the session panel and remount 
     let index = 0
     Object.assign(window, { showDirectoryPicker: async ({ mode }: { mode: string }) => {
       const root = await navigator.storage.getDirectory()
-      if (mode !== (index ? 'read' : 'readwrite')) throw Error('unexpected picker mode')
+      if (mode !== 'readwrite') throw Error('unexpected picker mode')
       const folder = await root.getDirectoryHandle(index++ ? '报告 (2026)' : '报告 2026', { create: true })
       const file = await folder.getFileHandle('input.txt', { create: true })
       const writable = await file.createWritable()
@@ -2009,22 +2009,49 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   const add = page.getByRole('button', { name: '添加本地文件夹' })
   await add.click({ timeout: 6000 })
   await expect(page.getByText('/mnt/报告-2026', { exact: true })).toBeVisible()
-  await page.getByRole('checkbox', { name: '只读' }).check()
+  await expect(page.getByRole('checkbox', { name: '只读' })).toHaveCount(0, { timeout: 1000 })
+  await expect(page.getByText('报告 2026', { exact: true })).toBeVisible()
   await add.click({ timeout: 6000 })
   await expect(page.getByText('/mnt/报告-2026-2', { exact: true })).toBeVisible()
   const run = (command: string) => page.evaluate(async command =>
     (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('bash', ['-ec', command]), command)
   expect(await run('echo xyz >> /mnt/报告-2026/input.txt; cat /mnt/报告-2026/input.txt')).toMatchObject({ exitCode: 0, stdout: 'abcxyz\n' })
-  expect((await run('echo no > /mnt/报告-2026-2/input.txt')).exitCode).not.toBe(0)
+  await expect(page.getByText('报告 (2026)', { exact: true })).toBeVisible()
+  expect((await run('echo second > /mnt/报告-2026-2/input.txt')).exitCode).toBe(0)
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStop())
   expect((await run('cat /mnt/报告-2026/input.txt')).stdout).toBe('abcxyz\n')
   await page.getByRole('button', { name: '卸载 /mnt/报告-2026', exact: true }).click()
   await expect(page.getByText('/mnt/报告-2026', { exact: true })).toHaveCount(0)
   expect((await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+  // Simulate the browser returning to prompt on reload without opening an OS dialog.
+  await page.addInitScript(() => {
+    const proto = FileSystemHandle.prototype as any
+    const query = proto.queryPermission
+    const request = proto.requestPermission
+    proto.queryPermission = function (options: { mode: string }) {
+      if (this.name !== '报告 (2026)') return query.call(this, options)
+      sessionStorage.setItem('queried', options.mode)
+      return Promise.resolve('prompt')
+    }
+    proto.requestPermission = function (options: { mode: string }) {
+      if (this.name !== '报告 (2026)') return request.call(this, options)
+      sessionStorage.setItem('requested', options.mode)
+      return Promise.resolve('granted')
+    }
+  })
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+  expect(await page.evaluate(() => sessionStorage.getItem('queried'))).toBe('readwrite')
+  expect(await page.evaluate(() => sessionStorage.getItem('requested'))).toBeNull()
+  const show = page.locator('[data-session-panel-toggle]')
+  if (await show.getAttribute('aria-expanded') !== 'true') await show.click()
+  const restore = page.getByRole('button', { name: '恢复访问', exact: true })
+  await restore.click({ timeout: 5000 })
+  await expect(restore).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('requested'))).toBe('readwrite')
+  expect((await run('cat /mnt/报告-2026-2/input.txt')).stdout).toBe('second\n')
   await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
@@ -2044,9 +2071,14 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
     [{ type: 'tool_use', id: 'bash', name: 'bash', input: { description: 'append', command: 'cat ' + file_path + '; echo guest >> ' + file_path } }],
     [{ type: 'tool_use', id: 'again', name: 'read', input: { file_path } }],
     [{ type: 'text', text: 'Mount tools done' }],
+    [{ type: 'tool_use', id: 'readonly-read', name: 'read', input: { file_path } }],
     [{ type: 'tool_use', id: 'deny-file', name: 'write', input: { file_path: '/mnt/tools/no.txt', content: 'no' } }],
     [{ type: 'tool_use', id: 'deny-shell', name: 'bash', input: { description: 'check', command: 'echo no > /mnt/tools/no.txt' } }],
     [{ type: 'text', text: 'Readonly done' }],
+    [{ type: 'tool_use', id: 'other', name: 'bash', input: { description: 'shared', command: 'pwd; echo shared >> ' + file_path + '; cat ' + file_path } }],
+    [{ type: 'text', text: 'Other workspace done' }],
+    [{ type: 'tool_use', id: 'full', name: 'bash', input: { description: 'full', command: 'echo full >> ' + file_path + '; tail -2 ' + file_path } }],
+    [{ type: 'text', text: 'Full access done' }],
   ])
   await openLocalMounts(page)
   await page.evaluate(() => {
@@ -2055,7 +2087,9 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await page.getByRole('button', { name: '添加本地文件夹' }).click()
   await expect(page.getByText('/mnt/tools', { exact: true })).toBeVisible()
   await choosePermission(page, '工作区内修改')
+  const request = page.waitForRequest(r => r.url().includes('/messages') && !!r.postData()?.includes('Use the local folder'))
   await send(page, 'Use the local folder')
+  expect((await request).postData()).toContain('/mnt/tools')
   await expect.poll(() => results.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   expect(results.filter(r => r.error)).toEqual([])
   expect(results.find(r => r.id === 'read')?.text).toContain('from Host')
@@ -2064,7 +2098,8 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await expect(page.getByText('Mount tools done', { exact: true }).first()).toBeVisible()
   await choosePermission(page, '仅可查看')
   await send(page, 'Check permissions')
-  await expect.poll(() => results.length).toBeGreaterThanOrEqual(7)
+  await expect.poll(() => results.some(r => r.id === 'deny-shell')).toBe(true)
+  expect(results.find(r => r.id === 'readonly-read')?.text).toContain('guest')
   expect(results.find(r => r.id === 'deny-file')?.error).toBe(true)
   const files = await page.evaluate(async () => {
     const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('tools')
@@ -2075,6 +2110,22 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
     }
   })
   expect(files).toEqual({ denied: true, content: 'from edit\nguest\n' })
+  await expect(page.getByText('Readonly done', { exact: true }).first()).toBeVisible()
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('mkdir', ['-p', '/workspaces/second']))
+  await page.getByText('新会话', { exact: true }).first().click()
+  await selectStandard(page)
+  await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click({ timeout: 5000 })
+  const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+  await picker.getByRole('button', { name: 'second', exact: true }).click({ timeout: 5000 })
+  await picker.getByRole('button', { name: '打开', exact: true }).click()
+  await choosePermission(page, '工作区内修改')
+  await send(page, 'Update the shared folder')
+  await expect(page.getByText('Other workspace done', { exact: true }).first()).toBeVisible()
+  expect(results.find(r => r.id === 'other')?.text).toContain('/workspaces/second\nfrom edit\nguest\nshared')
+  await choosePermission(page, '完全权限')
+  await send(page, 'Check full access')
+  await expect(page.getByText('Full access done', { exact: true }).first()).toBeVisible()
+  expect(results.find(r => r.id === 'full')?.text).toContain('shared\nfull')
 })
 
 test('chrome-only: local mount conversions use Host grants for Office, FFmpeg and ONNX', async ({ page }) => {
