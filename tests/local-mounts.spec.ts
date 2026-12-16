@@ -52,7 +52,16 @@ test('chrome-only: mounted handles commit writes, reject stale descriptors and k
     const denied = await errno(() => fs.remove(path, false))
     const content = await text()
     const listed = await fs.readdir('/')
-    fs.set([])
+    fs.set([rw])
+    const getDir = handle.getDirectoryHandle.bind(handle)
+    handle.getDirectoryHandle = async (...args) => {
+      const dir = await getDir(...args)
+      fs.set([])
+      return dir
+    }
+    const unmounted = await errno(() => fs.publish('/docs/first/second/test', enc.encode('cancelled'), true))
+    const second = await (await getDir('first')).getDirectoryHandle('second').then(() => true, () => false)
+    if (second || unmounted !== 'ESTALE') throw Error('created a directory after unmount')
     return { overwritten, appended, truncated, collision, exclusive, staleEdit, escape, virtual, failed, stale, denied, content,
       listed: listed.map(x => x.name), removed: await errno(() => fs.getattr(path)) }
   }, source)

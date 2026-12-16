@@ -26,7 +26,9 @@ import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } fr
 import { linuxEnv } from '../../shared/linux-env.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { closeIdleEdge } from '../modules/edge/index.ts'
-import { createNodeCommands, grantNodeWrites } from '../modules/edge/commands.ts'
+import { grantCommandWrites } from './guest-paths.ts'
+import { commandFiles } from '../mounted-files.ts'
+import { createNodeCommands } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
@@ -298,6 +300,7 @@ async function bootOnce(): Promise<RunningVm> {
   const assets = await prepareVmAssets()
   const alpineUrl = URL.createObjectURL(assets.alpine)
   let kernel!: WorkerKernel
+  const fs = commandFiles(disk.promises)
   const revisionOf = () => disk.hostRevision + localMounts.revision
   let lastRevision = revisionOf()
   let dropping: Promise<void> | undefined
@@ -351,7 +354,7 @@ async function bootOnce(): Promise<RunningVm> {
               },
             ),
             ...createFfmpegCommands({
-              fs: disk.promises,
+              fs,
               dropCaches,
               getWasmUrls: () => ({
                 coreJsUrl: resolveDistrosUrl(manifest.ffmpeg.coreJs, self.location.href, manifest.distrosBase),
@@ -360,11 +363,11 @@ async function bootOnce(): Promise<RunningVm> {
               }),
             }),
             ...createOfficeCommands({
-              fs: disk.promises,
+              fs,
               dropCaches,
             }),
             ...createOnnxCommands({
-              fs: disk.promises,
+              fs,
               dropCaches,
               getWasmUrl: () => resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase),
             }),
@@ -497,7 +500,7 @@ export async function getLinuxLauncher(writeRoots?: readonly string[]) {
     start: (kernel: WorkerKernel, env: Record<string, string>) => Promise<T>,
   ) {
     const { kernel } = await acquireVm()
-    const grant = grantNodeWrites(writeRoots)
+    const grant = grantCommandWrites(writeRoots)
     const release = () => { grant.release(); releaseVm() }
     try {
       const proc = await start(kernel, grant.env)
@@ -523,7 +526,7 @@ export async function execInVm(
   opts: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean } = {},
 ): Promise<VmExecOutput> {
   const { kernel } = await acquireVm()
-  const grant = grantNodeWrites()
+  const grant = grantCommandWrites()
   try {
     const res: ExecResult<string> = await kernel.exec(file, args, {
       cwd: opts.cwd,

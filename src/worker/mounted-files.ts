@@ -2,17 +2,18 @@ import { Buffer } from 'buffer'
 import { Readable } from '#dsh-runtime/node/builtin_modules/implemented/stream.ts'
 import * as fs from '#dsh-runtime/node/builtin_modules/implemented/fs.ts'
 import type { VfsBigIntStats, VfsStatOptions } from '#dsh-runtime/storage/types.ts'
-import { localMounts } from './mounts.ts'
+import type { SharedFileIO } from './vm/guest-paths.ts'
+import { isMountPath, localMounts } from './mounts.ts'
 import { fail, fileStats, vfsPath } from './opfs-vfs.ts'
 
-export function mountedPath(path: string): string | undefined {
-  if (typeof path !== 'string' || (path !== '/mnt' && !path.startsWith('/mnt/'))) return
+function mountedPath(path: string): string | undefined {
+  if (typeof path !== 'string' || !isMountPath(path)) return
   const normalized = vfsPath(path)
-  if (normalized !== '/mnt' && !normalized.startsWith('/mnt/')) fail('EACCES', path)
+  if (!isMountPath(normalized)) fail('EACCES', path)
   return normalized.slice(4) || '/'
 }
 
-export async function mountedStat(path: string, opts?: VfsStatOptions) {
+async function mountedStat(path: string, opts?: VfsStatOptions) {
   const a = await localMounts.getattr(path)
   return fileStats({ ino: localMounts.identity(path), mode: a.mode!, time: (a.mtimeMs ?? 0) * 1000 },
     opts?.bigint, 3n, a.type === 'dir', a.size ?? 0)
@@ -100,4 +101,32 @@ export function createReadStream(...args: Parameters<typeof fs.createReadStream>
     }
   }
   return Readable.from(chunks(), { objectMode: false, encoding: opts?.encoding ?? undefined, signal: opts?.signal })
+}
+
+// Host commands share the VM's mount table but cannot use Node's active VFS.
+export function commandFiles(disk: SharedFileIO): SharedFileIO {
+  return {
+    stat(path, options) {
+      const p = mountedPath(path)
+      return p ? mountedStat(p, options) : disk.stat(path, options)
+    },
+    async readFile(path, options) {
+      const p = mountedPath(path)
+      if (!p) return disk.readFile(path, options)
+      const file = await localMounts.snapshot(p)
+      return (typeof options === 'string' || options?.encoding) ? file.text() : new Uint8Array(await file.arrayBuffer())
+    },
+    async mkdir(path, options) {
+      const p = mountedPath(path)
+      if (!p) return disk.mkdir(path, options)
+      if (options?.recursive) await localMounts.mkdirp(p)
+      else await localMounts.mkdir(p)
+      return undefined
+    },
+    writeFile(path, data, options) {
+      return mountOperations.publishFile(path, data, options?.flag === 'wx') ?? disk.writeFile(path, data, options)
+    },
+    rename: (from, to) => disk.rename(from, to),
+    rm: (path, options) => disk.rm(path, options),
+  }
 }

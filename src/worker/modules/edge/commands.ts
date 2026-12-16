@@ -1,31 +1,22 @@
 import type { CommandsOption, HostCommand } from 'unkernel/web'
 import { HOST_TMP, USER_HOME, WORKSPACES, volume } from '../../opfs-vfs.ts'
-import { assertSharedPath } from '../../vm/guest-paths.ts'
+import { commandWriteRoots, OutsideSharedPathError } from '../../vm/guest-paths.ts'
 import { spawnEdge } from './index.ts'
 import type { NodeCommand } from './protocol.ts'
 import { linuxEnv } from '../../../shared/linux-env.ts'
 
 const shared = [WORKSPACES, USER_HOME, HOST_TMP]
-const grants = new Map<string, readonly string[]>()
-
-// A shell can change its environment. Only a live Host-issued grant can
-// enable writes, and its roots are never taken from a guest-provided list.
-export function grantNodeWrites(roots: readonly string[] = shared) {
-  const id = crypto.randomUUID()
-  grants.set(id, roots.filter(path => volume(path)))
-  return { env: { DSH_NODE_GRANT: id }, release: () => { grants.delete(id) } }
-}
 
 export function nodeMounts(env: Readonly<Record<string, string>>) {
-  const writable = env.DSH_SANDBOX_MODE === 'read-only' ? [] : grants.get(env.DSH_NODE_GRANT) ?? []
+  const writable = commandWriteRoots(env).filter(path => volume(path))
   return [...new Set([...shared, ...writable])].map(path => ({ path, writable: writable.includes(path) }))
 }
 
 export function createNodeCommands(dropCaches: () => Promise<void>): CommandsOption {
   const command = (name: NodeCommand): HostCommand => async ctx => {
     ctx.signal.throwIfAborted()
-    if (ctx.cwd !== '/') assertSharedPath(ctx.cwd)
-    const { DSH_NODE_GRANT: _grant, ...env }: Record<string, string> = ctx.env
+    if (ctx.cwd !== '/' && !volume(ctx.cwd)) throw new OutsideSharedPathError(ctx.cwd)
+    const { DSH_COMMAND_GRANT: _grant, ...env }: Record<string, string> = ctx.env
     const mounts = nodeMounts(ctx.env)
     // Edge.js mounts the shared volumes, not Linux's private data disk.
     if (env.TMPDIR === linuxEnv.TMPDIR) env.TMPDIR = HOST_TMP

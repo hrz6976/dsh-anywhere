@@ -9,7 +9,7 @@
  *   256 KiB, and direct `resize()` / `SIGWINCH` forwarding.
  */
 import { launchPtc, ptcExecutable } from './ptc.ts'
-import { nodeWriteRoots } from './sandbox.ts'
+import { commandWriteRoots } from './sandbox.ts'
 import { Buffer } from 'node:buffer'
 import { appendFile, mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -271,7 +271,7 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
 
     const done: Promise<SubprocessOutcome> = (async () => {
       try {
-        const launcher = await getLinuxLauncher(nodeWriteRoots(spec.argv))
+        const launcher = await getLinuxLauncher(commandWriteRoots(spec.argv))
         if (terminated) return { exitCode: null, signal: 'SIGTERM' }
         const ignoreStdin = spec.stdio.stdin === 'ignore'
         const spawnFile = ignoreStdin ? '/bin/sh' : spec.argv[0]!
@@ -375,7 +375,7 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     if (!Array.isArray(spec.argv) || spec.argv.length === 0) {
       throw new SubprocessError('spawnTerminal requires non-empty argv', 'SUBPROCESS_INVALID_ARGV')
     }
-    const launcher = await getLinuxLauncher(nodeWriteRoots(spec.argv))
+    const launcher = await getLinuxLauncher(commandWriteRoots(spec.argv))
     const pty = await launcher.spawnTerminal(spec.argv[0], spec.argv.slice(1), {
       pty: true,
       cols: Math.max(2, spec.cols),

@@ -17,8 +17,15 @@ const codes: Record<string, string> = {
   NoModificationAllowedError: 'EBUSY', QuotaExceededError: 'ENOSPC', InvalidStateError: 'ESTALE',
 }
 
-async function directory(root: FileSystemDirectoryHandle, parts: string[], create = false) {
-  for (const part of parts) root = await root.getDirectoryHandle(part, { create })
+export function isMountPath(path: string) {
+  return path === '/mnt' || path.startsWith('/mnt/')
+}
+
+async function directory(root: FileSystemDirectoryHandle, parts: string[], beforeCreate?: () => void) {
+  for (const part of parts) {
+    beforeCreate?.()
+    root = await root.getDirectoryHandle(part, { create: !!beforeCreate })
+  }
   return root
 }
 
@@ -127,6 +134,14 @@ export class LocalMounts implements Fs {
     })
   }
 
+  async mkdirp(path: string) {
+    if (path.split('/').length === 2) {
+      await this.getattr(path)
+      return
+    }
+    await this.access(path, true, (mount, parts) => directory(mount.handle, parts, () => this.check(mount)))
+  }
+
   async mkdir(path: string, _mode?: number) {
     await this.access(path, true, async (mount, parts) => {
       const name = parts.pop()!
@@ -186,7 +201,7 @@ export class LocalMounts implements Fs {
     await this.access(path, true, async (mount, parts) => {
       signal?.throwIfAborted()
       const name = parts.pop()!
-      const parent = await directory(mount.handle, parts, !observed)
+      const parent = await directory(mount.handle, parts, observed ? undefined : () => this.check(mount))
       const entry = await lookup(parent, name)
       if (entry && exclusive) fail('EEXIST', path)
       if (entry?.kind === 'directory') fail('EISDIR', path)

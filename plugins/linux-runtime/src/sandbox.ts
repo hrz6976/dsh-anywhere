@@ -15,9 +15,9 @@ import { linuxEnv } from '../../../src/shared/linux-env.ts'
 
 // Preserve the host's resolved roots across subprocess.spawn. The command
 // bridge runs outside bwrap and cannot infer these from the Linux mount table.
-const nodeRoots = new WeakMap<readonly string[], readonly string[]>()
-export function nodeWriteRoots(argv: readonly string[]): readonly string[] | undefined {
-  return nodeRoots.get(argv) ?? (argv[0]?.endsWith('/bwrap') ? [] : undefined)
+const commandRoots = new WeakMap<readonly string[], readonly string[]>()
+export function commandWriteRoots(argv: readonly string[]): readonly string[] | undefined {
+  return commandRoots.get(argv) ?? (argv[0]?.endsWith('/bwrap') ? [] : undefined)
 }
 
 export class LinuxSandboxProvider extends SandboxProvider {
@@ -83,7 +83,7 @@ export class LinuxSandboxProvider extends SandboxProvider {
     }
 
     const confined = [...baseArgs, '--', ...argv]
-    nodeRoots.set(confined, writable)
+    commandRoots.set(confined, writable)
     return {
       argv: confined,
       enforcement: 'full',

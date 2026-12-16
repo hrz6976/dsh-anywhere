@@ -108,6 +108,16 @@ Open **Settings → General → Version and updates** to see the current build, 
 - **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
 
+#### Local folders
+
+In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental plugins**. Open the **Session panel** or **Settings → Data** and choose **Add local folder**. Check **Read only** before choosing a folder to prevent changes. By default, writes change the files on your computer.
+
+All local workspaces share the paths listed under `/mnt`. **Workspace write** and **Full access** let the agent update writable mounts. **Read-only** sessions cannot write. Use Bash, the agent's file tools, Office, FFmpeg or ONNX. SSH and Edge.js have no access to these mounts.
+
+**Unmount** removes the mapping and leaves your files in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
+
+Use a workspace for tools that need POSIX rename, links, permission changes or frequent large writes. Browser mounts commit each Linux write separately. Avoid editing the same file in another application while a command is writing it.
+
 ### 5. Custom Wisp Proxy (Web App Only)
 The [native iPhone app](#run-on-an-iphone-with-xcode) runs its own Wisp server automatically.
 

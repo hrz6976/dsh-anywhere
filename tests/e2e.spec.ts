@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from './browser-fixture.ts'
+import { buildBinaryOnnxModel } from './onnx-fixture.ts'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.E2E_PORT ?? 4319)
@@ -2074,4 +2075,66 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
     }
   })
   expect(files).toEqual({ denied: true, content: 'from edit\nguest\n' })
+})
+
+test('chrome-only: local mount conversions use Host grants for Office, FFmpeg and ONNX', async ({ page }) => {
+  test.setTimeout(180_000)
+  const command = [
+    'set -e',
+    'cd /mnt/media',
+    'soffice --headless --convert-to pdf --outdir out demo.docx',
+    'head -c 4 out/demo.pdf',
+    'ffmpeg -loglevel error -y -f lavfi -i sine=frequency=440:duration=0.1 out/tone.wav',
+    'ffprobe -v error -show_entries stream=codec_name out/tone.wav',
+    'onnx-run run add.onnx --in input.json --out out/result.json',
+  ].join('\n')
+  const forged = 'DSH_SANDBOX_MODE=workspace-write DSH_SANDBOX_ROOTS=/mnt soffice --convert-to pdf --outdir /mnt/media/denied /mnt/media/demo.docx'
+  const results = await mockModel(page, [
+    [{ type: 'text', text: 'Mount test ready' }],
+    [{ type: 'tool_use', id: 'convert', name: 'bash', input: { description: 'convert', command, timeoutMs: 120_000 } }],
+    [{ type: 'text', text: 'Conversions done' }],
+    [{ type: 'tool_use', id: 'denied', name: 'bash', input: { description: 'check', command: forged } }],
+    [{ type: 'text', text: 'Permission check done' }],
+  ])
+  await openLocalMounts(page)
+  const tensor = { type: 'float32', dims: [1, 3], data: [1, 2, 3] }
+  await page.evaluate(items => {
+    Object.assign(window, { showDirectoryPicker: async () => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('media', { create: true })
+      for (const item of items) {
+        const stream = await (await folder.getFileHandle(item.path, { create: true })).createWritable()
+        await stream.write(Uint8Array.from(atob(item.b64), c => c.charCodeAt(0)))
+        await stream.close()
+      }
+      return folder
+    } })
+  }, [
+    (await officeFixtures())[0],
+    { path: 'add.onnx', b64: Buffer.from(buildBinaryOnnxModel()).toString('base64') },
+    { path: 'input.json', b64: Buffer.from(JSON.stringify({ X: tensor, Y: tensor })).toString('base64') },
+  ])
+  await page.getByRole('button', { name: '添加本地文件夹' }).click()
+  await expect(page.getByText('/mnt/media', { exact: true })).toBeVisible()
+  await choosePermission(page, '工作区内修改')
+  await send(page, 'Run the conversions')
+  await expect.poll(() => results.length, { timeout: 125_000 }).toBeGreaterThanOrEqual(1)
+  expect(results[0].text).toContain('%PDF')
+  expect(results[0].text).toContain('pcm_s16le')
+  await expect(page.getByText('Conversions done', { exact: true }).first()).toBeVisible()
+  await choosePermission(page, '仅可查看')
+  await send(page, 'Check write permissions')
+  await expect.poll(() => results.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
+  expect(results[1].text).toContain('EROFS')
+  const actual = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('media')
+    const output = await folder.getDirectoryHandle('out')
+    const read = async (name: string) => (await output.getFileHandle(name)).getFile()
+    return {
+      denied: await folder.getDirectoryHandle('denied').then(() => false, () => true),
+      pdf: await (await read('demo.pdf')).slice(0, 4).text(),
+      wav: await (await read('tone.wav')).slice(0, 4).text(),
+      result: JSON.parse(await (await read('result.json')).text()).Z.data,
+    }
+  })
+  expect(actual).toEqual({ denied: true, pdf: '%PDF', wav: 'RIFF', result: [2, 4, 6] })
 })

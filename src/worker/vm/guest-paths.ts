@@ -4,9 +4,24 @@
  */
 import type { HostCommandContext } from 'unkernel/web'
 import type { Vfs } from '#dsh-runtime/storage/types.ts'
+import { isMountPath } from '../mounts.ts'
 import { HOST_TMP, USER_HOME, WORKSPACES, volume } from '../opfs-vfs.ts'
 
 const DEFAULT_WRITABLE_PREFIXES = [WORKSPACES, USER_HOME, HOST_TMP]
+
+// kwcmd runs outside bwrap. Only the Host can issue a grant, and a shell
+// changing its environment cannot add roots to that grant.
+const grants = new Map<string, readonly string[]>()
+
+export function grantCommandWrites(roots: readonly string[] = [...DEFAULT_WRITABLE_PREFIXES, '/mnt']) {
+  const id = crypto.randomUUID()
+  grants.set(id, roots)
+  return { env: { DSH_COMMAND_GRANT: id }, release: () => { grants.delete(id) } }
+}
+
+export function commandWriteRoots(env: Readonly<Record<string, string>>): readonly string[] {
+  return env.DSH_SANDBOX_MODE === 'read-only' ? [] : grants.get(env.DSH_COMMAND_GRANT) ?? []
+}
 
 export type SharedFileIO = Pick<Vfs['promises'], 'stat' | 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm'>
 
@@ -17,7 +32,7 @@ export class OutsideSharedPathError extends Error {
 }
 
 export function assertSharedPath(path: string): void {
-  if (!volume(path)) throw new OutsideSharedPathError(path)
+  if (!volume(path) && !isMountPath(path)) throw new OutsideSharedPathError(path)
 }
 
 export async function reportOutsideSharedPath(command: string, context: HostCommandContext, error: OutsideSharedPathError): Promise<number> {
@@ -34,6 +49,8 @@ export async function statIfExists(fs: SharedFileIO, path: string) {
 }
 
 export async function writeSharedFile(fs: SharedFileIO, path: string, data: Uint8Array, options?: { mode?: number; mkdirp?: boolean }): Promise<void> {
+  // Browser writable streams already stage and commit the complete file.
+  if (isMountPath(path)) return fs.writeFile(path, data)
   if (options?.mkdirp) await fs.mkdir(parentGuestDir(path), { recursive: true })
   const temp = `${path}.${crypto.randomUUID()}.tmp`
   try {
@@ -77,6 +94,10 @@ export function stemOfPath(absPath: string): string {
 
 export function assertWritableGuestPath(absPath: string, env: Readonly<Record<string, string>>): void {
   assertSharedPath(absPath)
+  if (isMountPath(absPath)) {
+    if (commandWriteRoots(env).includes('/mnt')) return
+    throw new Error(`EROFS: Read-only file system: '${absPath}'`)
+  }
   if (env.DSH_SANDBOX_MODE === 'read-only') {
     throw new Error(`EROFS: Read-only file system: '${absPath}'`)
   }
