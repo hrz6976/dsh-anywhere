@@ -63,9 +63,11 @@ test('Layer 1/2: isolated cold boot keeps Python/FFmpeg/Office lazy, and on-dema
   let pythonBytes = 0
   let ffmpegWasmRequests = 0
   let officeWorkerRequests = 0
+  const cjkRequests: string[] = []
 
   page.context().on('response', (res) => {
     const pathname = new URL(res.url()).pathname
+    if (/\/fonts\.[a-f0-9]{16}\..+\.(?:otf|ttf)\.gz$/.test(pathname)) cjkRequests.push(pathname)
     if (/\/(?:python(?:-packages)?|poppler-utils)\.[a-f0-9]{16}\.tar\.gz$/.test(pathname)) {
       pythonRequests += 1
       const len = Number(res.headers()['content-length'] ?? 0)
@@ -165,6 +167,7 @@ print("E2E_RECALC", wb["Sheet1"]["A3"].value)
     expect(officeRun.stdout).toContain('E2E_RECALC 42')
   }
   expect(officeWorkerRequests).toBeGreaterThan(0)
+  expect(cjkRequests).toEqual([])
   expect(pythonRequests).toBe(3)
 
   await page.evaluate(() => (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmStop())

@@ -11,6 +11,7 @@
 import type { DistroManifest } from '../../../shared/protocol.ts'
 import { runtimeAsset } from '../../vm/runtime-asset.ts'
 import { readFonts } from '../../vm/runtime-fonts.ts'
+import { selectOfficeFonts } from './document-fonts.ts'
 import { fontsConfXml, normalizeFontKey, NORMALIZED_SUBSTITUTIONS, profileXml } from './fontconfig.ts'
 import { zlibSync } from 'fflate'
 import {
@@ -261,7 +262,10 @@ async function probeWasmSource(source: OfficeWasmSource | null): Promise<string 
   }
 }
 
-async function loadWasmAssets(source: OfficeWasmSource | null, onProgress?: ProgressCallback): Promise<LoadedWasmAssets | null> {
+async function loadWasmAssets(
+  { source, bytes, extension }: Exclude<OfficeJobRequest, { op: 'discover' }>,
+  onProgress?: ProgressCallback,
+): Promise<LoadedWasmAssets | null> {
   if (!source?.wasm) return null
   const tracker = new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, { expectedResponses: 4 })
   tracker.start()
@@ -282,7 +286,7 @@ async function loadWasmAssets(source: OfficeWasmSource | null, onProgress?: Prog
   const metadataLocation = source.metadata.startsWith('file://')
     ? (await import('node:url')).fileURLToPath(source.metadata)
     : source.metadata
-  const fonts = await readFonts(source.fonts, () => true, tracker)
+  const fonts = await readFonts(source.fonts, selectOfficeFonts(extension, bytes), tracker)
   tracker.initializing()
   return { programDirectory: source.programDirectory, metadataLocation, factory, wasmModule, dataBuffer, fonts }
 }
@@ -1065,7 +1069,7 @@ export async function runOfficeJob(
 
   const maxOutputBytes = req.maxOutputBytes ?? 128 * 1024 * 1024
   const timeoutMs = req.timeoutMs ?? 120_000
-  const assets = await loadWasmAssets(req.source, onProgress)
+  const assets = await loadWasmAssets(req, onProgress)
 
   if (req.op === 'renderImages') {
     if (assets === null) {
