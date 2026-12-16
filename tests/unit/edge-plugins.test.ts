@@ -8,6 +8,12 @@ import { configureEdge, edgeKernel } from '../../src/worker/modules/edge/index.t
 import { prepareProfilePnpm, restoreProfilePlugins, watchProfilePlugins } from '../../src/worker/modules/edge/plugins.ts'
 import { FakeOpfs } from './fixtures/fake-opfs.ts'
 
+let ios = false
+vi.mock('../../src/shared/protocol.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/shared/protocol.ts')>(),
+  get IOS_APP() { return ios },
+}))
+
 const profile = DSH_HOME + '/profiles/web'
 const project = '/workspaces/default/decoration'
 const name = '@local/decoration'
@@ -41,6 +47,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  ios = false
   vi.useRealTimers()
   await disk.close()
   vi.unstubAllGlobals()
@@ -102,6 +109,22 @@ describe('Edge profile plugins', () => {
     fresh.kill('SIGKILL')
     expect(await fresh.ended).toMatchObject({ type: 'signal', signal: 9 })
     expect(workers[2].terminate).toHaveBeenCalledOnce()
+  })
+
+  it('shuts down an idle iOS pool immediately and only forces its own worker to terminate', async () => {
+    ios = true
+    const { workers, exit } = mockEdge()
+    const first = await edgeKernel.spawn('node', [], {})
+    exit(workers[0])
+    await first.ended
+    await vi.advanceTimersByTimeAsync(0)
+    expect(workers[0].postMessage).toHaveBeenCalledWith({ type: 'shutdown' })
+    expect(workers[0].terminate).not.toHaveBeenCalled()
+    const next = await edgeKernel.spawn('node', [], {})
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(workers[0].terminate).toHaveBeenCalledOnce()
+    expect(workers[1].terminate).not.toHaveBeenCalled()
+    next.kill('SIGKILL')
   })
 
   it('releases the profile queue after cancellation and crashes', async () => {

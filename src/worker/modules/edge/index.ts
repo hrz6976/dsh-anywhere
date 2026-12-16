@@ -1,4 +1,4 @@
-import { resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
+import { IOS_APP, resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
 import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../../opfs-vfs.ts'
 import { attachGuestNetwork } from '../../vm/network-host.ts'
 import { edgeMounts, EdgeStorage } from './storage.ts'
@@ -25,6 +25,8 @@ function closeIdle() {
   detach?.()
   worker.onmessageerror = null
   worker.onerror = event => event.preventDefault()
+  // Wasmer can stall while joining its thread pool. Only target this retired worker.
+  setTimeout(() => worker.terminate(), 1_000)
   worker.postMessage({ type: 'shutdown' } satisfies EdgeRequest)
 }
 
@@ -46,7 +48,7 @@ function release(runtime: Runtime) {
   worker.onmessage = null
   worker.onerror = event => { event.preventDefault(); closeIdle() }
   worker.onmessageerror = closeIdle
-  idle = { runtime, timer: setTimeout(closeIdle, 5_000) }
+  idle = { runtime, timer: setTimeout(closeIdle, IOS_APP ? 0 : 5_000) }
 }
 
 export function configureEdge(disk: OpfsVfs, manifest: DistroManifest): void {
