@@ -2,6 +2,7 @@
  * Public facade for the on-demand FFmpeg WASM capability module (`ffmpeg` & `ffprobe`).
  */
 import type { CommandsOption } from 'unkernel/web'
+import { releaseIdleRuntimes } from '../../vm/boot.ts'
 import { createEphemeralWorkerPool, transferableBytes, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import { buildFfmpegCommands, type FfmpegCommandsOptions } from './commands.ts'
 import type { FfmpegRunRequest, FfmpegRunResponse } from './runner.ts'
@@ -23,8 +24,11 @@ const pool = createEphemeralWorkerPool<FfmpegRunRequest, FfmpegRunResponse>({
   },
 })
 
-export const runFfmpegWorker = (req: FfmpegRunRequest, opts?: EphemeralRunOptions): Promise<FfmpegRunResponse> =>
-  pool.run(req, opts)
+export async function runFfmpegWorker(req: FfmpegRunRequest, opts?: EphemeralRunOptions): Promise<FfmpegRunResponse> {
+  opts?.signal?.throwIfAborted()
+  await releaseIdleRuntimes()
+  return pool.run(req, opts)
+}
 
 export const terminateFfmpegWorker = (): Promise<void> => pool.terminate()
 

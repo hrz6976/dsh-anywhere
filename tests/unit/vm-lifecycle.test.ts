@@ -1,6 +1,20 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { execInVm, getLinuxLauncher, getVmStatus, prepareVmAssets, setVmImage, setVmStore, stopLinuxVm } from '../../src/worker/vm/boot.ts'
+import { runOfficeWorker } from '../../src/worker/modules/office/index.ts'
+import { runFfmpegWorker } from '../../src/worker/modules/ffmpeg/index.ts'
 import { loadVmAsset } from '../../src/worker/vm/assets.ts'
+
+let ios = false
+const closeEdge = vi.hoisted(() => vi.fn())
+vi.mock('../../src/shared/protocol.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/shared/protocol.ts')>(),
+  get IOS_APP() { return ios },
+}))
+vi.mock('../../src/worker/modules/edge/index.ts', () => ({ closeIdleEdge: closeEdge }))
+vi.mock('../../src/worker/vm/ephemeral-worker.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/worker/vm/ephemeral-worker.ts')>(),
+  createEphemeralWorkerPool: () => ({ run: vi.fn(), terminate: vi.fn() }),
+}))
 
 vi.mock('../../src/worker/vm/fetch-asset.ts', () => ({
   fetchAsset: async (url: string) => Response.json(url.endsWith('index.json') ? {} : {
@@ -15,6 +29,7 @@ vi.mock('../../src/worker/vm/assets.ts', () => ({
 
 afterEach(async () => {
   await stopLinuxVm()
+  ios = false
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -99,5 +114,26 @@ it('guards pending exec, spawn failures and new work during an idle flush', asyn
   await next
   expect(kernel.stop).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(600_000)
+  expect(kernel.stop).toHaveBeenCalledOnce()
+})
+
+it('reclaims idle iOS runtimes before heavy work without stopping a caller inside Linux', async () => {
+  ios = true
+  const { kernel, command } = mockVm()
+  const launcher = await getLinuxLauncher()
+  await launcher.spawn('ffmpeg', [], { pty: false })
+  await runFfmpegWorker({
+    tool: 'ffmpeg', args: [], cwd: '/', files: [], dirs: [], stdin: new Uint8Array(), coreJsUrl: '', wasmUrl: '',
+  })
+  expect(closeEdge).toHaveBeenCalledOnce()
+  expect(kernel.stop).not.toHaveBeenCalled()
+  command.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  await runOfficeWorker({ op: 'discover', source: null })
+  expect(kernel.stop).not.toHaveBeenCalled()
+  await runOfficeWorker({
+    op: 'convert', source: null, extension: 'docx', format: 'pdf', bytes: new Uint8Array(), recalculate: false,
+  })
+  expect(closeEdge).toHaveBeenCalledTimes(2)
   expect(kernel.stop).toHaveBeenCalledOnce()
 })

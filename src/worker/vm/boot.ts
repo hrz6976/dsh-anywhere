@@ -25,6 +25,7 @@ import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { linuxEnv } from '../../shared/linux-env.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
+import { closeIdleEdge } from '../modules/edge/index.ts'
 import { createNodeCommands, grantNodeWrites } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
@@ -437,7 +438,15 @@ function scheduleIdleStop() {
   }
 }
 
-export async function stopIdleLinuxVm(): Promise<void> {
+// A guest-initiated Office/FFmpeg command holds a VM reservation. A direct
+// Host conversion can instead release the entire idle kernel before loading.
+export async function releaseIdleRuntimes(): Promise<void> {
+  if (!IOS_APP) return
+  closeIdleEdge()
+  await stopIdleLinuxVm()
+}
+
+async function stopIdleLinuxVm(): Promise<void> {
   if (idleStop) return idleStop
   const vm = active
   if (!vm || users || booting) return

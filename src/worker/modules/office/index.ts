@@ -4,7 +4,7 @@
  */
 import type { CommandsOption } from 'unkernel/web'
 import { resolveDistrosUrl } from '../../../shared/protocol.ts'
-import { getDistroManifest } from '../../vm/boot.ts'
+import { getDistroManifest, releaseIdleRuntimes } from '../../vm/boot.ts'
 import { createEphemeralWorkerPool, transferableBytes, WorkerCrashError, type EphemeralRunOptions } from '../../vm/ephemeral-worker.ts'
 import { readFonts, resolveFonts } from '../../vm/runtime-fonts.ts'
 import { buildOfficeCommands, type OfficeCommandsOptions } from './commands.ts'
@@ -81,6 +81,8 @@ export async function runOfficeWorker<R extends OfficeJobRequest>(
   opts?: EphemeralRunOptions,
 ): Promise<Extract<OfficeJobResponse, { op: R['op'] }>> {
   type Result = Extract<OfficeJobResponse, { op: R['op'] }>
+  opts?.signal?.throwIfAborted()
+  if (req.op !== 'discover') await releaseIdleRuntimes()
   const recoverable = req.op === 'convert' && req.source !== null && req.format === 'pdf' && !req.recalculate && req.sheet === undefined
     && ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(req.extension)
   try {

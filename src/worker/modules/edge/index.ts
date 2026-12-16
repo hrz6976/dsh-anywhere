@@ -17,7 +17,7 @@ let profileIdle = Promise.resolve()
 type Runtime = { worker: Worker; detach?: () => void; authority?: string }
 let idle: { runtime: Runtime; timer: ReturnType<typeof setTimeout> } | undefined
 
-function closeIdle() {
+export function closeIdleEdge() {
   if (!idle) return
   const { worker, detach } = idle.runtime
   clearTimeout(idle.timer)
@@ -37,22 +37,22 @@ function acquire(authority?: string): Runtime {
     idle = undefined
     return runtime
   }
-  closeIdle()
+  closeIdleEdge()
   const worker = new Worker(new URL('./edge-worker.js' + self.location.search, self.location.href), { type: 'module' })
   return { worker, authority, detach: authority ? attachGuestNetwork(worker) : undefined }
 }
 
 function release(runtime: Runtime) {
-  closeIdle()
+  closeIdleEdge()
   const { worker } = runtime
   worker.onmessage = null
-  worker.onerror = event => { event.preventDefault(); closeIdle() }
-  worker.onmessageerror = closeIdle
-  idle = { runtime, timer: setTimeout(closeIdle, IOS_APP ? 0 : 5_000) }
+  worker.onerror = event => { event.preventDefault(); closeIdleEdge() }
+  worker.onmessageerror = closeIdleEdge
+  idle = { runtime, timer: setTimeout(closeIdleEdge, IOS_APP ? 0 : 5_000) }
 }
 
 export function configureEdge(disk: OpfsVfs, manifest: DistroManifest): void {
-  closeIdle()
+  closeIdleEdge()
   host = { disk, archive: resolveDistrosUrl(manifest.edge, self.location.href, manifest.distrosBase) }
 }
 
