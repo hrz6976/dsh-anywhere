@@ -4,14 +4,22 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { buildSync } from 'esbuild'
+import { buildDrivers } from '../src/worker/modules/chromium/drivers.ts'
 import { createKernel, directBackend, NetStack, nodeFs } from 'unkernel/node'
 import { buildUpKernelWasm } from './build-alpine-erofs.ts'
-import { chromiumCommands, chromiumParts } from './chromium/archive.ts'
+import { chromiumParts } from './chromium/archive.ts'
 
 const root = resolve(import.meta.dirname, '..')
-const wheel = 'https://files.pythonhosted.org/packages/d5/d2/cc4dc1271e464942db7ee278baae2daa99ee77cb2af744025c04da585a3e/websocket_client-1.9.2-py3-none-any.whl'
-const wheelSha256 = 'e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce'
+
+async function pythonClient(tmp: string, stage: string, wheel: string, sha256: string, files: string[]) {
+  const response = await fetch('https://files.pythonhosted.org/packages/' + wheel)
+  if (!response.ok) throw Error(wheel + ': HTTP ' + response.status)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error(wheel + ': checksum mismatch')
+  const path = join(tmp, 'client.whl')
+  writeFileSync(path, bytes)
+  execFileSync('unzip', ['-q', path, '-d', join(stage, 'py'), ...files])
+}
 
 async function extractNative(tmp: string) {
   const { upKernel } = await buildUpKernelWasm(root)
@@ -27,6 +35,8 @@ async function extractNative(tmp: string) {
     const result = await vm.exec('sh', ['-ec', String.raw`
 set -eu
 apk add --no-cache chromium-headless-shell
+/usr/lib/chromium/chromium-headless-shell --version | awk '{ print $2 }' >/out/version
+test -s /out/version
 cd /
 # NSS also loads crypto modules at runtime. Include their dependencies.
 nss="usr/lib/libsoftokn3.so usr/lib/libfreebl*.so usr/lib/libnssckbi.so usr/lib/libssl3.so"
@@ -50,26 +60,22 @@ async function pack(tmp: string) {
   const stage = join(tmp, 'stage')
   mkdirSync(join(stage, 'usr/bin'), { recursive: true })
   execFileSync('tar', ['-xf', join(tmp, 'native.tar'), '-C', stage])
-  const response = await fetch(wheel)
-  if (!response.ok) throw Error('websocket-client: HTTP ' + response.status)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (createHash('sha256').update(bytes).digest('hex') !== wheelSha256) throw Error('websocket-client checksum mismatch')
-  writeFileSync(join(stage, 'websocket.whl'), bytes)
-
-  execFileSync('npm', ['install', '--prefix', tmp, '--ignore-scripts', '--no-audit', '--no-fund', 'puppeteer-core@26.2.0'])
-  copyFileSync(join(import.meta.dirname, 'chromium/runner.mjs'), join(tmp, 'runner.mjs'))
-  buildSync({
-    entryPoints: [join(tmp, 'runner.mjs')], outfile: join(stage, 'runner.cjs'),
-    platform: 'node', target: 'node22', format: 'cjs', bundle: true, minify: true,
-  })
-  copyFileSync(join(import.meta.dirname, 'chromium/launch.py'), join(stage, 'launch.py'))
-  for (const command of chromiumCommands) {
-    const launcher = '#!/bin/sh\nexec python3 /run/dsh-tools/chromium/launch.py "${0##*/}" "$@"\n'
-    writeFileSync(join(stage, 'usr/bin', command), launcher, { mode: 0o755 })
-  }
+  copyFileSync(join(tmp, 'version'), join(stage, 'version'))
+  // Python client only. Both language bindings run the same driver on Edge.js.
+  await pythonClient(tmp, stage,
+    '60/19/1c6a627dfb336669a05bf7aab6ffb381befeae6fd15ce3520ed9c872469e/playwright-1.66.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl',
+    '105f31249b7033963135601b312c7433389845bd2cabbd73e2f5fd6e2b3e67f3',
+    ['playwright/*', 'playwright-*.dist-info/*', '-x', 'playwright/driver/*'])
+  await pythonClient(tmp, stage,
+    'c3/cd/fb7d6cdd86ff3427c1494854f0e35437eba05142be91f530f6da75e09e19/greenlet-3.5.6-cp314-cp314-musllinux_1_2_aarch64.whl',
+    '8b7c73d1cef3d9ae963e9ff03f6222df43efbb9054ffd2f1969c935b7fc84c02',
+    ['greenlet/__init__.py', 'greenlet/*.so', 'greenlet.libs/*', 'greenlet-*.dist-info/*', '-x', 'greenlet/tests/*'])
+  execFileSync('npm', ['install', '--prefix', tmp, '--ignore-scripts', '--no-audit', '--no-fund',
+    'puppeteer@26.2.0', '@puppeteer/browsers@3.3.3', 'playwright-core@1.66.0'])
+  buildDrivers(tmp, stage)
 
   const archive = join(tmp, 'chromium.tar.gz')
-  execFileSync('tar', ['--format=gnutar', '-czf', archive, '-C', stage, 'usr', 'runner.cjs', 'launch.py', 'websocket.whl'], {
+  execFileSync('tar', ['--format=gnutar', '-czf', archive, '-C', stage, 'usr', 'drivers', 'py', 'launch.py', 'bridge.py', 'cli.mjs', 'version'], {
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   })
   const data = readFileSync(archive)

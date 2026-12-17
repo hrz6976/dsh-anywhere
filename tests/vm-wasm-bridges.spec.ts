@@ -57,7 +57,7 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
   },
 })
 
-test('chrome-only: install headless Chromium once and drive it from Edge.js and Python inside bwrap', async ({ page }) => {
+test('chrome-only: install headless Chromium once and drive it from Edge.js, Python and the Playwright CLI inside bwrap', async ({ page }) => {
   test.setTimeout(240_000)
   const downloads: string[] = []
   page.on('request', req => {
@@ -83,36 +83,83 @@ test('chrome-only: install headless Chromium once and drive it from Edge.js and 
   expect(install.exitCode, install.stderr).toBe(0)
   expect(install.stderr).toContain('chromium: already installed')
   const sandbox = 'bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "$PWD" "$PWD" --'
-  const edge = await run(`
-    cat > test.mjs <<'JS'
-export default async browser => {
-  if (!process.versions.edge) throw Error('Expected Edge.js')
-  const page = await browser.newPage()
-  await page.setContent('<button onclick="this.textContent=6*7">点击</button>')
-  await page.click('button')
-  if (await page.evaluate(() => document.querySelector('button').textContent) !== '42') throw Error('click failed')
-  await page.screenshot({path:'edge.png'})
-}
+  const scripts = await run(`
+    cat > check.sh <<'SH'
+set -eu
+mkdir -p public
+echo '<!doctype html><meta charset=utf-8><button onclick="this.textContent=6*7">点击</button>' >public/index.html
+python3 -m http.server 8173 --bind 127.0.0.1 --directory public >server.log 2>&1 &
+server=$!
+trap 'kill "$server" || true' EXIT
+cat >test.mjs <<'JS'
+import { chromium } from 'playwright'
+if (!process.versions.edge) throw Error('Expected Edge.js')
+const browser = await chromium.launch()
+const page = await browser.newPage()
+await page.goto('http://127.0.0.1:8173')
+await page.click('button')
+console.log('node', await page.evaluate(() => document.querySelector('button').textContent))
+await page.screenshot({path:'edge.png'})
+await browser.close()
 JS
-    ${sandbox} chromium-node test.mjs
-    test -z "$(find . -name '.puppeteer-*')"
-  `)
-  expect(edge.exitCode, edge.stderr).toBe(0)
-  expect(await signature('edge.png')).toEqual(png)
-  const python = await run(`
-    ${sandbox} chromium-python - <<'PY'
-import json, os, urllib.request, websocket
-with urllib.request.urlopen(os.environ['CDP_URL'] + '/json/list') as res:
-    page = next(t for t in json.load(res) if t['type'] == 'page')
-ws = websocket.create_connection(page['webSocketDebuggerUrl'], suppress_origin=True, timeout=15)
-ws.send(json.dumps(dict(id=1, method='Runtime.evaluate', params=dict(expression='6*7'))))
-assert json.loads(ws.recv())['result']['result']['value'] == 42
-ws.close()
+node --import playwright test.mjs
+python3 - <<'PY'
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    page = browser.new_page()
+    page.goto("http://127.0.0.1:8173")
+    page.click("button")
+    print("python", page.evaluate("document.querySelector('button').textContent"))
+    page.screenshot(path="python.png")
+    browser.close()
 PY
-    ${sandbox} chromium-headless-shell --screenshot=cli.png 'data:text/html,ok'
+playwright-cli run-code 'async page => {
+  await page.goto("http://127.0.0.1:8173")
+  await page.click("button")
+  await page.screenshot({ path: "cli.png" })
+  return page.evaluate(() => document.querySelector("button").textContent)
+}' --raw
+cmp edge.png python.png
+cmp edge.png cli.png
+test -z "$(find . -name '.browser-*')"
+SH
+    ${sandbox} sh check.sh
   `)
-  expect(python.exitCode, python.stderr).toBe(0)
-  expect(await signature('cli.png')).toEqual(png)
+  expect(scripts.exitCode, scripts.stderr).toBe(0)
+  expect(scripts.stdout).toContain('node 42')
+  expect(scripts.stdout).toContain('python 42')
+  expect(scripts.stdout).toMatch(/^"?42"?$/m)
+  for (const path of ['edge.png', 'python.png', 'cli.png']) expect(await signature(path)).toEqual(png)
+
+  const cli = await run(`
+    if command -v chromium-node || command -v chromium-python; then exit 1; fi
+    for tool in playwright playwright-cli puppeteer; do
+      ${sandbox} "$tool" --version
+      ${sandbox} "$tool" --help >/dev/null
+    done
+    if ${sandbox} playwright --unsupported >/dev/null 2>&1; then exit 1; fi
+    ${sandbox} playwright screenshot 'data:text/html,ok' screenshot.png
+    ${sandbox} puppeteer browsers install chrome-headless-shell
+    ${sandbox} puppeteer browsers list
+    ${sandbox} puppeteer browsers launch chrome-headless-shell -- --version
+    ${sandbox} node --import puppeteer -e '
+      const puppeteer = require("puppeteer")
+      ;(async () => {
+        const browser = await puppeteer.launch()
+        const page = await browser.newPage()
+        console.log("puppeteer", await page.evaluate(() => 6 * 7))
+        await browser.close()
+      })()'
+    ${sandbox} chromium-headless-shell --screenshot=chrome.png 'data:text/html,ok'
+    node -e 'if (!process.versions.edge) throw Error("Expected Edge.js")'
+    test -z "$(find . -name '.browser-*')"
+  `)
+  expect(cli.exitCode, cli.stderr).toBe(0)
+  expect(cli.stdout).toContain('puppeteer 42')
+  expect(cli.stdout).toContain('/usr/bin/chromium-headless-shell')
+  expect(cli.stdout).toMatch(/Chromium \d+\./)
+  for (const path of ['screenshot.png', 'chrome.png']) expect(await signature(path)).toEqual(png)
   expect(downloads).toHaveLength(1)
 })
 

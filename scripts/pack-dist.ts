@@ -19,7 +19,8 @@ import { readTarGzArchive } from '../src/worker/vm/tar-gz.ts'
 import type { DistroManifest, RuntimeFonts } from '../src/shared/protocol.ts'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
-import { chromiumArchive, chromiumCommands } from './chromium/archive.ts'
+import { chromiumCommands } from '../src/worker/modules/chromium/index.ts'
+import { chromiumArchive } from './chromium/archive.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')

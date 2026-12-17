@@ -71,29 +71,47 @@ The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --
 
 Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. You can also follow downloads triggered by first use of Linux packages, FFmpeg, LibreOffice and ONNX Runtime.
 
-**Headless Chromium** runs as the Linux guest user with a fresh profile per command. Run `dsh-get chromium` to install the browser, Python and shared fonts ahead of time, or run a command directly in a writable workspace.
+**Headless Chromium** runs as the Linux guest user with a fresh profile per command. Run `dsh-get chromium` once before importing Playwright from Python. The browser commands and Node preloads also install the component on first use. Run them from a writable workspace.
 
-- `chromium-headless-shell --screenshot=page.png 'data:text/html,<h1>Hello</h1>'` captures a page. Use `--dump-dom` to print the rendered HTML.
-- `chromium-node check.mjs` gives your default export a connected Puppeteer browser. The built-in Edge.js runtime uses the Chrome DevTools Protocol (CDP) over stdin and stdout. Console messages go to stderr. The launcher temporarily stages the bundled Puppeteer driver in the current workspace.
+The examples below inspect a local development server running in the VM at `http://127.0.0.1:8000`. You can start one with `python3 -m http.server 8000 --bind 127.0.0.1` in the directory containing your site.
+
+- **CLI** — Use `playwright-cli run-code` for all steps in one session. The CLI also supports one-shot `eval`, `snapshot` and `screenshot`. It does not keep a browser between commands.
+
+  ```sh
+  playwright-cli run-code 'async page => {
+    await page.goto("http://127.0.0.1:8000")
+    await page.screenshot({path: "page.png"})
+    return page.evaluate(() => document.title)
+  }' --raw
+  ```
+
+- **JavaScript** — Run `node --import playwright check.mjs`. The preload connects the built-in Edge.js runtime to Chromium over a private pipe. For Puppeteer use `node --import puppeteer check.mjs` and `import puppeteer from 'puppeteer'` with `await puppeteer.launch()`.
 
   ```js
-  export default async function (browser) {
-    const page = await browser.newPage()
-    await page.setContent('<button onclick="this.textContent=42">Run</button>')
-    await page.click('button')
-    await page.screenshot({ path: 'result.png' })
-  }
+  import { chromium } from 'playwright'
+  const browser = await chromium.launch()
+  const page = await browser.newPage()
+  await page.goto('http://127.0.0.1:8000')
+  console.log(await page.evaluate(() => document.title))
+  await page.screenshot({ path: 'page.png' })
+  await browser.close()
   ```
 
-- `chromium-python check.py` supplies `websocket-client` and the loopback endpoints `CDP_URL` (HTTP) and `CDP_WS_URL` (browser WebSocket).
+- **Python** — Run `python3 check.py`. Playwright uses the same Edge.js driver.
 
   ```python
-  import json, os, websocket
-  ws = websocket.create_connection(os.environ['CDP_WS_URL'], suppress_origin=True)
-  ws.send(json.dumps({'id': 1, 'method': 'Browser.getVersion'}))
-  print(json.loads(ws.recv())['result']['product'])
-  ws.close()
+  from playwright.sync_api import sync_playwright
+
+  with sync_playwright() as p:
+      browser = p.chromium.launch()
+      page = browser.new_page()
+      page.goto("http://127.0.0.1:8000")
+      print(page.evaluate("document.title"))
+      page.screenshot(path="page.png")
+      browser.close()
   ```
+
+Each script can launch one headless Chromium with the packaged settings and create multiple pages. The launcher stages the driver in a temporary directory in the workspace. `playwright screenshot`, `playwright pdf`, `puppeteer browsers list` and `chromium-headless-shell --dump-dom` also use the packaged browser.
 
 Linux stops after 10 idle minutes in the browser or 5 minutes in the iOS app. An active terminal, command or background process keeps it running. The next command restarts Linux automatically. Save work in the workspace or home directory. Changes on the VM's temporary root filesystem disappear when it stops.
 
@@ -286,7 +304,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **LibreOffice prebuild** — The pinned `vendor/dsh-libreoffice-kit` and `patches/dsh-libreoffice-kit.patch` produce `prebuilds/libreoffice.tar.gz` (~44 MiB). The app build splits that archive into Wasm, loader, data and metadata files for streaming compilation and offline reuse.
 - **Fonts** — Office and FFmpeg share a Western and symbol font archive and five individually downloadable CJK faces. Linux keeps the complete `fonts.tar.gz` for Poppler and Fontconfig. The extra font assets add about 49 MiB to the distribution and iOS bundle.
 - **Edge.js prebuild** — `npm run prebuilds:edge` verifies the pinned packages and uses Wasmer CLI 7.6.0 to bundle `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19` for offline use. Normal builds use `prebuilds/edge.webc.gz` (~27 MiB).
-- **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~139 MiB). Run `npm run build` after refreshing it.
+- **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~142 MiB). Run `npm run build` after refreshing it.
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `d87fa15ef` (`0.3.0-rc.3`), applied via `npm run patch:upstream`.
 

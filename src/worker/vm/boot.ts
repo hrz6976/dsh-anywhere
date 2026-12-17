@@ -28,6 +28,7 @@ import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/i
 import { closeIdleEdge } from '../modules/edge/index.ts'
 import { grantCommandWrites } from './guest-paths.ts'
 import { commandFiles } from '../mounted-files.ts'
+import { chromiumGuestInit } from '../modules/chromium/index.ts'
 import { createNodeCommands } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
@@ -387,7 +388,7 @@ async function bootOnce(): Promise<RunningVm> {
   // Idle wakeups are part of the same Host session. Keep its private TMPDIR.
   const script = [
     resumeIdleVm ? '' : `rm -rf ${linuxEnv.TMPDIR}`,
-    INIT_SCRIPT, packageLaunchers(manifest.packages), onnxGuestInit(),
+    INIT_SCRIPT, packageLaunchers(manifest.packages), chromiumGuestInit(), onnxGuestInit(),
     'echo /proc/[0-9]*',
   ].join('\n')
   const init = await kernel.exec('sh', ['-euc', script], { user: 'root' })
