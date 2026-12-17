@@ -1,5 +1,6 @@
 import { runtimeAsset } from './runtime-asset.ts'
 import { fetchAsset } from './fetch-asset.ts'
+import { importsBrowser } from '../modules/chromium/index.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
 import type { DistroManifest, ToolPackages } from '../../shared/protocol.ts'
 import { type ComponentEvent, DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
@@ -38,7 +39,7 @@ export function packageLaunchers(packages: ToolPackages): string {
     '  [ -d /run/dsh-tools/fonts ] || /run/kw/bin/dsh-prepare fonts ;;',
     'esac',
     'export PYTHONHOME=/usr',
-    'export PYTHONPATH="/run/dsh-tools/site:/run/dsh-tools/chromium/py${PYTHONPATH:+:$PYTHONPATH}"',
+    'export PYTHONPATH="/run/dsh-tools/site${PYTHONPATH:+:$PYTHONPATH}"',
     'exec "/run/dsh-tools/$pkg/usr/bin/$cmd" "$@"',
   ].join('\n')
   lines.push("printf '%s\n' " + quote(script) + ' > ' + launcher, 'chmod 755 ' + launcher)
@@ -125,6 +126,9 @@ export function packageCommands(
     'dsh-prepare': async ctx => {
       const group = ctx.args[0]
       if (!group || !Object.hasOwn(packages, group)) return 2
+      if (group === 'chromium' && ctx.args[1] === '--if-imported') {
+        if (!importsBrowser(await new Response(ctx.stdin).text())) return 3
+      }
       const progress = createStderrProgressWriter(ctx.stderr)
       try {
         await ensureComponent(group, progress.write)

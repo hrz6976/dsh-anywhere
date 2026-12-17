@@ -71,7 +71,7 @@ The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --
 
 Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. You can also follow downloads triggered by first use of Linux packages, FFmpeg, LibreOffice and ONNX Runtime.
 
-**Headless Chromium** runs as the Linux guest user with a fresh profile per command. Run `dsh-get chromium` once before importing Playwright from Python. The browser commands and Node preloads also install the component on first use. Run them from a writable workspace.
+**Headless Chromium** runs as the Linux guest user with a fresh profile per command. Importing Playwright in Python, importing Playwright or Puppeteer in a Node entry script, or running a browser command installs the same component on first use. Run from a writable workspace. Use `dsh-get chromium` to download it in advance.
 
 The examples below inspect a local development server running in the VM at `http://127.0.0.1:8000`. You can start one with `python3 -m http.server 8000 --bind 127.0.0.1` in the directory containing your site.
 
@@ -85,7 +85,7 @@ The examples below inspect a local development server running in the VM at `http
   }' --raw
   ```
 
-- **JavaScript** — Run `node --import playwright check.mjs`. The preload connects the built-in Edge.js runtime to Chromium over a private pipe. For Puppeteer use `node --import puppeteer check.mjs` and `import puppeteer from 'puppeteer'` with `await puppeteer.launch()`.
+- **JavaScript** — Run `node check.mjs`. The launcher detects literal `import`, `import()` and `require()` calls in the entry script and connects Edge.js to Chromium over a private pipe. For Puppeteer use `import puppeteer from 'puppeteer'` with `await puppeteer.launch()`. For imports inside dependencies or computed module names, explicitly preload the driver with `node --import playwright check.mjs` or `node --import puppeteer check.mjs`.
 
   ```js
   import { chromium } from 'playwright'
@@ -111,7 +111,7 @@ The examples below inspect a local development server running in the VM at `http
       browser.close()
   ```
 
-Each script can launch one headless Chromium with the packaged settings and create multiple pages. The launcher stages the driver in a temporary directory in the workspace. `playwright screenshot`, `playwright pdf`, `puppeteer browsers list` and `chromium-headless-shell --dump-dom` also use the packaged browser.
+Each script can launch one headless Chromium with the packaged settings and create multiple pages. The launcher stages the driver in a temporary directory in the workspace. `playwright screenshot`, `playwright pdf`, `puppeteer browsers list`, `chromium --headless --dump-dom` and `chromium-headless-shell` also use the packaged browser.
 
 Linux stops after 10 idle minutes in the browser or 5 minutes in the iOS app. An active terminal, command or background process keeps it running. The next command restarts Linux automatically. Save work in the workspace or home directory. Changes on the VM's temporary root filesystem disappear when it stops.
 

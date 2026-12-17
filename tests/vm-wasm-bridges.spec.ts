@@ -79,10 +79,16 @@ test('chrome-only: install headless Chromium once and drive it from Edge.js, Pyt
   const before = await run('dsh-get --list')
   expect(before.stdout).toMatch(/chromium\s+.*\(not installed\)/)
   expect(downloads).toEqual([])
-  const install = await run('dsh-get chromium && dsh-get chromium')
+  const sandbox = 'bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "$PWD" "$PWD" --'
+  const plain = await run(`${sandbox} node -e 'console.log("playwright") /* require("puppeteer") */'`)
+  expect(plain.stdout.trim()).toBe('playwright')
+  expect(downloads).toEqual([])
+  const first = await run(`${sandbox} python3 -c 'from playwright.sync_api import sync_playwright'`)
+  expect(first.exitCode, first.stderr).toBe(0)
+  expect(downloads).toHaveLength(1)
+  const install = await run('dsh-get chromium')
   expect(install.exitCode, install.stderr).toBe(0)
   expect(install.stderr).toContain('chromium: already installed')
-  const sandbox = 'bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "$PWD" "$PWD" --'
   const scripts = await run(`
     cat > check.sh <<'SH'
 set -eu
@@ -102,7 +108,7 @@ console.log('node', await page.evaluate(() => document.querySelector('button').t
 await page.screenshot({path:'edge.png'})
 await browser.close()
 JS
-node --import playwright test.mjs
+node test.mjs
 python3 - <<'PY'
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
@@ -139,11 +145,15 @@ SH
       ${sandbox} "$tool" --help >/dev/null
     done
     if ${sandbox} playwright --unsupported >/dev/null 2>&1; then exit 1; fi
+    ${sandbox} node --input-type=module <<'JS'
+import { chromium } from 'playwright'
+console.log('stdin', chromium.name())
+JS
     ${sandbox} playwright screenshot 'data:text/html,ok' screenshot.png
     ${sandbox} puppeteer browsers install chrome-headless-shell
     ${sandbox} puppeteer browsers list
     ${sandbox} puppeteer browsers launch chrome-headless-shell -- --version
-    ${sandbox} node --import puppeteer -e '
+    ${sandbox} node -e '
       const puppeteer = require("puppeteer")
       ;(async () => {
         const browser = await puppeteer.launch()
@@ -152,10 +162,12 @@ SH
         await browser.close()
       })()'
     ${sandbox} chromium-headless-shell --screenshot=chrome.png 'data:text/html,ok'
+    ${sandbox} chromium --version
     node -e 'if (!process.versions.edge) throw Error("Expected Edge.js")'
     test -z "$(find . -name '.browser-*')"
   `)
   expect(cli.exitCode, cli.stderr).toBe(0)
+  expect(cli.stdout).toContain('stdin chromium')
   expect(cli.stdout).toContain('puppeteer 42')
   expect(cli.stdout).toContain('/usr/bin/chromium-headless-shell')
   expect(cli.stdout).toMatch(/Chromium \d+\./)
