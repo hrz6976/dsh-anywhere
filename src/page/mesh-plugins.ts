@@ -7,7 +7,7 @@ import { rememberSubnet, setMeshStopped } from './mesh-startup.ts'
 
 type Networks = {
   tailscale?: ReturnType<typeof createTailscaleNode> & { Row: unknown; ExitRow: unknown; Peers: unknown }
-  easytier?: ReturnType<typeof createEasyTierNode> & { Row: unknown }
+  easytier?: ReturnType<typeof createEasyTierNode> & { Row: unknown; ExitRow: unknown }
 }
 
 export function createMeshPlugins(base: URL, host: ReturnType<typeof createBrowserApi>) {

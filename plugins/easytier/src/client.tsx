@@ -1,16 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { Button, Input, Modal, useClipboardCopy } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Input, Modal, Tooltip, useClipboardCopy } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState } from 'react'
 import { DEFAULT_EASYTIER_RELAY, type EasyTierStatus } from '../../../src/worker/easytier/protocol.ts'
 import { meshPlugins, type MeshRowProps } from '../../browser-workspace/src/networks.tsx'
 import { zh, desc, note, Row, useAction, plainInput, field } from '../../browser-workspace/src/settings-ui.tsx'
 import { createEasyTierNode } from './node.ts'
+import { EasyTierExitRow, LinkStats } from './metrics.tsx'
 
 const T = zh
   ? {
       cancel: '取消', copied: '已复制', close: '关闭', working: '处理中…',
       etTitle: 'EasyTier',
-      etDesc: '用相同的网络名称和密钥，让设备与 Linux 沙箱互通。',
+      etDesc: '通过共享网络连接 Linux 沙箱',
       etLoadingWasm: '正在加载 EasyTier…',
       etStarting: '正在连接 EasyTier 节点…',
       etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
@@ -24,17 +25,16 @@ const T = zh
       etWaiting: '正在连接中继…',
       etRetry: '中继连接失败，正在重试。请检查节点地址和 WSS 证书。',
       etDhcp: '中继已连接，正在获取虚拟 IPv4…',
-      etNotice: '同一网络的设备可以访问沙箱中对外监听的服务。请使用独立的网络密钥。',
-      etRelay: '其他设备也请添加此中继',
+      etNotice: '同网设备可访问沙箱监听的服务，请单独设置密钥。',
+      etRelay: '中继地址',
       etCopyRelay: '复制中继地址',
       etIpv4Label: '虚拟 IPv4 / CIDR',
       etExitLabel: '出口节点 IPv4',
-      etConnectedSummary: (ip: string) => `中继已连接 · 虚拟 IPv4 ${ip}`,
     }
   : {
       cancel: 'Cancel', copied: 'Copied', close: 'Close', working: 'Working…',
       etTitle: 'EasyTier',
-      etDesc: 'Use the same network name and secret on each device to reach the Linux sandbox.',
+      etDesc: 'Connect the sandbox to a private network.',
       etLoadingWasm: 'Loading EasyTier…',
       etStarting: 'Connecting to EasyTier…',
       etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
@@ -49,11 +49,10 @@ const T = zh
       etRetry: 'Retrying relay connection. Check the address and WSS certificate.',
       etDhcp: 'Relay connected. Waiting for a virtual IPv4 address…',
       etNotice: 'Peers can reach services listening on the sandbox network interface. Use a unique network secret.',
-      etRelay: 'Add this relay on your other devices',
+      etRelay: 'Relay',
       etCopyRelay: 'Copy relay address',
       etIpv4Label: 'Virtual IPv4 / CIDR',
       etExitLabel: 'Exit node IPv4',
-      etConnectedSummary: (ip: string) => `Relay connected · Virtual IPv4 ${ip}`,
     }
 
 function easyTierSummary(status: EasyTierStatus | null): string {
@@ -64,12 +63,13 @@ function easyTierSummary(status: EasyTierStatus | null): string {
     case 'starting': return T.etStarting
     case 'running':
       if (!status.peerCount) return status.error ? T.etRetry : T.etWaiting
-      return status.ipv4 ? T.etConnectedSummary(status.ipv4) : T.etDhcp
+      return status.ipv4 || T.etDhcp
     default: return status?.error || T.etDesc
   }
 }
 
-function EasyTierRow({ client: et, status, setStatus, last }: MeshRowProps<'easytier'>) {
+function EasyTierRow(props: MeshRowProps<'easytier'>) {
+  const { client: et, status, setStatus, last } = props
   const [editing, setEditing] = useState(false)
   const [networkName, setNetworkName] = useState('')
   const [networkSecret, setNetworkSecret] = useState('')
@@ -97,21 +97,32 @@ function EasyTierRow({ client: et, status, setStatus, last }: MeshRowProps<'easy
   const customPeers = peers.split(/[\s,]+/).filter(Boolean)
   const relay = customPeers.join(', ') || DEFAULT_EASYTIER_RELAY
   const { copied, onCopy } = useClipboardCopy(relay)
-  const copyRelay = <Button variant="outline" onClick={onCopy}>{copied ? T.copied : T.etCopyRelay}</Button>
+  const copyLabel = copied ? T.copied : T.etCopyRelay
+  const copyRelay = <Tooltip label={copyLabel} portal>
+    <Button size="sm" style={{ padding: 6 }} aria-label={copyLabel} onClick={onCopy}>
+      {copied ? <IconCheckOutlineRegular size={16} /> : <IconCopyOutlineRegular size={16} />}
+    </Button>
+  </Tooltip>
   const needsSecret = !customPeers.length || customPeers.includes(DEFAULT_EASYTIER_RELAY)
   const canConnect = !busy && !isUnsupported && !isLocked && networkName.trim() !== ''
     && (!needsSecret || networkSecret.trim() !== '')
 
+  const connected = isRunning && status.peerCount > 0 && status.ipv4
+  const summary = connected ? <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 12px' }}>
+    {status.ipv4}
+    <LinkStats key={status.ipv4} client={et} isEgress={props.isEgress} />
+  </div> : easyTierSummary(status)
+
   return (
-    <Row heading={T.etTitle} description={easyTierSummary(status)} message={editing ? null : message} last={last}>
+    <Row compact heading={T.etTitle} description={summary} message={editing ? null : message} last={last}>
       {isRunning && copyRelay}
       {isRunning ? (
         <Button variant="outline" disabled={busy} onClick={() => {
           run(async () => { setStatus(await et.stop()) })
         }}>{busy ? T.working : T.etDisconnect}</Button>
       ) : (
-        <Button variant="primary" disabled={busy || isUnsupported || isLocked}
-          onClick={() => setEditing(true)}>{T.etConnect}</Button>
+        <Button variant="outline" aria-label={T.etConnect} disabled={busy || isUnsupported || isLocked}
+          onClick={() => setEditing(true)}>{zh ? '连接' : 'Connect'}</Button>
       )}
       <Modal open={editing && !isRunning} title={T.etConnect} closeLabel={T.close} onClose={() => setEditing(false)}
         className="network-editor" contentClassName="network-editor-content"
@@ -156,7 +167,6 @@ function EasyTierRow({ client: et, status, setStatus, last }: MeshRowProps<'easy
               <label style={field}>{T.etExitLabel}
                 <Input {...plainInput} value={exitNodes} placeholder="10.144.144.1" onChange={e => setExitNodes(e.currentTarget.value)} />
               </label>
-              <div style={desc}>{zh ? '仅在使用 EasyTier 作为公网出口时需要。' : 'Required only when EasyTier is the internet exit.'}</div>
             </div>
           </details>
           {(message || status?.error) && <div role="alert" style={note(true)}>{message?.text ?? status?.error}</div>}
@@ -171,6 +181,6 @@ export function apply(ctx: Context) {
   if (!host) return
   ctx.effect(() => {
     const node = createEasyTierNode(host.workerUrl('easytier'), host.setEasyTierPort)
-    return host.register('easytier', Object.assign(node, { Row: EasyTierRow }))
+    return host.register('easytier', Object.assign(node, { Row: EasyTierRow, ExitRow: EasyTierExitRow }))
   }, 'EasyTier')
 }

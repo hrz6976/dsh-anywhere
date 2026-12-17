@@ -12,6 +12,7 @@ import {
   type DistroManifest,
 } from '../../shared/protocol.ts'
 import { decodeDnsAResponse, encodeDnsAQuery } from './dns.ts'
+import { EasyTierMonitor } from './metrics.ts'
 import {
   EASYTIER_LOCK_NAME,
   encodeEasyTierToml,
@@ -43,6 +44,7 @@ interface ActiveTcpStream {
   readonly port: MessagePort
   readonly streamId: number
   stream: EasyTierTcpStreamHandle | null
+  traffic?: EasyTierMonitor['traffic']
   queue: Uint8Array[]
   buffered: number
   wantEnd: boolean
@@ -56,6 +58,7 @@ interface ActiveUdpFlow {
   readonly targetIpv4: string
   readonly targetPort: number
   socket: EasyTierUdpSocketHandle | null
+  traffic?: EasyTierMonitor['traffic']
   closed: boolean
 }
 
@@ -71,6 +74,7 @@ let compiledModulePromise: Promise<WebAssembly.Module> | undefined
 let releaseLock: (() => void) | null = null
 let lockAcquired = false
 let runtime: EasyTierWasmRuntime | null = null
+let monitor: EasyTierMonitor | null = null
 
 let phase: EasyTierWorkerPhase = supportsEasyTierJspi() ? 'idle' : 'unsupported'
 let connections = 0
@@ -203,6 +207,7 @@ async function stopNode(): Promise<EasyTierStatus> {
   for (const client of ports.values()) closeStreams(client, 'EasyTier stopped')
   const prev = runtime
   runtime = null
+  monitor = null
   connections = 0
   peerCount = 0
   activeIpv4 = null
@@ -287,12 +292,14 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
       }
       broadcast({ kind: 'evt', event: 'coreEvent', coreKind: evt.kind, message: evt.message })
     }, (packet) => {
+      if (monitor?.receive(packet)) return
       if (tunnelPort && packet.length >= 20 && packet[0]! >> 4 === 4) {
         send(tunnelPort, { kind: 'evt', event: 'packets', packets: [packet] }, [packet.buffer])
       }
     })
     await created.ready
     runtime = created
+    monitor = new EasyTierMonitor(created, Boolean(config.exitNodes?.length))
     phase = 'running'
     const h = await created.health()
     connections = h.connections
@@ -301,6 +308,7 @@ async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus
   } catch (err: unknown) {
     releaseLock?.()
     runtime = null
+    monitor = null
     phase = 'error'
     lastError = err instanceof Error ? err.message : String(err)
     broadcastStatus()
@@ -379,6 +387,7 @@ async function pumpTcpWrites(st: ActiveTcpStream): Promise<void> {
         while (offset < chunk.byteLength && !st.closed && st.stream !== null) {
           const written = await st.stream.write(chunk.subarray(offset))
           if (written <= 0) throw new Error('EasyTier TCP write returned 0')
+          if (st.traffic) st.traffic.txBytes += written
           offset += written
         }
         st.buffered = Math.max(0, st.buffered - chunk.byteLength)
@@ -417,6 +426,8 @@ async function openTcpStream(port: MessagePort, streamId: number, host: string, 
   void (async () => {
     try {
       const ipv4 = await resolveIpv4Target(host)
+      st.traffic = await monitor?.trafficFor(ipv4)
+      if (st.closed) return
       const stream = await rt.connectTcp(ipv4, remotePort, 20_000)
       if (st.closed) {
         await stream.close().catch(() => {})
@@ -430,6 +441,7 @@ async function openTcpStream(port: MessagePort, streamId: number, host: string, 
         const { data, eof } = await stream.read(32 * 1024)
         if (st.closed) break
         if (data.byteLength > 0) {
+          if (st.traffic) st.traffic.rxBytes += data.byteLength
           const copy = new Uint8Array(data)
           send(port, { kind: 'evt', event: 'tcpData', streamId, data: copy }, [copy.buffer])
         }
@@ -465,6 +477,7 @@ async function openUdpFlow(port: MessagePort, flowId: number, host: string, remo
     flowId,
     targetIpv4,
     targetPort: remotePort,
+    traffic: await monitor?.trafficFor(targetIpv4),
     socket: null,
     closed: false,
   }
@@ -485,6 +498,7 @@ async function openUdpFlow(port: MessagePort, flowId: number, host: string, remo
         const { data } = await sock.receive(65_535)
         if (flow.closed) break
         if (data.byteLength > 0) {
+          if (flow.traffic) flow.traffic.rxBytes += data.byteLength
           const copy = new Uint8Array(data)
           send(port, { kind: 'evt', event: 'udpMessage', flowId, data: copy }, [copy.buffer])
         }
@@ -522,6 +536,11 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
     case 'getStatus':
       await refreshHealth()
       return snapshotStatus()
+    case 'getMetrics':
+      return monitor?.sample() ?? null
+    case 'checkExit':
+      if (!monitor || !activeIpv4 || !peerCount) return null
+      return monitor.checkExit(activeIpv4, resolveNameOverEasyTier)
     case 'start':
       return await startShared(req.payload as EasyTierStartOptions | undefined)
     case 'stop':
@@ -592,7 +611,8 @@ async function handleRequest(port: MessagePort, req: EasyTierRpcRequest): Promis
       const { flowId, data } = req.payload as { flowId: number; data: Uint8Array }
       const flow = activeUdp.get(flowId)
       if (flow && !flow.closed && flow.socket !== null) {
-        await flow.socket.send(data, flow.targetIpv4, flow.targetPort)
+        const sent = await flow.socket.send(data, flow.targetIpv4, flow.targetPort)
+        if (flow.traffic) flow.traffic.txBytes += sent
       }
       return { ok: true }
     }

@@ -5,6 +5,8 @@
  */
 import type {
   EasyTierAttachPortMessage,
+  EasyTierExitCheck,
+  EasyTierMetrics,
   EasyTierNodeConfig,
   EasyTierRpcRequest,
   EasyTierStartOptions,
@@ -164,6 +166,14 @@ export class EasyTierWorkerClient {
       this.lastStatus = s
       return s
     })
+  }
+
+  getMetrics(): Promise<EasyTierMetrics | null> {
+    return this.call('getMetrics')
+  }
+
+  checkExit(): Promise<EasyTierExitCheck | null> {
+    return this.call('checkExit')
   }
 
   start(config?: EasyTierStartOptions): Promise<EasyTierStatus> {

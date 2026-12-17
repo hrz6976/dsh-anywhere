@@ -35,6 +35,8 @@ export function createEasyTierNode(url: URL, attach: (port: MessagePort | null) 
   }, createAttachedEasyTierPort, attach)
 
   const api = {
+    getMetrics: async () => await node.client?.getMetrics() ?? null,
+    checkExit: async () => await node.client?.checkExit() ?? null,
     getStatus: async (): Promise<EasyTierStatus> => await node.client?.getStatus() ?? { ...idleEasyTierStatus(), config: await savedNode('easytier') ?? {} },
     async start(config?: Partial<EasyTierNodeConfig>) {
       const next = await (await node.ready()).start(config)

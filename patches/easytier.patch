@@ -47,7 +47,7 @@ index 8b5c139..8d63f59 100644
      match event {
          CoreEvent::PeerAdded(_) => "peer_added",
 diff --git a/easytier-core/src/wasi/runtime.rs b/easytier-core/src/wasi/runtime.rs
-index 11147ec..15938a5 100644
+index 11147ec..4304203 100644
 --- a/easytier-core/src/wasi/runtime.rs
 +++ b/easytier-core/src/wasi/runtime.rs
 @@ -7,7 +7,7 @@ use crate::{
@@ -92,3 +92,41 @@ index 11147ec..15938a5 100644
      adapters.events = Arc::new(WasiHostEventSink::new(event_sink));
      #[cfg(feature = "wasm-host-tunnel-outbound")]
      {
+@@ -853,6 +861,37 @@ mod abi {
+         with_instance(handle, |instance| Ok(instance.state_code()))
+     }
+
++    // Non-blocking snapshots. Leave missing samples at zero, including while routes change.
++    #[unsafe(no_mangle)]
++    pub extern "C" fn easytier_instance_link_rtt_us(handle: u64) -> i32 {
++        use futures::FutureExt as _;
++        with_instance(handle, |instance| {
++            let peers = instance.core.core().peer_manager().list_peer_snapshots();
++            let rtt = peers.now_or_never().unwrap_or_default().into_iter()
++                .flat_map(|peer| peer.conns)
++                .filter(|conn| !conn.is_closed)
++                .filter_map(|conn| conn.stats.map(|s| s.latency_us))
++                .filter(|&us| us > 0)
++                .min();
++            Ok(rtt.unwrap_or_default() as i32)
++        })
++    }
++
++    #[unsafe(no_mangle)]
++    pub extern "C" fn easytier_instance_exit_ipv4(handle: u64, dst: u32) -> i32 {
++        use futures::FutureExt as _;
++        with_instance(handle, |instance| {
++            let manager = instance.core.core().peer_manager();
++            let addr = std::net::IpAddr::V4(dst.into());
++            let exit = async {
++                let (peers, via_exit) = manager.get_msg_dst_peer(&addr).await;
++                let peer = peers.first().filter(|_| via_exit)?;
++                manager.get_route().get_peer_info(*peer).await?.ipv4_addr
++            };
++            Ok(exit.now_or_never().flatten().map_or(0, |ip| ip.addr as i32))
++        })
++    }
++
+     /// Returns milliseconds until the next required drive, rounded up. A zero
+     /// means lifecycle work remains locally runnable. `i64::MAX` means core is
+     /// waiting only for a host completion; negative values are ABI status codes.

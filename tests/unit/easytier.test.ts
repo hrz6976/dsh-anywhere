@@ -15,6 +15,7 @@ import {
   type EasyTierStatus,
   type EasyTierWorkerOutbound,
 } from '../../src/worker/easytier/protocol.ts'
+import { EasyTierMonitor } from '../../src/worker/easytier/metrics.ts'
 import { EasyTierWorkerClient } from '../../src/worker/easytier/client.ts'
 import { EasyTierWasmRuntime, supportsEasyTierJspi } from '../../src/worker/easytier/runtime.ts'
 import { createEasyTierNetBackend } from '../../src/worker/vm/easytier-net.ts'
@@ -252,6 +253,88 @@ describe('EasyTierWorkerClient & createEasyTierNetBackend', () => {
   })
 })
 
+describe('EasyTier exit monitoring', () => {
+  const exit = '10.42.0.1'
+  const local = '10.42.0.2/24'
+
+  it('skips probes without a route, ignores mesh sockets and discards a result after a route change', async () => {
+    const lookup = vi.fn(async () => ['192.0.2.1'])
+    const rt = {
+      exitFor: vi.fn(async (ip: string) => ip === exit ? null : exit),
+      sendPackets: vi.fn(async () => { throw new Error('ICMP disabled') }),
+      connectTcp: vi.fn(async () => { throw new Error('offline') }),
+    } as unknown as EasyTierWasmRuntime
+    const off = new EasyTierMonitor(rt, false)
+    expect(await off.checkExit(local, lookup)).toBeNull()
+    expect(rt.exitFor).not.toHaveBeenCalled()
+    const monitor = new EasyTierMonitor(rt, true)
+    expect(await monitor.trafficFor(exit)).toBeUndefined()
+    expect(await monitor.trafficFor('1.1.1.1')).toBe(monitor.traffic)
+    vi.mocked(rt.exitFor).mockResolvedValueOnce(null)
+    expect(await monitor.checkExit(local, lookup)).toBeNull()
+    expect(lookup).not.toHaveBeenCalled()
+    expect(rt.sendPackets).not.toHaveBeenCalled()
+    vi.mocked(rt.exitFor).mockResolvedValueOnce(exit).mockResolvedValueOnce(null)
+    expect(await monitor.checkExit(local, lookup)).toBeNull()
+    expect(lookup).toHaveBeenCalledTimes(1)
+  })
+
+  it('only consumes its own echo and distinguishes DNS failure from HTTP failure', async () => {
+    const close = vi.fn(async () => {})
+    const consumed: boolean[] = []
+    const rt = {
+      exitFor: async () => exit,
+      sendPackets: async ([packet]: Uint8Array[]) => {
+        const reply = packet.slice()
+        reply.set(packet.subarray(16, 20), 12)
+        reply.set(packet.subarray(12, 16), 16)
+        reply[20] = 0
+        const other = reply.slice()
+        other[30] ^= 1
+        consumed.push(monitor.receive(other), monitor.receive(reply), monitor.receive(reply))
+      },
+      connectTcp: vi.fn(async () => ({
+        close, write: async (chunk: Uint8Array) => chunk.length,
+        read: async () => ({ data: new TextEncoder().encode('HTTP/1.1 301 Moved') }),
+      })),
+    } as unknown as EasyTierWasmRuntime
+    const monitor = new EasyTierMonitor(rt, true)
+    const lookup = vi.fn(async () => [] as string[])
+    const one = monitor.checkExit(local, lookup)
+    expect(monitor.checkExit(local, lookup)).toBe(one)
+    expect(await one).toMatchObject({ exitIp: exit, result: 'dns', latencyMs: expect.any(Number) })
+    expect(consumed).toEqual([false, true, false])
+    expect(close).toHaveBeenCalledTimes(1)
+    vi.mocked(rt.connectTcp).mockRejectedValueOnce(new Error('refused'))
+    lookup.mockResolvedValueOnce(['192.0.2.1'])
+    expect(await monitor.checkExit(local, lookup)).toMatchObject({ result: 'http' })
+  })
+
+  it('keeps an exit available when ICMP times out and closes a stalled HTTP check', async () => {
+    vi.useFakeTimers()
+    try {
+      const close = vi.fn(async () => {})
+      const read = vi.fn().mockResolvedValueOnce({ data: new TextEncoder().encode('HTTP/1.1 200 OK') })
+        .mockImplementation(() => new Promise(() => {}))
+      const rt = {
+        exitFor: async () => exit, sendPackets: async () => {},
+        connectTcp: async () => ({ close, read, write: async (chunk: Uint8Array) => chunk.length }),
+      } as unknown as EasyTierWasmRuntime
+      const monitor = new EasyTierMonitor(rt, true)
+      const lookup = async () => ['192.0.2.1']
+      const ok = monitor.checkExit(local, lookup)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(await ok).toEqual({ exitIp: exit, latencyMs: null, result: 'ok' })
+      const timeout = monitor.checkExit(local, lookup)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(await timeout).toMatchObject({ result: 'http' })
+      expect(close).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('EasyTier prebuilt WASI WASM core', () => {
   it.runIf(supportsEasyTierJspi())('publishes the DHCP lease before opening any sockets', async () => {
     const module = await WebAssembly.compile(gunzipSync(readFileSync('prebuilds/easytier.wasm.gz')))
@@ -307,6 +390,8 @@ describe('EasyTier prebuilt WASI WASM core', () => {
       await rt.ready
       const health = await rt.health()
       expect(health.state).toBe(2) // INSTANCE_RUNNING
+      expect(await rt.linkLatencyMs()).toBeNull()
+      expect(await rt.exitFor('1.1.1.1')).toBeNull()
 
       // Wait briefly for the connector task's first scheduled dial turn.
       const deadline = Date.now() + 2_000

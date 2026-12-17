@@ -10,6 +10,7 @@ export interface MeshRowProps<K extends keyof Networks> {
   status: Awaited<ReturnType<Client<K>['getStatus']>> | null
   setStatus(next: Awaited<ReturnType<Client<K>['getStatus']>>): void
   last?: boolean
+  isEgress?: boolean
 }
 
 export interface PeerProps {
@@ -21,7 +22,8 @@ type NetworkPanels = {
   [K in keyof Networks]: {
     api: Client<K>
     Row: ComponentType<MeshRowProps<K>>
-  } & (K extends 'tailscale' ? { ExitRow: ComponentType<MeshRowProps<K>>; Peers: ComponentType<PeerProps> } : {})
+    ExitRow: ComponentType<MeshRowProps<K>>
+  } & (K extends 'tailscale' ? { Peers: ComponentType<PeerProps> } : {})
 }
 
 export const meshPlugins = () => (globalThis as { __DSH_BROWSER__?: { networks: MeshPlugins } }).__DSH_BROWSER__?.networks
@@ -50,4 +52,15 @@ export function useMeshStatus<T>(client?: {
     return () => { current = false; off() }
   }, [client])
   return [client ? status : null, setStatus] as const
+}
+
+export function NetworkStatus({ state, label }: { state: 'success' | 'warn' | 'error' | 'idle'; label: string }) {
+  const dot = state === 'idle' ? 'var(--dsw-alias-label-tertiary)' : `var(--dsw-alias-state-${state}-primary)`
+  return <span role="status" style={{
+    display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, whiteSpace: 'nowrap',
+    color: 'var(--dsw-alias-label-primary)',
+  }}>
+    <span style={{ width: 7, height: 7, borderRadius: '50%', background: dot }} />
+    {label}
+  </span>
 }

@@ -310,6 +310,46 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     }
   })
 
+  test('Tailscale distinguishes offline, unknown and unavailable exits in the live netmap', async ({ page }) => {
+    await openPlugins(page)
+    await toggleMesh(page, 'Tailscale', true)
+    await page.evaluate(async () => {
+      const api = (window as any).__DSH_BROWSER__
+      await api.setPreferences({ networkBackend: 'tailscale' })
+      const status = {
+        phase: 'running', ipnState: 'Running', config: { exitNodeId: 'sg' },
+        netMap: {
+          self: { addresses: ['100.64.0.2'] },
+          peers: [{ id: 'sg', name: 'sg', addresses: ['100.64.0.1'], online: true, exitNodeOption: true }],
+        },
+      }
+      api.tailscale.getStatus = async () => status
+      api.tailscale.onEvent = (listener: (evt: unknown) => void) => {
+        ;(window as any).updateExit = (patch: object) => {
+          Object.assign(status.netMap.peers[0], { online: undefined }, patch)
+          listener({ event: 'status', status: structuredClone(status) })
+        }
+        return () => {}
+      }
+    })
+    await page.getByRole('button', { name: '账号菜单' }).click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('button', { name: '网络', exact: true }).click()
+    const egress = page.getByRole('region', { name: '公网出口' })
+    const meshes = page.getByRole('region', { name: '组网' })
+    await expect(meshes).toContainText('1 台在线')
+    await expect(egress).toContainText('出口在线')
+    await page.evaluate(() => (window as any).updateExit({ online: false }))
+    await expect(egress).toContainText('出口离线')
+    await expect(egress.getByRole('combobox')).toHaveValue('sg')
+    await expect(meshes).toContainText('0 台在线')
+    await page.evaluate(() => (window as any).updateExit({}))
+    await expect(egress).toContainText('状态未知')
+    await expect(meshes).not.toContainText('0 台在线')
+    await page.evaluate(() => (window as any).updateExit({ online: true, exitNodeOption: false }))
+    await expect(egress).toContainText('出口不可用')
+  })
+
   test('shows on-demand Linux status and switches the internet egress cleanly', async ({ page }) => {
     await openPlugins(page)
     await toggleMesh(page, 'EasyTier', true)
@@ -338,7 +378,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const egress = page.getByRole('region', { name: '公网出口' })
     const meshes = page.getByRole('region', { name: '组网' })
     await expect(egress.getByRole('tab', { name: 'Wisp 代理' })).toHaveAttribute('aria-selected', 'true')
-    await expect(egress.getByText('当前经 Wisp 代理（默认节点）。')).toBeVisible()
+    await expect(egress.getByRole('tab', { name: '默认' })).toHaveAttribute('aria-selected', 'true')
     await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
     await expect(egress.getByText(/不提供出口时也经由它/)).toHaveCount(0)
     await expect(meshes.getByRole('switch')).toHaveCount(0)
@@ -370,17 +410,17 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     // EasyTier selected but not connected: the UI must report the outage.
     await egress.getByRole('tab', { name: 'EasyTier' }).click()
     await expect.poll(backend).toBe('easytier')
-    await expect(egress.getByText(/EasyTier 未连接，需要代理的请求将失败/)).toBeVisible()
-    await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
+    await expect(egress.getByText(/EasyTier 未连接/)).toBeVisible()
+    await expect(egress.getByText('Wisp 代理服务器', { exact: true })).toBeHidden()
 
     await expect(egress.getByRole('tab', { name: '自定义' })).toBeHidden()
 
-    // Tailscale selected but not connected: an Exit Node row points at Private networks.
+    // A single actionable status replaces the controls for the previous exit.
     await egress.getByRole('tab', { name: 'Tailscale' }).click()
     await expect.poll(backend).toBe('tailscale')
-    await expect(egress.getByText(/Tailscale 未连接，需要代理的请求将失败/)).toBeVisible()
-    await expect(egress.getByText('Exit Node', { exact: true })).toBeVisible()
-    await expect(egress.getByText('在下方「组网」中连接 Tailscale 后选择。')).toBeVisible()
+    await expect(egress.getByText(/Tailscale 未连接/)).toBeVisible()
+    await expect(egress.getByText(/EasyTier 未连接/)).toBeHidden()
+    expect(await egress.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 
     await egress.getByRole('tab', { name: 'Wisp 代理' }).click()
     await expect.poll(backend).toBe('wisp')

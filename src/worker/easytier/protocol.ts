@@ -41,6 +41,21 @@ export interface EasyTierStatus {
   readonly error: string | null
 }
 
+/** Cumulative application bytes routed through an exit since the node started. */
+export interface EasyTierMetrics {
+  readonly sampledAt: number
+  readonly linkLatencyMs: number | null
+  readonly exitIp: string | null
+  readonly txBytes: number
+  readonly rxBytes: number
+}
+
+export interface EasyTierExitCheck {
+  readonly exitIp: string
+  readonly latencyMs: number | null
+  readonly result: 'ok' | 'dns' | 'http' | 'failed'
+}
+
 /** Direct Worker message to attach a new MessagePort client. */
 export interface EasyTierAttachPortMessage {
   readonly t: 'easytier-attach-port'
@@ -103,7 +118,7 @@ export function isValidIpv4Cidr(value: string): boolean {
   return isValidIpv4Address(ip) && prefix >= 0 && prefix <= 32
 }
 
-function parseIpv4Uint32(ip: string): number | null {
+export function parseIpv4Uint32(ip: string): number | null {
   if (!isValidIpv4Address(ip)) return null
   const [a, b, c, d] = ip.split('.').map(Number) as [number, number, number, number]
   return (((a << 24) | (b << 16) | (c << 8) | d) >>> 0)

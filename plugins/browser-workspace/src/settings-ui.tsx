@@ -8,12 +8,12 @@ export const title: CSSProperties = { fontSize: 14, lineHeight: '22px', color: '
 export const desc: CSSProperties = { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' }
 export const note = (error: boolean): CSSProperties => ({ fontSize: 12, lineHeight: '18px', color: error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' })
 
-export function Row({ heading, description, children, message, last }: { heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null; last?: boolean }) {
+export function Row({ heading, description, children, message, last, compact }: { compact?: boolean; heading: string; description: ReactNode; children?: ReactNode; message?: { text: string; error: boolean } | null; last?: boolean }) {
   return (
     <div style={last ? { ...row, borderBottom: 'none' } : row}>
-      <div style={rowText}>
+      <div style={compact ? { ...rowText, flexBasis: 128, paddingRight: 0 } : rowText}>
         <div style={title}>{heading}</div>
-        <div style={desc}>{description}</div>
+        {description != null && <div style={desc}>{description}</div>}
         {message ? <div role="status" style={note(message.error)}>{message.text}</div> : null}
       </div>
       {children}

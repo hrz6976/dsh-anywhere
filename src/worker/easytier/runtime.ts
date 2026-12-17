@@ -14,6 +14,7 @@ import {
   type WebSocketHostHealth,
 } from '#easytier-runtime/websocket-host.ts'
 import { VM_ASSET_CACHE } from '../../shared/protocol.ts'
+import { parseIpv4Uint32 } from './protocol.ts'
 
 const CORE_CONFIG_VERSION = 14
 const HOST_TUNNEL_ABI_VERSION = 1
@@ -72,6 +73,8 @@ interface CoreExports {
   easytier_instance_drive: WasmCallable
   easytier_instance_notify_completions: WasmCallable
   easytier_instance_state: WasmCallable
+  easytier_instance_link_rtt_us: WasmCallable
+  easytier_instance_exit_ipv4: WasmCallable
   easytier_instance_next_deadline_millis: WasmCallable
   easytier_instance_error_len: WasmCallable
   easytier_instance_error_copy: WasmCallable
@@ -110,6 +113,8 @@ interface PromisingExports {
   instanceDrive: PromisingExport
   notifyCompletions: PromisingExport
   instanceState: PromisingExport
+  linkRttUs: PromisingExport
+  exitIpv4: PromisingExport
   nextDeadlineMillis: PromisingExport
   errorLength: PromisingExport
   errorCopy: PromisingExport
@@ -325,6 +330,26 @@ export class EasyTierWasmRuntime {
       }
       await this.driveUntilIdle()
       this.armNextDrive()
+    })
+  }
+
+  async linkLatencyMs(): Promise<number | null> {
+    await this.ready
+    return this.enqueue(async () => {
+      this.requireRunning()
+      const us = Number(await this.call('linkRttUs', [this.instanceHandle]))
+      return us > 0 ? us / 1000 : null
+    })
+  }
+
+  async exitFor(ipv4: string): Promise<string | null> {
+    const dst = parseIpv4Uint32(ipv4)
+    if (dst === null) return null
+    await this.ready
+    return this.enqueue(async () => {
+      this.requireRunning()
+      const ip = Number(await this.call('exitIpv4', [this.instanceHandle, dst])) >>> 0
+      return ip ? [ip >>> 24, (ip >>> 16) & 255, (ip >>> 8) & 255, ip & 255].join('.') : null
     })
   }
 
@@ -965,6 +990,8 @@ export class EasyTierWasmRuntime {
       instanceDrive: w(raw.easytier_instance_drive),
       notifyCompletions: w(raw.easytier_instance_notify_completions),
       instanceState: w(raw.easytier_instance_state),
+      linkRttUs: w(raw.easytier_instance_link_rtt_us),
+      exitIpv4: w(raw.easytier_instance_exit_ipv4),
       nextDeadlineMillis: w(raw.easytier_instance_next_deadline_millis),
       errorLength: w(raw.easytier_instance_error_len),
       errorCopy: w(raw.easytier_instance_error_copy),

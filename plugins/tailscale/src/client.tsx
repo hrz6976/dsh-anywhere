@@ -2,15 +2,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState } from 'react'
 import type { TailscalePeerInfo as TailscalePeer, TailscaleStatus } from '../../../src/worker/tailscale/protocol.ts'
-import { meshPlugins, type MeshRowProps, type PeerProps } from '../../browser-workspace/src/networks.tsx'
-import { zh, desc, title, note, Row, useAction, field, selectStyle, signInLinkStyle } from '../../browser-workspace/src/settings-ui.tsx'
+import { meshPlugins, NetworkStatus, type MeshRowProps, type PeerProps } from '../../browser-workspace/src/networks.tsx'
+import { zh, desc, title, note, row, Row, useAction, field, selectStyle, signInLinkStyle } from '../../browser-workspace/src/settings-ui.tsx'
 import { createTailscaleNode } from './node.ts'
 
 const T = zh
   ? {
       working: '处理中…',
       tsTitle: 'Tailscale',
-      tsDesc: '使用 MagicDNS 名称或 100.x 地址，通过 SSH 或本地沙箱访问 tailnet 设备。',
+      tsDesc: '通过 SSH 或沙箱访问 tailnet 设备',
       tsLoadingWasm: '正在加载 Tailscale…',
       tsConnect: '连接 Tailscale',
       tsSignIn: '登录',
@@ -18,10 +18,9 @@ const T = zh
       tsAuthKeyLabel: '预授权密钥',
       tsControlLabel: '控制服务器地址',
       tsOpenLogin: '打开 Tailscale 授权页',
-      tsExitTitle: 'Exit Node',
-      tsExitDesc: '公网流量从所选的 tailnet 设备出去。',
-      tsExitOffline: '在下方「组网」中连接 Tailscale 后选择。',
-      tsExitNoneAvailable: '当前 tailnet 没有在线的 Exit Node。在一台设备上运行 tailscale set --advertise-exit-node，并在 Tailscale 管理后台批准。',
+      tsExitTitle: '出口节点',
+      tsExitOffline: 'Tailscale 未连接',
+      tsExitNoneAvailable: '暂无在线出口节点',
       tsExitNone: '未选择出口节点',
       tsLocked: '另一个标签页已占用 Tailscale 节点，请关闭其他标签页后重试。',
       tailnetPeersTitle: 'Tailnet 在线节点',
@@ -31,7 +30,7 @@ const T = zh
   : {
       working: 'Working…',
       tsTitle: 'Tailscale',
-      tsDesc: 'Use MagicDNS names or 100.x addresses to reach tailnet devices from SSH or the local sandbox.',
+      tsDesc: 'Reach tailnet devices over SSH or from the sandbox.',
       tsLoadingWasm: 'Loading Tailscale…',
       tsConnect: 'Connect Tailscale',
       tsSignIn: 'Sign in',
@@ -40,9 +39,8 @@ const T = zh
       tsControlLabel: 'Control server URL',
       tsOpenLogin: 'Open Tailscale login',
       tsExitTitle: 'Exit Node',
-      tsExitDesc: 'Public traffic leaves through the selected tailnet device.',
-      tsExitOffline: 'Connect Tailscale under Private networks below, then pick one.',
-      tsExitNoneAvailable: 'No Exit Node is online in this tailnet. Run tailscale set --advertise-exit-node on a device and approve it in the Tailscale admin console.',
+      tsExitOffline: 'Tailscale disconnected',
+      tsExitNoneAvailable: 'No exit nodes online',
       tsExitNone: 'No exit node',
       tsLocked: 'Tailscale is active in another browser tab. Close the other tab to connect here.',
       tailnetPeersTitle: 'Tailnet peers',
@@ -54,27 +52,39 @@ const tsRunning = (ts: TailscaleStatus | null): boolean => ts?.ipnState === 'Run
 /** Exit Nodes worth offering: online ones, plus the selected one so it never silently disappears. */
 const tsExitNodes = (ts: TailscaleStatus | null): TailscalePeer[] => {
   const selected = ts?.config.exitNodeId ?? ''
-  return (ts?.netMap?.peers ?? []).filter(p => p.exitNodeOption && (p.online !== false || p.id === selected))
+  return (ts?.netMap?.peers ?? []).filter(p => p.id === selected || (p.exitNodeOption && p.online !== false))
 }
 const peerLabel = (peer: TailscalePeer): string => `${peer.name || peer.hostName} (${peer.addresses[0] ?? peer.id})`
 
 function TailscaleExitNodeRow({ client, status: ts, setStatus: setTs }: MeshRowProps<'tailscale'>) {
   const { message, busy, run } = useAction()
   const exitNodes = tsExitNodes(ts)
-  const description = !tsRunning(ts) ? T.tsExitOffline : exitNodes.length === 0 ? T.tsExitNoneAvailable : T.tsExitDesc
+  const id = ts?.config.exitNodeId ?? ''
+  const selected = exitNodes.find(p => p.id === id)
+  const offline = selected?.online === false
+  const unavailable = id && !selected?.exitNodeOption
   return (
-    <Row heading={T.tsExitTitle} description={description} message={message}>
-      {tsRunning(ts) && exitNodes.length > 0 ? (
-        <select aria-label={T.tsExitTitle} value={ts?.config.exitNodeId ?? ''} disabled={busy} style={selectStyle}
-          onChange={(e) => {
-            const id = e.currentTarget.value
-            run(async () => { setTs(await client.setPrefs({ exitNodeId: id, routeAll: id !== '' })) })
-          }}>
-          <option value="">{T.tsExitNone}</option>
-          {exitNodes.map(peer => <option key={peer.id} value={peer.id}>{peerLabel(peer)}</option>)}
-        </select>
-      ) : null}
-    </Row>
+    <div style={{ ...row, padding: '12px 0', border: 0, boxSizing: 'border-box', minHeight: 52 }}>
+      {!tsRunning(ts) || (!id && !exitNodes.length)
+        ? <NetworkStatus state="warn" label={tsRunning(ts) ? T.tsExitNoneAvailable : T.tsExitOffline} />
+        : <>
+          {offline ? <NetworkStatus state="error" label={zh ? '出口离线' : 'Exit offline'} />
+            : unavailable ? <NetworkStatus state="error" label={zh ? '出口不可用' : 'Exit unavailable'} />
+            : selected?.online ? <NetworkStatus state="success" label={zh ? '出口在线' : 'Exit online'} />
+            : id ? <NetworkStatus state="idle" label={zh ? '状态未知' : 'Status unknown'} />
+            : <span style={title}>{T.tsExitTitle}</span>}
+          <select aria-label={T.tsExitTitle} value={id} disabled={busy} style={{ ...selectStyle, marginLeft: 'auto', maxWidth: '100%' }}
+            onChange={e => {
+              const exitNodeId = e.currentTarget.value
+              run(async () => { setTs(await client.setPrefs({ exitNodeId, routeAll: Boolean(exitNodeId) })) })
+            }}>
+            <option value="">{T.tsExitNone}</option>
+            {id && !selected && <option value={id} disabled>{id}</option>}
+            {exitNodes.map(peer => <option key={peer.id} value={peer.id} disabled={!peer.exitNodeOption || peer.online === false}>{peerLabel(peer)}</option>)}
+          </select>
+        </>}
+      {message && <div role="alert" style={note(message.error)}>{message.text}</div>}
+    </div>
   )
 }
 
@@ -88,10 +98,14 @@ function TailscaleRow({ client: ts, status, setStatus, last }: MeshRowProps<'tai
 
   const isRunning = tsRunning(status)
   const isLocked = status?.phase === 'locked-by-other-tab'
+  const peers = status?.netMap?.peers ?? []
+  const online = peers.filter(p => p.online).length
+  const known = peers.every(p => p.online !== undefined)
+  const count = known ? (zh ? `${online} 台在线` : `${online} online`) : (zh ? `${peers.length} 台设备` : `${peers.length} peers`)
   const summary = isLocked
     ? T.tsLocked
-    : status?.netMap?.self.addresses.length
-      ? `${status.netMap.self.name || 'tailscale'} · ${status.netMap.self.addresses[0]}`
+    : isRunning && status?.netMap?.self.addresses.length
+      ? <span title={status.netMap.self.name}>{status.netMap.self.addresses[0]} · {count}</span>
       : status?.phase === 'loading-wasm'
         ? T.tsLoadingWasm
         : status?.error
@@ -101,7 +115,7 @@ function TailscaleRow({ client: ts, status, setStatus, last }: MeshRowProps<'tai
             : T.tsDesc
 
   return (
-    <Row heading={T.tsTitle} description={summary} message={message} last={last}>
+    <Row compact heading={T.tsTitle} description={summary} message={message} last={last}>
       {isRunning ? (
         <Button variant="outline" disabled={busy} onClick={() => {
           run(async () => { await ts.logout() })
@@ -111,7 +125,7 @@ function TailscaleRow({ client: ts, status, setStatus, last }: MeshRowProps<'tai
           run(async () => { await ts.login() })
         }}>{busy ? T.working : T.tsSignIn}</Button>
       ) : (
-        <Button variant="primary" disabled={busy || isLocked} onClick={() => {
+        <Button aria-label={T.tsConnect} variant="outline" disabled={busy || isLocked} onClick={() => {
           run(async () => {
             const next = await ts.start({
               ...(authKey.trim() ? { authKey: authKey.trim() } : {}),
@@ -120,7 +134,7 @@ function TailscaleRow({ client: ts, status, setStatus, last }: MeshRowProps<'tai
             setStatus(next)
             if (!authKey.trim() && next.ipnState === 'NeedsLogin') await ts.login()
           })
-        }}>{busy ? T.working : T.tsConnect}</Button>
+        }}>{busy ? T.working : zh ? '连接' : 'Connect'}</Button>
       )}
       {!isRunning ? (
         <div style={{ flex: '1 1 100%', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>

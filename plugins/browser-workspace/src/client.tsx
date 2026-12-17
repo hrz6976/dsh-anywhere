@@ -11,8 +11,6 @@
  *
  * Talks to the page API the dsh-browser bootstrap installs as `window.__DSH_BROWSER__`.
  */
-import type { EasyTierStatus } from '../../../src/worker/easytier/protocol.ts'
-import type { TailscaleStatus } from '../../../src/worker/tailscale/protocol.ts'
 import type { RemoteTransportKind, RemoteAuthMethod, RemoteHostConfig, RemoteHostSecret } from '../../../src/remote/types.ts'
 import { useNetworks, useMeshStatus } from './networks.tsx'
 import { zh, row, rowText, title, desc, note, Row, errorText, useAction, plainInput, field, selectStyle, signInLinkStyle } from './settings-ui.tsx'
@@ -25,7 +23,7 @@ import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconInfoOutlineRegular, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -92,22 +90,12 @@ const T = zh
       network: '网络', hosts: '主机', data: '数据',
       dataGroup: '数据管理', storageGroup: '工作区与存储',
       egressGroup: '公网出口',
-      egressTitle: '出口',
-      egressDesc: '浏览器优先直连。内置代理列表、需要代理的只读请求和沙箱公网连接使用所选出口。出口不可用时不会切换到其他代理。',
+      egressDesc: '浏览器优先直连。出口不可用时不会自动切换。',
+      egressSandbox: 'EasyTier 仅代理沙箱流量。',
       egressWisp: 'Wisp 代理',
       egressTailscale: 'Tailscale',
       egressEasytier: 'EasyTier',
-      routeWisp: (server: string) => `当前经 Wisp 代理（${server}）。`,
-      routeTsOffline: 'Tailscale 未连接，需要代理的请求将失败。请在下方「组网」中连接 Tailscale。',
-      routeTsNoExit: '尚未选择 Exit Node，需要代理的请求将失败。',
-      routeTsExit: (name: string) => `当前经 Tailscale Exit Node ${name}。`,
-      routeEtOffline: 'EasyTier 未连接，需要代理的请求将失败。请在下方「组网」中连接 EasyTier。',
-      routeEtNoExit: 'EasyTier 未设置出口节点，需要代理的请求将失败。在下方 EasyTier 中填写出口节点后重新连接。',
-      routeEtExit: (ip: string) => `沙箱经 EasyTier 出口节点 ${ip}。浏览器暂不支持通过 EasyTier 代理 HTTP。`,
-      wispServerDefault: '默认节点',
-      wispServerLocal: '本机',
       wispTitle: 'Wisp 代理服务器',
-      wispDesc: '选择 Wisp 作为公网出口时使用。其他出口断开时不会自动切换到 Wisp。',
       wispDefault: '默认', wispLocal: '本地', wispCustom: '自定义',
       wispLocalHint: `在本机运行 ${WISP_LOCAL_COMMAND}，然后经 ${WISP_LOCAL_URL} 连接。`,
       wispSave: '保存',
@@ -147,22 +135,12 @@ const T = zh
       network: 'Network', hosts: 'Hosts', data: 'Data',
       dataGroup: 'Data management', storageGroup: 'Workspaces and storage',
       egressGroup: 'Internet egress',
-      egressTitle: 'Exit through',
-      egressDesc: 'The browser tries direct access first. Preset origins, blocked reads and sandbox traffic use the selected exit. If unavailable, requests fail.',
+      egressDesc: 'The browser tries a direct connection first. Exits never switch automatically.',
+      egressSandbox: 'EasyTier only proxies sandbox traffic.',
       egressWisp: 'Wisp proxy',
       egressTailscale: 'Tailscale',
       egressEasytier: 'EasyTier',
-      routeWisp: (server: string) => `Now using the Wisp proxy (${server}).`,
-      routeTsOffline: 'Tailscale is not connected, so requests requiring a proxy will fail. Connect it under Private networks below.',
-      routeTsNoExit: 'No Exit Node selected, so requests requiring a proxy will fail.',
-      routeTsExit: (name: string) => `Now using the Tailscale Exit Node ${name}.`,
-      routeEtOffline: 'EasyTier is not connected, so requests requiring a proxy will fail. Connect it under Private networks below.',
-      routeEtNoExit: 'EasyTier has no exit node set, so requests requiring a proxy will fail. Add one under EasyTier below and reconnect.',
-      routeEtExit: (ip: string) => `Sandbox traffic uses the EasyTier exit node ${ip}. Browser HTTP over EasyTier is unavailable.`,
-      wispServerDefault: 'built-in server',
-      wispServerLocal: 'this machine',
       wispTitle: 'Wisp proxy server',
-      wispDesc: 'Used when Wisp is selected. Other exits never fall back to Wisp.',
       wispDefault: 'Default', wispLocal: 'Local', wispCustom: 'Custom',
       wispLocalHint: `Run ${WISP_LOCAL_COMMAND} on this machine; it is reached at ${WISP_LOCAL_URL}.`,
       wispSave: 'Save',
@@ -313,53 +291,33 @@ function DataRows() {
 type WispMode = 'default' | 'local' | 'custom'
 const wispMode = (url: string | null): WispMode => url === null ? 'default' : url === WISP_LOCAL_URL ? 'local' : 'custom'
 
-function egressRoute(prefs: HostPreferencesStatus, ts: TailscaleStatus | null, et: EasyTierStatus | null): { text: string; unavailable: boolean } {
-  if (prefs.networkError) return { text: (zh ? '网络配置读取失败，请重新选择出口。' : 'Could not read network settings. Select an exit again. ') + prefs.networkError, unavailable: true }
-  if (prefs.networkBackend === 'tailscale') {
-    if (ts?.ipnState !== 'Running') return { text: T.routeTsOffline, unavailable: true }
-    if (!ts.config.exitNodeId) return { text: T.routeTsNoExit, unavailable: true }
-    const exit = ts.netMap?.peers.find(p => p.id === ts.config.exitNodeId)
-    return { text: T.routeTsExit(exit ? `${exit.name || exit.hostName} (${exit.addresses[0] ?? exit.id})` : ts.config.exitNodeId), unavailable: false }
-  }
-  if (prefs.networkBackend === 'easytier') {
-    if (et?.running !== true) return { text: T.routeEtOffline, unavailable: true }
-    const exits = et.config.exitNodes ?? []
-    if (exits.length === 0) return { text: T.routeEtNoExit, unavailable: true }
-    return { text: T.routeEtExit(exits.join(', ')), unavailable: false }
-  }
-  const mode = wispMode(prefs.wispUrl)
-  const server = mode === 'default' ? T.wispServerDefault : mode === 'local' ? T.wispServerLocal : prefs.effectiveWispUrl
-  return { text: T.routeWisp(server), unavailable: false }
-}
-
-function EgressRow({ prefs, onSaved, ts, et }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void; ts: TailscaleStatus | null; et: EasyTierStatus | null }) {
+function EgressSelector({ prefs, onSaved }: { prefs: HostPreferencesStatus | null; onSaved: (next: HostPreferencesStatus) => void }) {
   const { message, busy, run } = useAction()
   const networks = useNetworks()
-  const disabled = prefs && prefs.networkBackend !== 'wisp' && !networks[prefs.networkBackend]
-    ? networkNames[prefs.networkBackend] : null
-  const route = disabled
-    ? { text: zh ? `${disabled} 插件已停用。请重新启用或切换公网出口。` : `${disabled} is disabled. Enable the plugin or select another exit.`, unavailable: true }
-    : prefs ? egressRoute(prefs, ts, et) : null
+  const backend = prefs?.networkBackend ?? 'wisp'
+  const disabled = backend !== 'wisp' && !networks[backend] ? networkNames[backend] : null
   const select = (networkBackend: NetworkBackendKind) => {
     run(async () => { onSaved(await api()!.setPreferences({ networkBackend })) })
   }
+  if (!networks.tailscale && !networks.easytier && !disabled && !prefs?.networkError) return null
   return (
-    <Row heading={T.egressTitle} message={message} description={<>
-      {networks.tailscale || networks.easytier || disabled ? T.egressDesc
-        : zh ? '浏览器优先直连。需要代理的请求和沙箱公网连接使用 Wisp。' : 'The browser tries direct access first. Proxied requests and sandbox traffic use Wisp.'}
-      {route ? <div role="note" style={{ ...note(false), marginTop: 4, color: route.unavailable ? 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary))' : 'var(--dsw-alias-label-secondary)' }}>{route.text}</div> : null}
-    </>}>
-      {networks.tailscale || networks.easytier ? <SegmentedControl id="dsh-browser-egress" label={T.egressTitle} value={prefs?.networkBackend ?? 'wisp'}
-        disabled={busy || prefs === null}
+    <div style={{ display: 'grid', gap: 12, paddingTop: 16 }}>
+      {(networks.tailscale || networks.easytier) && <SegmentedControl id="dsh-browser-egress" label={T.egressGroup} value={backend}
+        disabled={busy || !prefs}
         options={[
           { value: 'wisp', label: T.egressWisp },
           ...(networks.tailscale ? [{ value: 'tailscale' as const, label: T.egressTailscale }] : []),
           ...(networks.easytier ? [{ value: 'easytier' as const, label: T.egressEasytier }] : []),
         ]}
-        onChange={select} /> : disabled && (
-        <Button variant="outline" disabled={busy} onClick={() => select('wisp')}>{zh ? '改用 Wisp 代理' : 'Use Wisp'}</Button>
-      )}
-    </Row>
+        onChange={select} />}
+      {disabled && <div style={{ ...row, border: 0, paddingTop: 0 }}>
+        <span role="status" style={{ ...note(true), flex: 1 }}>{zh ? `${disabled} 插件已停用` : `${disabled} is disabled`}</span>
+        {!networks.tailscale && !networks.easytier && <Button variant="outline" disabled={busy} onClick={() => select('wisp')}>
+          {zh ? '改用 Wisp 代理' : 'Use Wisp'}
+        </Button>}
+      </div>}
+      {(message || prefs?.networkError) && <div role="alert" style={note(true)}>{message?.text ?? prefs?.networkError}</div>}
+    </div>
   )
 }
 
@@ -368,8 +326,6 @@ function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus |
   const [mode, setMode] = useState<WispMode>(() => wispMode(saved))
   const [draft, setDraft] = useState(() => wispMode(saved) === 'custom' ? saved ?? '' : '')
   const { message, busy, run } = useAction()
-  const { tailscale, easytier } = useNetworks()
-
   useEffect(() => {
     const next = wispMode(saved)
     setMode(next)
@@ -383,11 +339,8 @@ function WispProxyRow({ prefs, onSaved, last }: { prefs: HostPreferencesStatus |
   const dirty = trimmed !== '' && trimmed !== saved
   const saveDraft = (): void => { if (dirty && !busy) save(trimmed, T.wispSaved) }
 
-  if (prefs?.networkBackend !== 'wisp') {
-    return <Row heading={T.wispTitle} description={T.wispDesc} last={last} />
-  }
   return (
-    <Row heading={T.wispTitle} description={tailscale || easytier ? T.wispDesc : null} message={message} last={last}>
+    <Row heading={T.wispTitle} description={null} message={message} last={last}>
       <SegmentedControl id="dsh-browser-wisp" label={T.wispTitle} value={mode} disabled={busy || prefs === null}
         options={[{ value: 'default', label: T.wispDefault }, { value: 'local', label: T.wispLocal }, { value: 'custom', label: T.wispCustom }]}
         onChange={(next) => {
@@ -779,11 +732,16 @@ const groupStyle: CSSProperties = { display: 'flex', flexDirection: 'column', ga
 const groupTitle: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '22px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' }
 const card: CSSProperties = { minWidth: 0, padding: '0 16px', border: '0.5px solid var(--dsw-alias-settings-card-stroke)', borderRadius: 'var(--dsw-radius-xl)', background: 'var(--dsw-alias-settings-card-fill)' }
 
-function Group({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+function Group({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   const headingId = `dsh-anywhere-${id}`
   return (
     <section style={groupStyle} aria-labelledby={headingId}>
-      <h3 id={headingId} style={groupTitle}>{label}</h3>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <h3 id={headingId} style={groupTitle}>{label}</h3>
+        {hint && <Tooltip label={hint} portal>
+          <Button size="sm" style={{ padding: 3, height: 22, color: desc.color }} aria-label={hint}><IconInfoOutlineRegular size={15} /></Button>
+        </Tooltip>}
+      </div>
       <div style={card}>{children}</div>
     </section>
   )
@@ -997,19 +955,23 @@ function NetworkSection() {
   return (
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.network}</h2>
-      <Group id="egress" label={T.egressGroup}>
+      <Group id="egress" label={T.egressGroup} hint={IOS_APP ? undefined : easytier ? T.egressDesc + ' ' + T.egressSandbox : T.egressDesc}>
         {IOS_APP ? <Row last heading={zh ? '本机直连' : 'On this iPhone'}
           description={zh ? '公网请求由这台 iPhone 发出。沙箱、账号服务和公网 SSH 使用 App 内置的 Wisp，不会转到公共代理。'
             : 'Public connections originate on this iPhone. The sandbox, account services and public SSH use the built-in Wisp server.'} />
           : <>
-            <EgressRow prefs={prefs} onSaved={setPrefs} ts={ts} et={et} />
-            {tailscale && prefs?.networkBackend === 'tailscale' && <tailscale.ExitRow client={tailscale.api} status={ts} setStatus={setTs} />}
-            <WispProxyRow prefs={prefs} onSaved={setPrefs} last />
+            <EgressSelector prefs={prefs} onSaved={setPrefs} />
+            {prefs && <div id={`dsh-browser-egress-${prefs.networkBackend}-panel`} role={tailscale || easytier ? 'tabpanel' : undefined}
+              aria-labelledby={tailscale || easytier ? `dsh-browser-egress-${prefs.networkBackend}` : undefined}>
+              {prefs.networkBackend === 'wisp' && <WispProxyRow prefs={prefs} onSaved={setPrefs} last />}
+              {tailscale && prefs.networkBackend === 'tailscale' && <tailscale.ExitRow client={tailscale.api} status={ts} setStatus={setTs} />}
+              {easytier && prefs.networkBackend === 'easytier' && <easytier.ExitRow client={easytier.api} status={et} setStatus={setEt} />}
+            </div>}
           </>}
       </Group>
       {(tailscale || easytier) && <Group id="private-networks" label={T.meshGroup}>
         {tailscale && <tailscale.Row client={tailscale.api} status={ts} setStatus={setTs} last={!easytier} />}
-        {easytier && <easytier.Row client={easytier.api} status={et} setStatus={setEt} last />}
+        {easytier && <easytier.Row client={easytier.api} status={et} setStatus={setEt} isEgress={prefs?.networkBackend === 'easytier'} last />}
       </Group>}
     </div>
   )
