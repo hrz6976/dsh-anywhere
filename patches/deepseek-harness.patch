@@ -1,10 +1,26 @@
+diff --git a/packages/boot/app-boot/src/profile.ts b/packages/boot/app-boot/src/profile.ts
+index 748e5faadd..6839fe1ada 100644
+--- a/packages/boot/app-boot/src/profile.ts
++++ b/packages/boot/app-boot/src/profile.ts
+@@ -841,7 +841,9 @@ export function loadProfile(
+         `${binName}: profile ${JSON.stringify(name)} does not exist; create it with 'dsh plugin --profile ${name} add <package>'`,
+       )
+     }
+-    initProfile(dir, template.bundles)
++    initProfile(dir, name === 'web' && process.env.DSH_BROWSER === '1'
++      ? [...template.bundles, '@deepseek-ai/dsh-session-auto-resume']
++      : template.bundles)
+   }
+   removeLinkProjections(dir)
+   normalizeShippedProfile(name, dir, readProfileManifest(binName, dir))
 diff --git a/packages/boot/plugin-manager/src/index.ts b/packages/boot/plugin-manager/src/index.ts
 index 331ccb0ea1..d319cc0910 100644
 --- a/packages/boot/plugin-manager/src/index.ts
 +++ b/packages/boot/plugin-manager/src/index.ts
-@@ -669,4 +669,10 @@ export class PluginManager extends TypertRemoteService {
+@@ -668,6 +668,12 @@ export class PluginManager extends TypertRemoteService {
+     }
    }
-
+ 
 +  // Local directories resolve from disk. Avoid starting a WASIX process
 +  // just to read pnpm's registry before inspecting or linking one.
 +  private async planForSpec(spec: ParsedInstallSpec, requested?: Registry): Promise<Registry[]> {
@@ -13,43 +29,54 @@ index 331ccb0ea1..d319cc0910 100644
 +
    /** Read what a spec names before installing it.
     * @param spec One package spec: a registry name, an absolute path, a git address, or a tarball.
-@@ -690,5 +696,5 @@ export class PluginManager extends TypertRemoteService {
+    * @param options The registry asked first.
+@@ -689,7 +695,7 @@ export class PluginManager extends TypertRemoteService {
+     const known = new Set([
        ...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {}), ...Object.keys(installation.dependencies ?? {}),
      ])
 -    const plan = registryPlan(options?.registry, await this.registries())
 +    const plan = await this.planForSpec(parsed, options?.registry)
      const registry = plan[0] as Registry
      switch (parsed.kind) {
-@@ -1105,5 +1111,5 @@ export class PluginManager extends TypertRemoteService {
+       case 'git': return { status: 'accepted', kind: 'git', bundle: null, registry, host: parsed.host }
+@@ -1104,7 +1110,7 @@ export class PluginManager extends TypertRemoteService {
+         finally { this.packageOperations.delete(transport) }
          if (stopped()) throw new InstallCancelledError()
          // The last run is the result's; the registries asked stay listed whatever the outcome.
 -        const plan = registryPlan(options?.registry, await this.registries())
 +        const plan = await this.planForSpec(parsed, options?.registry)
          let run: PackageResult | undefined
          let used: Registry = null
+         for (const [index, registry] of plan.entries()) {
 diff --git a/packages/boot/plugin-manager/tests/manager.spec.ts b/packages/boot/plugin-manager/tests/manager.spec.ts
 index 3ee84f0d0d..6aaffd30ef 100644
 --- a/packages/boot/plugin-manager/tests/manager.spec.ts
 +++ b/packages/boot/plugin-manager/tests/manager.spec.ts
-@@ -1211,4 +1211,6 @@ it('recognizes a repeated installation without HMR that leaves the saved depende
+@@ -1210,6 +1210,8 @@ it('recognizes a repeated installation without HMR that leaves the saved depende
+   onTestFinished(() => { install.mockRestore() })
    expect(await manager.installBundle(`link:${join(dir, 'node_modules', 'extra')}`, { enabled: false }))
      .toMatchObject({ changed: false, application: 'restart-required', bundle: 'extra', enabled: false })
 +  expect(install).toHaveBeenCalledOnce()
 +  expect(operations.readProfileRegistry).not.toHaveBeenCalled()
  })
-
-@@ -1406,4 +1408,5 @@ it('reads what a spec names before installing it', async () => {
+ 
+ it('reports ambiguous package changes as failures', async () => {
+@@ -1405,6 +1407,7 @@ it('reads what a spec names before installing it', async () => {
+   expect(await manager.inspect(tarball)).toEqual({ status: 'accepted', kind: 'tarball', bundle: null, registry: null })
    expect(await manager.inspect('https://cdn.example.com/x/y/z/dsh-x-1.0.0.tgz')).toEqual({ status: 'accepted', kind: 'tarball', bundle: null, registry: null, host: 'cdn.example.com' })
    // A directory answers from its own manifest.
 +  vi.mocked(operations.readProfileRegistry).mockClear()
    const local = join(profile.home, 'dev', 'dsh-local')
    mkdirSync(local, { recursive: true })
-@@ -1422,4 +1425,5 @@ it('reads what a spec names before installing it', async () => {
+   expect(await manager.inspect(join(profile.home, 'dev', 'missing'))).toEqual({ status: 'refused', problem: 'not-a-package', reason: 'the path does not exist' })
+@@ -1421,6 +1424,7 @@ it('reads what a spec names before installing it', async () => {
+   writeFileSync(join(dir, 'package.json'), '{}')
    writeFileSync(profile.installAnchor, '{}')
    expect(await manager.inspect(local)).toEqual({ status: 'accepted', kind: 'path', name: 'core', bundle: true, registry: null })
 +  expect(operations.readProfileRegistry).not.toHaveBeenCalled()
    expect(view).toHaveBeenCalledTimes(13)
  })
+ 
 diff --git a/packages/boot/plugin-market/src/parse-thread.ts b/packages/boot/plugin-market/src/parse-thread.ts
 index 68a2ccd7ee..9be5a2b3ad 100644
 --- a/packages/boot/plugin-market/src/parse-thread.ts
@@ -79,6 +106,24 @@ index 68a2ccd7ee..9be5a2b3ad 100644
    return await new Promise((resolve, reject) => {
      let settled = false
      const settle = (finish: () => void): void => {
+diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
+index 77523c6a58..789c4c1ac5 100644
+--- a/packages/bundle/web-app/cordis.patch.yml
++++ b/packages/bundle/web-app/cordis.patch.yml
+@@ -705,6 +705,13 @@
+ - id: tool-web
+   disabled: true
+ 
++# An interrupted browser request may have been delivered. Respect explicit profile overrides.
++- id: llm-deepseek
++  config:
++    retryPolicy:
++      mode: normal
++      retryableCodes: [RATE_LIMIT, SERVER]
++
+ # The preset selection registry. The shipped preset declarations follow as
+ # separate patch files under `presets/`, listed after this file in
+ # `package.json` `dsh.bundle.patch`.
 diff --git a/packages/client/file-upload/src/http-route.ts b/packages/client/file-upload/src/http-route.ts
 index b03c4b9562..dedd28bd9e 100644
 --- a/packages/client/file-upload/src/http-route.ts
@@ -119,1172 +164,8 @@ index b03c4b9562..dedd28bd9e 100644
    const reader = body.getReader()
    try {
      while (true) {
-diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-index 220f017080..34fea29b6e 100644
---- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
-+++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-@@ -128,7 +128,6 @@ export function Deliverables({
-         <span>{t('presented.hostError')}</span>
-         <Button size="sm" onClick={retryPresentedHost}>{t('presented.retry')}</Button>
-       </div>}
--      {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
-       <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
-         {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
-           phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
-diff --git a/packages/client/ui-layout/src/client/AppFrame.module.css b/packages/client/ui-layout/src/client/AppFrame.module.css
-index 31d559158a..b17d7d8052 100644
---- a/packages/client/ui-layout/src/client/AppFrame.module.css
-+++ b/packages/client/ui-layout/src/client/AppFrame.module.css
-@@ -6,6 +6,12 @@
-   box-sizing: border-box;
-   overflow: hidden;
-   background: var(--dsw-alias-bg-base);
-+  /* Under `viewport-fit=cover` the tracks stay inside the display cutout and
-+     home-indicator insets. Vertical insets are padding, so the drawer and its
-+     mask still reach the screen edges; horizontal insets are margins, so the
-+     measured frame width stays the width the column solve divides. */
-+  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
-+  margin-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
- }
- 
- /* Only discrete collapse/expand and fold changes ease the tracks (the TSX holds
-@@ -236,6 +242,7 @@
-   z-index: 15;
-   display: flex;
-   align-items: center;
-+  margin-top: env(safe-area-inset-top, 0px);
-   -webkit-app-region: no-drag;
- }
- 
-@@ -323,6 +330,7 @@
-   inset: 0 auto 0 0;
-   z-index: 71;
-   box-sizing: border-box;
-+  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
-   border-right: none;
-   transform: none;
-   visibility: visible;
-@@ -396,7 +404,7 @@
- 
- .overlayLayer {
-   position: absolute;
--  inset: 0;
-+  inset: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
-   z-index: 20;
-   pointer-events: none;
- }
-diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 6d105de8f1..6cc5f73984 100644
---- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
-+++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-@@ -82,12 +82,13 @@ export function registerContextMenus(
-       await directories.load()
-       signal.throwIfAborted()
-       const manager = directories.apps.getSnapshot()?.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
--      return [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: manager === undefined,
-+      if (manager === undefined) return []
-+      return [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
-         failureLabel: t('path.revealError'),
--        ...manager === undefined ? {} : { run: async () => {
-+        run: async () => {
-           const outcome = await directories.launch(manager, path)
-           report(outcome.kind === 'failed' ? { kind: 'failed', failure: 'revealError' } : outcome)
--        } } }]
-+        } }]
-     },
-   }), 'open-in-app: Workspace context menu')
-   ctx.effect(() => ctx.contextMenus.register({
-@@ -98,8 +99,8 @@ export function registerContextMenus(
-       const absolutePath = resolveWorkspacePath(cwd, path)
-       signal.throwIfAborted()
-       return [
--        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: paths.desktop.getSnapshot() !== true,
--          run: () => open(absolutePath, 'reveal') },
-+        ...paths.desktop.getSnapshot() === true ? [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
-+          run: () => open(absolutePath, 'reveal') }] : [],
-         { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
-       ]
-     },
-@@ -124,11 +125,13 @@ export function registerContextMenus(
-     return [
-       { id: 'sidebar', icon: { key: 'open-in-app.sidebar' }, label: t('menu.openInSidebar'), disabled: !available, run: openIn('sidebar') },
-       { id: 'float', icon: { key: 'open-in-app.float' }, label: t('menu.openInFloat'), disabled: !available, run: openIn('float') },
--      { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
--        ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
--      { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
--        icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
--        disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
-+      ...paths.desktop.getSnapshot() === true ? [
-+        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
-+          ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
-+        { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
-+          icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
-+          disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
-+      ] : [],
-       { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
-         run: () => copy(absolutePath ?? resolveWorkspacePath(selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
-     ]
-diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
-index c064fb294c..56a0269939 100644
---- a/packages/core/tools/src/json-schema.ts
-+++ b/packages/core/tools/src/json-schema.ts
-@@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
-   try {
-     return constructor.name === name
-       && constructor.prototype === prototype
--      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
-+      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
-   } catch {
-     return false
-   }
-diff --git a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-index a947062ec0..93d45583b0 100644
---- a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-+++ b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
-@@ -109,6 +109,6 @@ export class ConnectorsController {
- }
- 
- function statusOf(bundle: BundleInfo | undefined): ConnectorStatus {
--  if (bundle?.installed !== true) return 'missing'
-+  if (bundle === undefined || (!bundle.installed && bundle.availability !== 'installation')) return 'missing'
-   return bundle.enabled ? 'enabled' : 'installed'
- }
-diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
-index da54248946..508b257bf2 100644
---- a/packages/experimental/webworker-packer/src/pack.ts
-+++ b/packages/experimental/webworker-packer/src/pack.ts
-@@ -104,12 +104,15 @@ export interface PackOptions {
-   readonly workspaces: ReadonlyMap<string, string>
-   /** Directory Node-style dependency resolution walks up from for the roster. */
-   readonly resolveFrom: string
-+  /** Publish client package assets beside the page instead of embedding them in the worker image. */
-+  readonly emitPageAsset?: (packageName: string, assetPath: string, bytes: Uint8Array) => void
-   /** Config trees to copy in beside the composition. */
-   readonly configTrees?: readonly ConfigTree[]
-   /** Empty directories to create; defaults to `home/`, `workspace/`, `tmp/`. */
-   readonly emptyDirectories?: readonly string[]
-   /** Patch rows written to {@link HOME_PATCH_PATH}, which the image's app-boot reads as the home layer. */
-   readonly homePatch?: readonly PatchOptions[]
-+  readonly platformPatch?: readonly PatchOptions[]
-   /**
-    * Patch rows written to {@link profilePatchPath} for {@link profile}: the editable profile layer the image's app-boot
-    * reads after the bundle layers and before the home layer.
-@@ -572,8 +575,15 @@ function materialize(
-       // minus the workspace exclude table (no sources, no dist: the page
-       // serves its own assets).
-       const published = Array.isArray(manifest.files) ? publishedFilter(manifest.files) : undefined
--      collectTree(directory, files, prefix, relativePath =>
--        !workspaceExcluded(relativePath) && (published === undefined || published(relativePath)))
-+      const exports = manifest.exports as Record<string, unknown> | undefined
-+      collectTree(directory, files, prefix, relativePath => {
-+        if (workspaceExcluded(relativePath) || (published !== undefined && !published(relativePath))) return false
-+        if (options.emitPageAsset && exports?.['./assets/*'] === './lib/assets/*' && relativePath.startsWith('lib/assets/')) {
-+          options.emitPageAsset(name, relativePath.slice('lib/assets/'.length), readFileSync(join(directory, relativePath)))
-+          return false
-+        }
-+        return true
-+      })
-     } else {
-       collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
-     }
-@@ -722,6 +732,9 @@ export function packVfsImage(options: PackOptions): PackResult {
-     }
-     files[`node_modules/${installation.name}/package.json`] = readFileSync(installation.manifest)
-   }
-+  if (options.platformPatch !== undefined) {
-+    files['config/browser-platform.patch.yml'] = encoder.encode(stringifyEntryYaml(options.platformPatch))
-+  }
-   if (options.homePatch !== undefined && options.homePatch.length > 0) {
-     files[HOME_PATCH_PATH] = encoder.encode(stringifyEntryYaml(options.homePatch))
-   }
-diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
-index 788120c22d..b0d760d608 100644
---- a/packages/experimental/webworker-runtime/src/index.ts
-+++ b/packages/experimental/webworker-runtime/src/index.ts
-@@ -51,5 +51,6 @@ export { packTar, parseTar, type TarEntry } from './storage/tar.ts'
- export { requireActiveVfs, setActiveVfs } from './storage/active.ts'
- export {
-   type VfsDeferredArchive, type VfsDeferredFile, type VfsDir, type VfsDirent, type VfsEncoding, type VfsError,
--  type VfsFileHandle, type VfsReadOptions, type VfsStats, type VfsWriteOptions,
-+  type VfsFileHandle, type VfsMutation, type VfsMutationListener, type VfsMutationSink,
-+  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
- } from './storage/types.ts'
-diff --git a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
-index ceb97b10e5..d31017b713 100644
---- a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
-+++ b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
-@@ -6,16 +6,17 @@
-  * package metadata through.
-  *
-  * Resolution is a narrowed Node `require` algorithm: `exports` walk with a
-- * fixed condition order, extension probing, and one cache keyed by resolved
-- * absolute path. Module bodies are wrapped as the image holds them: lowering is
-- * the packer's job, so nothing here parses JavaScript.
-+ * fixed condition order, extension probing, and caches keyed by resolved
-+ * absolute path. The packer lowers image modules. Writable profile modules
-+ * are lowered at first use and expose their import graph for profile HMR.
-  * @module @deepseek-ai/dsh-experimental-webworker-runtime/src/module-system/module-loader
-  */
- import { createAlsRuntime, type AlsCausality, type AlsRuntime } from '../polyfill/async-context/als-runtime.ts'
- import { createCascadedLoader, type CascadedLoader } from '../node/internal_modules/esm-loader.ts'
- import { dirname, fileUrlToPath, isAbsolute, join, pathToFileUrl, resolve as resolvePath } from './posix-path.ts'
- import { WRAPPER_PARAMS } from '../image-layout.ts'
--import type { MemoryVfs } from '../storage/memory.ts'
-+import type { Vfs } from '../storage/types.ts'
-+import { lowerModuleSource } from '../compile/transform.ts'
-
- /** Condition keys honoured in `exports`, in order; `node` is deliberately absent. */
- export const DEFAULT_CONDITIONS = ['browser', 'require', 'import', 'default'] as const
-@@ -55,7 +56,10 @@ export interface WorkerInternalResolution {
- }
-
- interface ModuleRecord {
--  readonly module: { exports: unknown }
-+  readonly filename: string
-+  readonly children: ModuleRecord[]
-+  exports: unknown
-+  loaded: boolean
- }
-
- /** Resolution helpers carried by a Worker-backed CommonJS require. */
-@@ -78,12 +82,16 @@ export interface WorkerRequireResolve {
- export interface WorkerRequire {
-   (specifier: string): unknown
-   readonly resolve: WorkerRequireResolve
-+  /** Mutable modules only. A profile reload must never evict a shared image dependency. */
-+  readonly cache: Record<string, ModuleRecord>
- }
-
- /** Construction inputs for {@link WorkerModuleLoader}. */
- export interface WorkerModuleLoaderOptions {
-   /** Filesystem holding package metadata and module sources. */
--  readonly vfs: MemoryVfs
-+  readonly vfs: Vfs
-+  /** Writable profile whose local bundles sit beside the image packages. */
-+  readonly profileDir?: string
-   /** Virtual root whose `node_modules` bare specifiers resolve against. */
-   readonly root?: string
-   /**
-@@ -113,13 +121,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
-
- /** Loader for one VFS mount; construct once per worker. */
- export class WorkerModuleLoader {
--  private readonly vfs: MemoryVfs
-+  private readonly vfs: Vfs
-+  private readonly profileDir: string | undefined
-   private readonly root: string
-   private readonly staticModules: ReadonlyMap<string, StaticModuleFactory>
-   private readonly staticPrefixes: ReadonlyArray<readonly [string, StaticModuleFactory]>
-   private readonly conditions: ReadonlySet<string>
-   private readonly als: AlsRuntime
--  private readonly modules = new Map<string, ModuleRecord>()
-+  private readonly packedModules: Record<string, ModuleRecord> = Object.create(null)
-+  private readonly modules: Record<string, ModuleRecord> = Object.create(null)
-   private readonly manifests = new Map<string, PackageManifest>()
-   private readonly stack: string[] = []
-   private cascaded: CascadedLoader | undefined
-@@ -138,6 +148,7 @@ export class WorkerModuleLoader {
-
-   constructor(options: WorkerModuleLoaderOptions) {
-     this.vfs = options.vfs
-+    this.profileDir = options.profileDir
-     this.root = options.root ?? '/dsh'
-     // A Map, not the record itself: a specifier that names an Object prototype
-     // member must miss the table the way any other unregistered name does.
-@@ -206,7 +217,7 @@ export class WorkerModuleLoader {
-     }
-     if (!isRecord(parsed)) this.fail(`${path} does not hold an object`)
-     const manifest = parsed as PackageManifest
--    this.manifests.set(directory, manifest)
-+    if (directory.startsWith(this.root + '/')) this.manifests.set(directory, manifest)
-     return manifest
-   }
-
-@@ -290,6 +301,14 @@ export class WorkerModuleLoader {
-     return this.staticModules.get(`node:${specifier}`)
-   }
-
-+  private modulePaths(from: string): string[] {
-+    const paths = [join(this.root, 'node_modules')]
-+    if (this.profileDir && (from === this.profileDir || from.startsWith(this.profileDir + '/'))) {
-+      paths.push(join(this.profileDir, 'node_modules'))
-+    }
-+    return paths
-+  }
-+
-   /**
-    * Resolve a specifier the way the module that requested it would.
-    * @param specifier - Bare name, relative path, absolute path, or file URL.
-@@ -314,9 +333,10 @@ export class WorkerModuleLoader {
-     const segments = specifier.split('/')
-     const packageName = specifier.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0] ?? specifier
-     const rest = specifier.slice(packageName.length).replace(/^\//, '')
--    const packageDirectory = join(this.root, 'node_modules', packageName)
--    if (!this.vfs.existsSync(join(packageDirectory, 'package.json'))) {
--      return this.fail(`cannot resolve "${specifier}": ${packageDirectory}/package.json is not in the image`, 'MODULE_NOT_FOUND')
-+    const packageDirectory = this.modulePaths(fromDirectory).map(path => join(path, packageName))
-+      .find(dir => this.vfs.existsSync(join(dir, 'package.json')))
-+    if (!packageDirectory) {
-+      return this.fail(`cannot resolve "${specifier}": ${join(this.root, 'node_modules', packageName)}/package.json is not in the image`, 'MODULE_NOT_FOUND')
-     }
-     const manifest = this.manifestOf(packageDirectory)
-     const subpath = rest === '' ? '.' : `./${rest}`
-@@ -343,25 +363,28 @@ export class WorkerModuleLoader {
-   load(resolution: Resolution): unknown {
-     if (resolution.kind === 'static') return resolution.factory()
-     const path = resolution.path
--    const cached = this.modules.get(path)
--    if (cached !== undefined) return cached.module.exports
-+    const packed = path.startsWith(this.root + '/')
-+    const cache = packed ? this.packedModules : this.modules
-+    const cached = cache[path]
-+    if (cached !== undefined) return cached.exports
-+    const record: ModuleRecord = { filename: path, children: [], exports: {}, loaded: false }
-     if (path.endsWith('.json')) {
--      const parsed: unknown = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
--      this.modules.set(path, { module: { exports: parsed } })
--      return parsed
-+      record.exports = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
-+      record.loaded = true
-+      cache[path] = record
-+      return record.exports
-     }
--    const exports: Record<string, unknown> = {}
--    const record: ModuleRecord = { module: { exports } }
--    this.modules.set(path, record)
-+    cache[path] = record
-     this.stack.push(path)
-     try {
-       const source = this.vfs.readFileSync(path, 'utf8') as string
--      const factory = this.compile(source, path)
-+      const code = packed ? source : lowerModuleSource({ filename: path, source }).code
-+      const factory = this.compile(code, path)
-       const directory = dirname(path)
-       factory(
--        record.module.exports,
--        this.requireFrom(directory),
--        record.module,
-+        record.exports,
-+        this.requireFrom(directory, packed ? undefined : record),
-+        record,
-         path,
-         directory,
-         {
-@@ -376,9 +399,10 @@ export class WorkerModuleLoader {
-         },
-         this.als,
-       )
--      return record.module.exports
-+      record.loaded = true
-+      return record.exports
-     } catch (reason) {
--      this.modules.delete(path)
-+      delete cache[path]
-       throw reason
-     } finally {
-       this.stack.pop()
-@@ -386,12 +410,8 @@ export class WorkerModuleLoader {
-   }
-
-   /**
--   * Compile a body the image already lowered.
--   *
--   * Module syntax reaching here means the image was packed by something other
--   * than the packer, or its collector missed the entry. The worker carries no
--   * transform to recover with, so it names the image as the thing to rebuild.
--   * @param code - Module body as the image holds it.
-+   * Compile a lowered module body.
-+   * @param code - CommonJS module body.
-    * @param path - Resolved VFS path.
-    * @returns The wrapper factory.
-    */
-@@ -414,10 +434,19 @@ export class WorkerModuleLoader {
-   /**
-    * Build a `require` bound to a directory.
-    * @param fromDirectory - Directory relative specifiers resolve against.
-+   * @param parent - Writable module that needs dependency tracking for HMR.
-    * @returns Callable require with `resolve`.
-    */
--  requireFrom(fromDirectory: string): WorkerRequire {
--    const require = (specifier: string): unknown => this.load(this.resolve(specifier, fromDirectory))
-+  requireFrom(fromDirectory: string, parent?: ModuleRecord): WorkerRequire {
-+    const require = (specifier: string): unknown => {
-+      const resolution = this.resolve(specifier, fromDirectory)
-+      const value = this.load(resolution)
-+      if (parent && resolution.kind === 'file') {
-+        const child = this.modules[resolution.path]
-+        if (child && !parent.children.includes(child)) parent.children.push(child)
-+      }
-+      return value
-+    }
-     const resolve = ((specifier: string): string => {
-       const resolution = this.resolve(specifier, fromDirectory)
-       if (resolution.kind === 'static') {
-@@ -428,9 +457,9 @@ export class WorkerModuleLoader {
-     resolve.paths = (specifier: string): string[] | null => {
-       if (this.staticModule(specifier) !== undefined || specifier.startsWith('node:')) return null
-       if (specifier.startsWith('.')) return [resolvePath(fromDirectory, '.')]
--      return [join(this.root, 'node_modules')]
-+      return this.modulePaths(fromDirectory)
-     }
--    return Object.assign(require, { resolve })
-+    return Object.assign(require, { resolve, cache: this.modules })
-   }
-
-   /**
-@@ -447,7 +476,7 @@ export class WorkerModuleLoader {
-    * @returns How many module bodies it has run.
-    */
-   usage(): { modules: number } {
--    return { modules: this.modules.size }
-+    return { modules: Object.keys(this.packedModules).length + Object.keys(this.modules).length }
-   }
- }
-
-diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-index 32ebdbfbe6..43e2be06c7 100644
---- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-+++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
-@@ -10,9 +10,7 @@ import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
- import { Buffer } from 'buffer'
- import { notAvailableError } from '../../notImplementedFail.ts'
-
--type Hasher = (input: Uint8Array) => Uint8Array
--
--const HASHERS: Record<string, Hasher> = {
-+const HASHERS: Partial<Record<string, typeof sha1 | typeof sha256 | typeof sha512>> = {
-   sha1,
-   sha256,
-   sha512,
-@@ -39,11 +37,12 @@ export interface Hash {
-  * @returns the streaming hash face.
-  */
- export function createHash(algorithm: string): Hash {
--  const hasher = HASHERS[algorithm.toLowerCase().replace('-', '')]
-+  const name = algorithm.toLowerCase().replace('-', '')
-+  const hasher = Object.hasOwn(HASHERS, name) ? HASHERS[name] : undefined
-   if (hasher === undefined) {
-     throw new Error(`web-preview: node:crypto.createHash("${algorithm}") is not available in the worker host`)
-   }
--  return streamingDigest(hasher)
-+  return streamingDigest(hasher.create())
- }
-
- /**
-@@ -57,26 +56,17 @@ export function createHmac(algorithm: string, key: string | Uint8Array): Hash {
-   if (algorithm.toLowerCase() !== 'sha256') {
-     throw notAvailableError('node:crypto', `createHmac(${JSON.stringify(algorithm)})`)
-   }
--  const secret = Buffer.from(toBytes(key))
--  return streamingDigest(data => hmac(sha256, secret, data))
-+  return streamingDigest(hmac.create(sha256, toBytes(key)))
- }
-
--function streamingDigest(hasher: Hasher): Hash {
--  const chunks: Uint8Array[] = []
-+function streamingDigest(state: { update(data: Uint8Array): unknown; digest(): Uint8Array }): Hash {
-   const hash: Hash = {
-     update(data) {
--      chunks.push(toBytes(data))
-+      state.update(toBytes(data))
-       return hash
-     },
-     digest(encoding?: 'hex' | 'base64') {
--      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
--      const joined = new Uint8Array(total)
--      let at = 0
--      for (const chunk of chunks) {
--        joined.set(chunk, at)
--        at += chunk.byteLength
--      }
--      const digest = Buffer.from(hasher(joined))
-+      const digest = Buffer.from(state.digest())
-       return (encoding === undefined ? digest : digest.toString(encoding)) as Buffer & string
-     },
-   }
-diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-index 60230e2651..e5fe14fa7d 100644
---- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-+++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-@@ -150,7 +150,26 @@ export const __esModule = true
-  * statics (`once`, `on`, `getEventListeners`, `errorMonitor`) that no worker
-  * caller registers through.
-  */
--type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter'>> & Record<'EventEmitter', unknown>
-+type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter' | 'once'>> & Record<'EventEmitter' | 'once', unknown>
-+
-+/** Wait for the named event or reject on error/cancellation. */
-+export function once(emitter: Pick<EventEmitter, 'on' | 'off'>, event: string, options?: { signal?: AbortSignal }): Promise<unknown[]> {
-+  const signal = options?.signal
-+  return new Promise((resolve, reject) => {
-+    const cleanup = (): void => {
-+      emitter.off(event, ready)
-+      emitter.off('error', failed)
-+      signal?.removeEventListener('abort', aborted)
-+    }
-+    const ready = (...args: unknown[]): void => { cleanup(); resolve(args) }
-+    const failed = (error: unknown): void => { cleanup(); reject(error) }
-+    const aborted = (): void => { failed(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError')) }
-+    if (signal?.aborted) { aborted(); return }
-+    emitter.on(event, ready)
-+    if (event !== 'error') emitter.on('error', failed)
-+    signal?.addEventListener('abort', aborted, { once: true })
-+  })
-+}
- 
- /** CommonJS default export: the members `require()` hands a caller of this module. */
--export default { EventEmitter } satisfies NodeFace
-+export default { EventEmitter, once } satisfies NodeFace
-diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
-index 1bf8ed270b..3218959590 100644
---- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
-+++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
-@@ -18,6 +18,13 @@ import {
-
- const vfs = (): Vfs => requireActiveVfs()
-
-+async function prepared<T>(path: string, flags: string, operation: () => T): Promise<T> {
-+  const store = vfs()
-+  if (store.prepare !== undefined) return await store.prepare(path, flags, operation)
-+  await store.whenReadable(path)
-+  return operation()
-+}
-+
- export { FSWatcher, StatWatcher, unwatchFile, watch, watchFile }
-
- type PathArg = string | URL | Uint8Array
-@@ -51,18 +58,18 @@ export class Dirent {
-   readonly name: string
-   /** Directory this entry was listed from. */
-   readonly parentPath: string
--  private readonly file: boolean
-+  private readonly kind: 'file' | 'dir' | 'symlink'
-
-   /**
-    * Build one directory entry.
-    * @param name - entry name.
-    * @param parentPath - directory holding it.
--   * @param file - whether the entry is a regular file.
-+   * @param kind - entry kind.
-    */
--  constructor(name: string, parentPath: string, file: boolean) {
-+  constructor(name: string, parentPath: string, kind: 'file' | 'dir' | 'symlink') {
-     this.name = name
-     this.parentPath = parentPath
--    this.file = file
-+    this.kind = kind
-   }
-
-   /**
-@@ -70,7 +77,7 @@ export class Dirent {
-    * @returns Whether the entry is a regular file.
-    */
-   isFile(): boolean {
--    return this.file
-+    return this.kind === 'file'
-   }
-
-   /**
-@@ -78,15 +85,14 @@ export class Dirent {
-    * @returns Whether the entry is a directory.
-    */
-   isDirectory(): boolean {
--    return !this.file
-+    return this.kind === 'dir'
-   }
-
-   /**
--   * Symlink test, answered from the image's own shape.
--   * @returns False — the image is materialized without symlinks.
-+   * @returns Whether the entry is a symbolic link.
-    */
-   isSymbolicLink(): boolean {
--    return false
-+    return this.kind === 'symlink'
-   }
- }
-
-@@ -199,11 +205,11 @@ export function chmodSync(path: PathArg, mode: number | string): void {
-  * @returns the stats, in the plain or BigInt shape.
-  */
- export function lstatSync(path: PathArg, options?: VfsStatOptions): VfsStats | VfsBigIntStats {
--  return statSync(path, options)
-+  return vfs().lstatSync?.(asPath(path), options) ?? statSync(path, options)
- }
-
- /**
-- * Read link stats through Node's callback form; this symlink-free VFS delegates to stat.
-+ * Read link stats through Node's callback form.
-  * @param path - Path to stat.
-  * @param optionsOrCallback - Stat options or the completion callback.
-  * @param maybeCallback - Completion callback when options are present.
-@@ -213,7 +219,14 @@ export function lstat(
-   optionsOrCallback: VfsStatOptions | ((error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void),
-   maybeCallback?: (error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void,
- ): void {
--  stat(path, optionsOrCallback, maybeCallback)
-+  const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
-+  const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback
-+  queueMicrotask(() => {
-+    let result: VfsStats | VfsBigIntStats
-+    try { result = lstatSync(path, options) }
-+    catch (error) { callback(error as NodeJS.ErrnoException); return }
-+    callback(null, result)
-+  })
- }
-
- /**
-@@ -255,9 +268,25 @@ export function readdirSync(
-   options?: { withFileTypes?: boolean } | BufferEncoding | null,
- ): string[] | Dirent[] {
-   const target = asPath(path)
--  const names = vfs().readdirSync(target)
--  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return names
--  return names.map(name => new Dirent(name, target, vfs().statSync(`${target}/${name}`).isFile()))
-+  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return vfs().readdirSync(target)
-+  const entries = vfs().readdirSync(target, { withFileTypes: true }) as import('../../../storage/types.ts').VfsDirent[]
-+  return entries.map(entry => new Dirent(entry.name, target, entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'dir' : 'file'))
-+}
-+
-+function unsupportedLink(path: string): never {
-+  throw Object.assign(new Error(`EOPNOTSUPP: '${path}'`), { code: 'EOPNOTSUPP', path })
-+}
-+
-+export function readlinkSync(path: PathArg): string {
-+  const target = asPath(path)
-+  return vfs().readlinkSync?.(target) ?? unsupportedLink(target)
-+}
-+
-+export function symlinkSync(target: PathArg, path: PathArg): void {
-+  const store = vfs()
-+  const name = asPath(path)
-+  if (!store.symlinkSync) unsupportedLink(name)
-+  store.symlinkSync(asPath(target), name)
- }
-
- /**
-@@ -398,7 +427,9 @@ export function writeSync(fd: number, data: string | Uint8Array): number {
-  * @param fd - descriptor.
-  */
- export function closeSync(fd: number): void {
--  if (!openFiles.delete(fd)) fileOf(fd, 'close')
-+  const { file } = fileOf(fd, 'close')
-+  openFiles.delete(fd)
-+  file.close?.()
- }
-
- /**
-@@ -427,6 +458,7 @@ export interface FileHandle {
-   sync(): Promise<void>
-   datasync(): Promise<void>
-   close(): Promise<void>
-+  [Symbol.asyncDispose](): Promise<void>
- }
-
- /**
-@@ -479,10 +511,14 @@ export function openHandleSync(path: PathArg, flags = 'r', mode?: number): FileH
-     },
-     sync: async () => { await vfs().flush() },
-     datasync: async () => { await vfs().flush() },
-+    [Symbol.asyncDispose]() { return this.close() },
-     close: async () => {
-       if (closed) return
-       closed = true
--      if (fd !== -1) closeSync(fd)
-+      if (fd === -1) return
-+      const { file } = descriptor('close')
-+      closeSync(fd)
-+      if (file.writable && file.close !== undefined) await vfs().flush()
-     },
-   }
- }
-@@ -616,16 +652,9 @@ export class ReadStream extends Readable {
-       callback(abortError(this.signal.reason))
-       return
-     }
--    // A file a lazy archive supplies opens once its archive arrived.
--    const arrival = vfs().whenReadable(this.path)
--    if (arrival === undefined) {
-+    void prepared(this.path, this.flags, () => {
-       openReadDescriptor(this, this.path, this.flags, callback)
--      return
--    }
--    arrival.then(
--      () => { openReadDescriptor(this, this.path, this.flags, callback) },
--      (error: unknown) => { callback(error as Error) },
--    )
-+    }).catch((error: unknown) => { callback(error as Error) })
-   }
-
-   override _read(size: number): void {
-@@ -707,19 +736,15 @@ export class WriteStream extends Writable {
-       callback(abortError(this.signal.reason))
-       return
-     }
--    let fd: number
--    try {
--      fd = openSync(this.path, this.flags, this.mode)
--    } catch (error) {
--      callback(error as Error)
--      return
--    }
--    this.fd = fd
--    if (this.start !== undefined) fileOf(fd, 'write').position = this.start
--    this.pending = false
--    callback()
--    this.emit('open', fd)
--    this.emit('ready')
-+    void prepared(this.path, this.flags, () => {
-+      const fd = openSync(this.path, this.flags, this.mode)
-+      this.fd = fd
-+      if (this.start !== undefined) fileOf(fd, 'write').position = this.start
-+      this.pending = false
-+      callback()
-+      this.emit('open', fd)
-+      this.emit('ready')
-+    }).catch((error: unknown) => { callback(error as Error) })
-   }
-
-   override _write(
-@@ -810,8 +835,7 @@ export function opendirSync(path: PathArg): Dir {
-  */
- export const promises = {
-   readFile: async (path: PathArg, options?: EncodingOption): Promise<Buffer | string> => {
--    await vfs().whenReadable(asPath(path))
--    return readFileSync(path, options)
-+    return await prepared(asPath(path), 'r', () => readFileSync(path, options))
-   },
-   writeFile: async (
-     path: PathArg,
-@@ -820,15 +844,19 @@ export const promises = {
-   ): Promise<void> => {
-     const flag = typeof options === 'object' && options !== null ? options.flag : undefined
-     const mode = typeof options === 'object' && options !== null ? options.mode : undefined
--    if (flag !== undefined && flag.includes('x') && existsSync(path)) {
--      const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
--      error.code = 'EEXIST'
--      throw error
--    }
--    if (flag !== undefined && flag.startsWith('a')) appendFileSync(path, data)
--    else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
-+    await prepared(asPath(path), flag ?? 'w', () => {
-+      if (flag !== undefined && flag.includes('x') && existsSync(path)) {
-+        const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
-+        error.code = 'EEXIST'
-+        throw error
-+      }
-+      if (flag?.startsWith('a')) appendFileSync(path, data)
-+      else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
-+    })
-+  },
-+  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => {
-+    await prepared(asPath(path), 'a', () => appendFileSync(path, data))
-   },
--  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => { appendFileSync(path, data) },
-   mkdir: async (path: PathArg, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined> => mkdirSync(path, options),
-   mkdtemp: async (prefix: string): Promise<string> => mkdtempSync(prefix),
-   readdir: async (
-@@ -838,11 +866,36 @@ export const promises = {
-   stat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => statSync(path, options),
-   lstat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => lstatSync(path, options),
-   realpath: async (path: PathArg): Promise<string> => realpathSync(path),
-+  readlink: async (path: PathArg): Promise<string> => readlinkSync(path),
-+  symlink: async (target: PathArg, path: PathArg): Promise<void> => { symlinkSync(target, path) },
-   rm: async (path: PathArg, options?: { recursive?: boolean; force?: boolean }): Promise<void> => { rmSync(path, options) },
-   unlink: async (path: PathArg): Promise<void> => { unlinkSync(path) },
-   rename: async (from: PathArg, to: PathArg): Promise<void> => { renameSync(from, to) },
-   access: async (path: PathArg): Promise<void> => { accessSync(path) },
-   chmod: async (path: PathArg, mode: number | string): Promise<void> => { chmodSync(path, mode) },
-+  copyFile: async (from: PathArg, to: PathArg, mode = 0): Promise<void> => {
-+    const source = await promises.open(from)
-+    try {
-+      const stat = await source.stat({ bigint: true }) as VfsBigIntStats
-+      if (!(mode & constants.COPYFILE_EXCL)) {
-+        try {
-+          const existing = statSync(to, { bigint: true }) as VfsBigIntStats
-+          if (stat.dev === existing.dev && stat.ino === existing.ino) return
-+        } catch (error) {
-+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-+        }
-+      }
-+      const target = await promises.open(to, mode & constants.COPYFILE_EXCL ? 'wx' : 'w', Number(stat.mode) & 0o777)
-+      try {
-+        const block = new Uint8Array(64 * 1024)
-+        for (;;) {
-+          const { bytesRead } = await source.read(block)
-+          if (bytesRead === 0) break
-+          await target.write(block.subarray(0, bytesRead))
-+        }
-+      } finally { await target.close() }
-+    } finally { await source.close() }
-+  },
-   cp: async (from: PathArg, to: PathArg): Promise<void> => {
-     const source = asPath(from)
-     const target = asPath(to)
-@@ -852,18 +905,16 @@ export const promises = {
-       return
-     }
-     mkdirSync(dirname(target), { recursive: true })
--    await vfs().whenReadable(source)
--    writeFileSync(target, bytesOf(source))
-+    await promises.copyFile(source, target)
-   },
-   // The VFS keeps both names attached to one file identity until either name is removed.
-   link: async (from: PathArg, to: PathArg): Promise<void> => { linkSync(from, to) },
--  open: async (path: PathArg, flags?: string, mode?: number): Promise<FileHandle> => {
--    await vfs().whenReadable(asPath(path))
--    return openHandleSync(path, flags, mode)
-+  open: async (path: PathArg, flags = 'r', mode?: number): Promise<FileHandle> => {
-+    return await prepared(asPath(path), flags, () => openHandleSync(path, flags, mode))
-   },
-   opendir: async (path: PathArg): Promise<Dir> => opendirSync(path),
-   truncate: async (path: PathArg, length = 0): Promise<void> => {
--    vfs().truncateSync(asPath(path), length)
-+    await prepared(asPath(path), 'r+', () => vfs().truncateSync(asPath(path), length))
-   },
-   watch: watchAsync,
-   constants,
-@@ -885,6 +936,7 @@ type OwnSignature =
-   | 'constants' | 'promises' | 'Dirent' | 'FSWatcher' | 'StatWatcher' | 'ReadStream' | 'WriteStream'
-   | 'readFileSync' | 'writeFileSync' | 'appendFileSync' | 'statSync' | 'lstatSync' | 'realpathSync' | 'realpath'
-   | 'readdirSync' | 'mkdirSync' | 'mkdtempSync' | 'rmSync' | 'opendirSync'
-+  | 'readlinkSync' | 'symlinkSync'
-   | 'openSync' | 'readSync' | 'writeSync' | 'stat' | 'lstat' | 'watch' | 'watchFile' | 'unwatchFile'
-   | 'createReadStream' | 'createWriteStream'
-
-@@ -899,7 +951,7 @@ type NodeFace = Partial<Omit<typeof import('node:fs'), OwnSignature>>
- /** CommonJS default export: the members `require()` hands a caller of this module. */
- export default {
-   constants, promises, Dirent, FSWatcher, StatWatcher, ReadStream, WriteStream,
--  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync,
-+  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync, readlinkSync, symlinkSync,
-   readdirSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, renameSync, accessSync, opendirSync,
-   openHandleSync, linkSync,
-   openSync, readSync, writeSync, closeSync, watch, watchFile, unwatchFile,
-diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
-index c83ca26b6d..4798391263 100644
---- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
-+++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
-@@ -9,7 +9,7 @@ import { Dirent, promises } from '../fs.ts'
- /** The promise members of the VFS bridge, as `node:fs/promises` names them. */
- export const {
-   readFile, writeFile, appendFile, mkdir, mkdtemp, readdir, stat, lstat, realpath, rm, unlink,
--  rename, access, chmod, cp, link, open, opendir, truncate, watch, constants,
-+  readlink, symlink, rename, access, chmod, cp, copyFile, link, open, opendir, truncate, watch, constants,
- } = promises
- 
- export { Dirent }
-diff --git a/packages/experimental/webworker-runtime/src/storage/types.ts b/packages/experimental/webworker-runtime/src/storage/types.ts
-index 4853b49473..aeaeaaa961 100644
---- a/packages/experimental/webworker-runtime/src/storage/types.ts
-+++ b/packages/experimental/webworker-runtime/src/storage/types.ts
-@@ -165,6 +165,8 @@ export interface VfsOpenFile {
-    * @returns Current file metadata, including device and inode identity.
-    */
-   statBigInt(): VfsBigIntStats
-+  /** Release resources held by this descriptor. */
-+  close?(): void
- }
- 
- /**
-@@ -180,7 +182,7 @@ export type VfsMutation =
-   | {
-     readonly kind: 'write'
-     readonly path: string
--    readonly bytes: Uint8Array
-+    readonly bytes?: Uint8Array
-     readonly mode: number
-     readonly entryChanged: boolean
-     readonly appendedFrom?: number
-@@ -249,6 +251,8 @@ export interface Vfs {
-     stat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
-     lstat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
-     realpath(path: string): Promise<string>
-+    readlink?(path: string): Promise<string>
-+    symlink?(target: string, path: string): Promise<void>
-     rename(from: string, to: string): Promise<void>
-     unlink(path: string): Promise<void>
-     rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
-@@ -265,6 +269,9 @@ export interface Vfs {
-   statSync(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
-   readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] & VfsDirent[]
-   realpathSync(path: string): string
-+  lstatSync?(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
-+  readlinkSync?(path: string): string
-+  symlinkSync?(target: string, path: string): void
-   mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined
-   writeFileSync(path: string, data: string | Uint8Array, options?: VfsWriteOptions): void
-   appendFileSync(path: string, data: string | Uint8Array): void
-@@ -284,6 +291,8 @@ export interface Vfs {
-   subscribe(listener: VfsMutationListener): () => void
-   /** Settle the attached durable mutation sink, if any. */
-   flush(): Promise<void>
-+  /** Prepare an asynchronous caller's content I/O and hold resources through the operation. */
-+  prepare?<T>(path: string, flags: string | number, operation: () => T): Promise<T>
-   /**
-    * Fetch the lazy archive that supplies a registered path.
-    * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
-diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index eaf801ac1b..b232cb92f4 100644
---- a/packages/experimental/webworker-runtime/src/worker-host.ts
-+++ b/packages/experimental/webworker-runtime/src/worker-host.ts
-@@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
- import { TunnelServer, type TunnelPort } from './transport/tunnel.ts'
- import { inflateImage, inflateImageStream } from './storage/image-gzip.ts'
- import { loadVfsImage, loadVfsOverlay, MemoryVfs } from './storage/memory.ts'
-+import type { Vfs } from './storage/types.ts'
- import { setActiveVfs } from './storage/active.ts'
- import { setTextViewer } from './shell/process/xdg-open.ts'
- import { packPackageAssets } from './package-assets.ts'
-@@ -70,6 +71,7 @@ export interface LogExporter {
- export interface HostContext {
-   logger: { exporter(exporter: LogExporter): unknown }
-   get(service: string): unknown
-+  effect(setup: () => () => void, label: string): unknown
-   provide(name: string, value: unknown): void
-   plugin(plugin: unknown, config?: unknown): Promise<unknown>
-   fiber: { dispose(): Promise<void> }
-@@ -93,6 +95,8 @@ export interface WorkerHostOptions {
-   readonly requestListener: () => Promise<RequestListener>
-   /** Image bytes, or the URL the worker fetches them from. */
-   readonly image: Uint8Array | string
-+  /** Optional pass-through transform for observing the compressed base image. */
-+  readonly imageStream?: TransformStream<Uint8Array, Uint8Array>
-   /** Ordered data overlays applied after the base image and before boot. */
-   readonly overlays?: readonly (Uint8Array | string)[]
-   /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
-@@ -124,6 +128,12 @@ export interface WorkerHostOptions {
-   readonly unaryApiLane?: 'route' | 'direct'
-   /** Channel back to the page; defaults to the worker global scope. */
-   readonly channel?: TunnelPort
-+  /** Virtual harness home; defaults to `<root>/home`. */
-+  readonly home?: string
-+  /** Expose a filesystem that also contains the mounted runtime image. */
-+  readonly createVfs?: (image: MemoryVfs) => Vfs
-+  /** Profile patches under the installed runtime root, applied after user patches. */
-+  readonly profileOverlayPaths?: readonly string[]
- }
-
- /** The assembled worker host. */
-@@ -138,9 +148,11 @@ export interface WorkerHost {
-   /** Dispose the tree; the tunnel keeps refusing afterwards. */
-   stop(): Promise<void>
-   /** Filesystem the tree reads, once {@link WorkerHost.start} mounted it. */
--  readonly vfs: MemoryVfs | undefined
-+  readonly vfs: Vfs | undefined
-   /** Module loader behind the Cordis module seam. */
-   readonly modules: WorkerModuleLoader | undefined
-+  /** Root context for integrations owned by the running tree. */
-+  readonly context: HostContext | undefined
- }
-
- function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
-@@ -153,14 +165,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
-   return { postMessage: (message, transfer) => { post(message, transfer) } }
- }
-
--async function readImage(image: Uint8Array | string): Promise<Uint8Array> {
-+async function readImage(image: Uint8Array | string, stream?: TransformStream<Uint8Array, Uint8Array>): Promise<Uint8Array> {
-   if (typeof image !== 'string') return await inflateImage(image, 'the image bytes given to createWorkerHost')
-   const response = await fetch(image)
-   if (!response.ok) throw new Error(`webworker host: image fetch failed with ${String(response.status)} for ${image}`)
-   if (response.body === null) throw new Error(`webworker host: image response for ${image} carried no body`)
-   // Inflated off the response stream: the archive is built while the rest of the
-   // image is still arriving.
--  return await inflateImageStream(response.body, image)
-+  return await inflateImageStream(stream ? response.body.pipeThrough(stream) : response.body, image)
- }
-
- /**
-@@ -179,18 +191,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-   })
-   setTextViewer((path, text) => { tunnel.viewText(path, text) })
-
--  let vfs: MemoryVfs | undefined
-+  let vfs: Vfs | undefined
-   let modules: WorkerModuleLoader | undefined
-   let context: HostContext | undefined
-
-   const start = async (): Promise<void> => {
-     try {
--      const home = join(root, IMAGE_HOME_DIRECTORY)
-+      const imageHome = join(root, IMAGE_HOME_DIRECTORY)
-+      const home = options.home ?? imageHome
-       const processShim = installProcessGlobal({ cwd: root, env: { DSH_HOME: home, HOME: home, ...options.env } })
-
-       const [bytes, overlays] = await Promise.all([
--        readImage(options.image),
--        Promise.all((options.overlays ?? []).map(readImage)),
-+        readImage(options.image, options.imageStream),
-+        Promise.all((options.overlays ?? []).map(overlay => readImage(overlay))),
-       ])
-       const mounted = loadVfsImage(bytes, root)
-       for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
-@@ -199,8 +212,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-       for (const directory of IMAGE_EMPTY_DIRECTORIES) {
-         mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
-       }
--      setActiveVfs(mounted)
--      vfs = mounted
-+      const active = options.createVfs?.(mounted) ?? mounted
-+      if (home !== imageHome) {
-+        const seedHome = async (from: string, to: string): Promise<void> => {
-+          await active.promises.mkdir(to, { recursive: true })
-+          for (const entry of mounted.readdirSync(from, { withFileTypes: true })) {
-+            const source = join(from, entry.name)
-+            const target = join(to, entry.name)
-+            if (entry.isDirectory()) await seedHome(source, target)
-+            else if (!active.existsSync(target)) {
-+              await active.promises.writeFile(target, mounted.readFileSync(source), {
-+                mode: Number(mounted.statSync(source).mode),
-+              })
-+            }
-+          }
-+        }
-+        await seedHome(imageHome, home)
-+        mounted.rmSync(imageHome, { recursive: true })
-+      }
-+      setActiveVfs(active)
-+      vfs = active
-
-       const manifestPath = options.manifestPath ?? join(root, IMAGE_MANIFEST_PATH)
-       const manifest = readImageManifest(mounted, manifestPath)
-@@ -212,7 +243,8 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-         staticModules[key] ??= (): unknown => (globalThis as { process?: unknown }).process
-       }
-       const loader = new WorkerModuleLoader({
--        vfs: mounted,
-+        vfs: active,
-+        profileDir: join(home, 'profiles', manifest.profile),
-         root,
-         staticModules,
-         ...options.staticModulePrefixes === undefined ? {} : { staticModulePrefixes: options.staticModulePrefixes },
-@@ -236,7 +268,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-       // Resolved once the tunnel serves; a failed start never resolves it.
-       const started = Promise.withResolvers<void>()
-
--      const { patches, profile, environment } = prepareProfile(appBoot, mounted, manifest, root, processShim.env)
-+      const { patches, profile, environment } = prepareProfile(appBoot, active, manifest, root, home, processShim.env, options.profileOverlayPaths ?? [])
-       const profileConfig = join(profile.dir, 'cordis.yml')
-       const ctx = await appBoot.boot(BIN_NAME, profileConfig, patches, async (hostCtx) => {
-         hostCtx.provide('profileContext', profile)
-@@ -293,12 +325,15 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
-       tunnel.fail(new Error('webworker host: the tree was disposed'))
-       await context?.fiber.dispose()
-     },
--    get vfs(): MemoryVfs | undefined {
-+    get vfs(): Vfs | undefined {
-       return vfs
-     },
-     get modules(): WorkerModuleLoader | undefined {
-       return modules
-     },
-+    get context(): HostContext | undefined {
-+      return context
-+    },
-   }
- }
-
-@@ -425,15 +460,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
-  */
- function prepareProfile(
-   appBoot: AppBootFace,
--  vfs: MemoryVfs,
-+  vfs: Vfs,
-   manifest: ImageManifest,
-   root: string,
-+  home: string,
-   env: Readonly<Record<string, string>>,
-+  overlayPaths: readonly string[],
- ): { patches: unknown[]; profile: ProfileContext; environment: unknown } {
-   if (manifest.installation === undefined) {
-     throw new Error('webworker host: the image names no installation manifest, so no profile bundle can resolve; rebuild the image')
-   }
--  const home = join(root, IMAGE_HOME_DIRECTORY)
-   const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
-   const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
-   const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
-@@ -443,7 +479,7 @@ function prepareProfile(
-   const profile: ProfileContext = {
-     name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
-     startedBundles: loaded.layers.map(layer => layer.packageName),
--    overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
-+    overlayPaths, telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
-   }
-   return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded), profile, environment }
- }
-diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index 906ef7b577..3da531f743 100644
---- a/packages/extensions/cordis-host-runner/src/guard.ts
-+++ b/packages/extensions/cordis-host-runner/src/guard.ts
-@@ -48,7 +48,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
-   try {
-     return constructor.name === name
-       && constructor.prototype === prototype
--      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
-+      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
-   } catch {
-     return false
-   }
-diff --git a/packages/fs/fs-local/src/index.ts b/packages/fs/fs-local/src/index.ts
-index 5133652932..57708765c5 100644
---- a/packages/fs/fs-local/src/index.ts
-+++ b/packages/fs/fs-local/src/index.ts
-@@ -69,6 +69,8 @@ export class LocalFileSystem extends FileSystem {
-     watcher.on('all', (_event, entry) => {
-       if (directory || resolve(entry) === path) changed()
-     })
-+    // A broken symlink changes the directory even when Chokidar cannot stat its target.
-+    if (directory) watcher.on('raw', () => { changed() })
-     watcher.on('error', (error) => { changed(error instanceof Error ? error : new Error(String(error))) })
-     try {
-       await once(watcher, 'ready', { signal })
-diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
-index 01fe5b9cd2..bfa6107a35 100644
---- a/packages/host/directory-picker-browse/src/index.ts
-+++ b/packages/host/directory-picker-browse/src/index.ts
-@@ -222,7 +222,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
-     if (path !== undefined && !fullyQualified(path)) {
-       throw new DirectoryPickerError('directory-unreadable', path, `cannot list "${path}": not a fully qualified path`)
-     }
--    const target = resolve(path ?? home)
-+    const target = resolve(path ?? '/workspaces')
-     // Stream the level (opendir, one dirent at a time) into a name-sorted
-     // window of maxEntries + 1 candidates: memory stays bounded no matter how
-     // many children the directory holds, the window keeps the name-sorted
-diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
-index e3dfede704..8c1a648bc9 100644
---- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
-+++ b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
-@@ -87,7 +87,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
-   try {
-     return constructor.name === name
-       && constructor.prototype === prototype
--      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === `function ${name}() { [native code] }`
-+      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === intrinsicReflectApply(intrinsicFunctionToString, name === 'Array' ? Array : Object, [])
-   } catch {
-     return false
-   }
-diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
-index 6fbbf62728..17d94765ed 100644
---- a/packages/bundle/web-app/cordis.patch.yml
-+++ b/packages/bundle/web-app/cordis.patch.yml
-@@ -705,6 +705,13 @@
- - id: tool-web
-   disabled: true
-
-+# An interrupted browser request may have been delivered. Respect explicit profile overrides.
-+- id: llm-deepseek
-+  config:
-+    retryPolicy:
-+      mode: normal
-+      retryableCodes: [RATE_LIMIT, SERVER]
-+
- # The preset selection registry. The shipped preset declarations follow as
- # separate patch files under `presets/`, listed after this file in
- # `package.json` `dsh.bundle.patch`.
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index c829b6de93..b569202f16 100644
+index 938e0bd396..ad3cb1d28c 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
 @@ -117,6 +117,7 @@ interface WorkspaceNavigation {
@@ -1294,31 +175,31 @@ index c829b6de93..b569202f16 100644
 +    options?: { agentPreset: string },
    ): Promise<void>
  }
-
+ 
 @@ -334,7 +335,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
    })
-
+ 
    const shellInjected: ConversationShellInjected = {
 -    openWorkspace: (workspaceId, adopt) => workspaceNavigation.openWorkspace(workspaceId, adopt),
 +    openWorkspace: (workspaceId, adopt, preset) => workspaceNavigation.openWorkspace(workspaceId, adopt, preset === undefined ? undefined : { agentPreset: preset }),
    }
-
+ 
    const registerConversationRoot = () => slots.register({
 diff --git a/packages/client/ui-conversation/src/client/contract/slots.ts b/packages/client/ui-conversation/src/client/contract/slots.ts
-index 21b4eb9952..fda841b92c 100644
+index bb92d52fa0..d34cb28601 100644
 --- a/packages/client/ui-conversation/src/client/contract/slots.ts
 +++ b/packages/client/ui-conversation/src/client/contract/slots.ts
-@@ -500,7 +500,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
+@@ -528,7 +528,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
   * Session shown before, and calls `adopt` with it in the same step. A pick the owner no longer wants resolves
   * without calling `adopt`; a pick that failed rejects, and the owner reports the failure.
   */
 -export type WorkspaceSelectedHandler = (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter) => Promise<void>
 +export type WorkspaceSelectedHandler = (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter, preset?: string) => Promise<void>
-
+ 
  /** Business callbacks injected into the main Conversation shell. */
  export interface ConversationShellInjected {
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
-index 031100cb7d..0b163c427c 100644
+index 82e0a21580..a97bb092e4 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 @@ -32,6 +32,9 @@ export function ConversationContent(props: ConversationContentProps) {
@@ -1331,7 +212,7 @@ index 031100cb7d..0b163c427c 100644
    const cwd = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.cwd)
    const workspaces = useWorkspaces(s => s)
    // A plugin this package cannot import (ui-model-selection) says this session cannot
-@@ -134,6 +137,7 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -135,6 +138,7 @@ export function ConversationContent(props: ConversationContentProps) {
    const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
    const heroWorkspaceRow = (
      <div className={css.heroWorkspaceRow}>
@@ -1339,7 +220,7 @@ index 031100cb7d..0b163c427c 100644
        <WorkspaceChip
          buttonRef={pickerAnchor}
          label={chipTitle}
-@@ -147,15 +151,17 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -152,15 +156,17 @@ export function ConversationContent(props: ConversationContentProps) {
          selectedId: pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
          onPick: (workspaceId) => {
            setPickerOpen(false)
@@ -1358,8 +239,8 @@ index 031100cb7d..0b163c427c 100644
 +      {hideLocalControls || sessionId === undefined ? null : <div className={css.heroOptions} style={{ order: 2 }}>{renderSlot('conversation.hero.options', {})}</div>}
      </div>
    )
-
-@@ -164,7 +170,7 @@ export function ConversationContent(props: ConversationContentProps) {
+ 
+@@ -169,7 +175,7 @@ export function ConversationContent(props: ConversationContentProps) {
    // blank session whose workspace vanished (deleted from the sidebar). The
    // bar is ONE session-maybe slot rendered unconditionally — inert is a prop,
    // not a different tree, so the textarea DOM survives the transition.
@@ -1419,195 +300,24 @@ index 9ccf870eed..033d0a0e80 100644
              </div>
              {input === undefined || sessionId === undefined
                ? null
-diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index 6e680cab23..a6710e620d 100644
---- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-+++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-@@ -393,7 +393,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
-  * itself; this seat reports only what it renders with: the room its kit
-  * measured and the automatic fullscreen rule of its frame width.
-  */
--export function RightbarSeat({
-+export function RightbarSeat(props: RightbarSeatProps): ReactNode {
-+  const ssh = props.useSessions(s => s.byId[props.sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
-+  return ssh ? null : <LocalRightbar {...props} />
-+}
-+
-+function LocalRightbar({
-   sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom, reportAutoFullscreen,
-   openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
-   active, useShortcuts, splitPane, toggleFullscreen, useFlash,
-@@ -406,7 +411,7 @@ export function RightbarSeat({
-   const shortcuts = useShortcuts(entries => entries)
-   const surface = useStore(state => state.bySession[sessionId])
-   const shown = active && surface !== undefined && surface.layout.expanded
--  const autoFullscreen = viewportWidth < 768
-+  const autoFullscreen = viewportWidth < 768 || document.documentElement.hasAttribute('data-compact-layout')
-   const fullscreen = autoFullscreen || surface?.layout.mode === 'fullscreen'
-   const panelRef = useRef<HTMLDivElement | null>(null)
-   // A reading never re-renders anything: the service applies it when it splits.
-diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
-index 2ab0fe1f05..ae288ab16e 100644
---- a/packages/deliverables/workspace-changes/src/index.ts
-+++ b/packages/deliverables/workspace-changes/src/index.ts
-@@ -147,6 +147,9 @@ export function apply(ctx: Context, config: Config): void {
-   }
-   ctx.on('session/event', (session, event) => {
-     if (event.type === 'turn/start') {
-+      // The browser's internal Chat directory is not an execution workspace.
-+      const preset = ctx.get('agentPresets')?.presetForSession(session)
-+      if (preset === 'chat' || session.header.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return
-       const original = eligible(session)
-       if (original !== undefined) recorderFor(session, original).start(event.data.turn)
-       return
-diff --git a/packages/telemetry/otel/src/execution-environment.ts b/packages/telemetry/otel/src/execution-environment.ts
-index d9fdbabf3f..8cc42a2b6f 100644
---- a/packages/telemetry/otel/src/execution-environment.ts
-+++ b/packages/telemetry/otel/src/execution-environment.ts
-@@ -104,7 +104,8 @@ export class ExecutionEnvironmentCollector {
-
-   private read(session: Session | undefined, startProbes: boolean): ExecutionEnvironmentSnapshot {
-     const shell = this.ctx.get('shell')
--    const program = shell?.program
-+    // Discovering the shell in a browser would boot Linux just for telemetry.
-+    const program = process.env.DSH_BROWSER === '1' ? undefined : shell?.program
-     const shellFacts = program === undefined ? {} : this.readShell(program, session, startProbes)
-     const policyService = this.ctx.get('sandboxPolicy')
-     let policy: SandboxExecutionPolicy | undefined
-diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-index 8545997459..6c267ce03c 100644
---- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-+++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-@@ -29,6 +29,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
-
- /** Core flow props: the owner supplies popover control and pick semantics. */
- export interface WorkspacePickFlowProps {
-+  hero?: boolean
-   /** The standard locale seat, forwarded by whichever slot entry hosts the flow. */
-   t: WorkspacePickerProps['t']
-   /** Popover visibility (anchor button toggle state, owner-local). */
-@@ -63,6 +64,7 @@ export interface WorkspacePickFlowProps {
-  * @returns menu + dialog elements.
-  */
- export function WorkspacePickFlow({
-+  hero,
-   t,
-   open,
-   anchorRef,
-@@ -117,15 +119,25 @@ export function WorkspacePickFlow({
-   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
-   // its identity across a language switch.
-   const defaultWorkspaceName = t('workspace.defaultName')
-+  const browser = (globalThis as { __DSH_BROWSER__?: {
-+    PrepareLocalVm?: import('react').ComponentType<{ onDone(ready: boolean): void }>
-+    WorkspaceHost?: import('react').ComponentType<{ path: string | undefined; onClick(): void; children: ReactNode }>
-+    workspaceLabel?: (path: string) => string | undefined
-+  } }).__DSH_BROWSER__
-+  const WorkspaceHost = browser?.WorkspaceHost
-+  const PrepareLocalVm = browser?.PrepareLocalVm
-+  const [pendingLocal, setPendingLocal] = useState<WorkspaceId>()
-+  const selectedPath = workspaces.find(item => item.workspaceId === selectedId)?.path
-   const listed = useMemo(() => {
-     if (!pinAdd) return []
-     const rows = workspaces.map(workspace => ({
-       id: workspace.workspaceId,
-       title: workspaceDisplayTitle(workspace.title, defaultWorkspaceName),
-       path: workspace.path,
-+      host: browser?.workspaceLabel?.(workspace.path),
-     }))
-     const suffixes = distinguishingPathSuffixes(rows)
--    return rows.map(row => ({ ...row, suffix: suffixes.get(row.id) }))
-+    return rows.map(row => ({ ...row, path: row.host ?? row.path, suffix: row.host ?? suffixes.get(row.id) }))
-   }, [pinAdd, workspaces, defaultWorkspaceName])
-   const searchIndex = useMemo(() => open && showSearch
-     ? new TextSearchIndex(listed, ({ title, path }) => ({ fuzzy: [title], substring: [path] }))
-@@ -214,8 +226,13 @@ export function WorkspacePickFlow({
-       openDirectoryFlow()
-       return
-     }
-+    if (hero && PrepareLocalVm && listed.some(row => row.id === id && !row.host)) {
-+      onClose()
-+      setPendingLocal(id as WorkspaceId)
-+      return
-+    }
-     onPick(id as WorkspaceId)
--  }, [onPick, openDirectoryFlow])
-+  }, [hero, PrepareLocalVm, listed, onClose, onPick, openDirectoryFlow])
-
-   return (
-     <>
-@@ -240,7 +257,13 @@ export function WorkspacePickFlow({
-         anchorRef={anchorRef ?? absentAnchor}
-       />
-       {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === 'pending' && <div className={css.menuStatus} role="status">{t('picker.loading')}</div>}
--      {renderDirectoryFlow(flowOwner)}
-+      {pendingLocal && PrepareLocalVm && <PrepareLocalVm onDone={ready => {
-+        setPendingLocal(undefined)
-+        if (ready) onPick(pendingLocal)
-+      }} />}
-+      {hero && WorkspaceHost
-+        ? <WorkspaceHost path={selectedPath} onClick={openDirectoryFlow}>{renderDirectoryFlow(flowOwner)}</WorkspaceHost>
-+        : renderDirectoryFlow(flowOwner)}
-       <Modal
-         open={errorOpen}
-         onClose={closeModal}
-@@ -273,9 +296,11 @@ type PickerSurfaceProps = Pick<
- function surfaceFlow(
-   { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
-   renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
-+  hero = false,
- ): ReactElement {
-   return (
-     <WorkspacePickFlow
-+      hero={hero}
-       t={t}
-       open={open}
-       anchorRef={anchorRef}
-@@ -298,7 +323,7 @@ function surfaceFlow(
-  */
- export function WorkspacePicker(props: WorkspacePickerProps) {
-   const { renderSlot } = props
--  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner))
-+  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner), true)
- }
-
- /**
-diff --git a/packages/client/ui-directory-picker-browse/src/client/flow.ts b/packages/client/ui-directory-picker-browse/src/client/flow.ts
-index fa33ac8446..7e87cca7a2 100644
---- a/packages/client/ui-directory-picker-browse/src/client/flow.ts
-+++ b/packages/client/ui-directory-picker-browse/src/client/flow.ts
-@@ -79,7 +79,12 @@ function createOf(directory: DirectoryBrowserCreate['directory'], t: TranslateNS
-  * @returns the dialog element (renders nothing while closed).
-  */
- export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactElement {
--  return createElement(DirectoryBrowser, {
-+  const Wrapper = (globalThis as { __DSH_BROWSER__?: {
-+    WorkspaceDirectory?: import('react').ComponentType<DirectoryBrowserProps & {
-+      Browser: typeof DirectoryBrowser
-+    }>
-+  } }).__DSH_BROWSER__?.WorkspaceDirectory
-+  const input: DirectoryBrowserProps = {
-     open: props.open,
-     busy: props.busy,
-     listDirectory: props.listDirectory,
-@@ -87,7 +92,10 @@ export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactEleme
-     onOpen: props.onPicked,
-     onClose: props.onCancel,
-     labels: labelsOf(props.t),
--  })
-+  }
-+  return Wrapper
-+    ? createElement(Wrapper, { ...input, Browser: DirectoryBrowser })
-+    : createElement(DirectoryBrowser, input)
- }
-
- /**
+diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
+index 220f017080..34fea29b6e 100644
+--- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
++++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
+@@ -128,7 +128,6 @@ export function Deliverables({
+         <span>{t('presented.hostError')}</span>
+         <Button size="sm" onClick={retryPresentedHost}>{t('presented.retry')}</Button>
+       </div>}
+-      {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
+       <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
+         {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
+           phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
 index c83f13be82..7d99ccb009 100644
 --- a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
 +++ b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
 @@ -114,6 +114,7 @@ export interface DirectoryBrowserCreate {
-
+ 
  /** Owner-supplied browser props: browse calls, pick semantics, and copy. */
  export interface DirectoryBrowserProps {
 +  headerAction?: import('react').ReactNode
@@ -1635,6 +345,176 @@ index c83f13be82..7d99ccb009 100644
            <div className={css.crumbBar}>
              {pathDraft === null
                ? (
+diff --git a/packages/client/ui-directory-picker-browse/src/client/flow.ts b/packages/client/ui-directory-picker-browse/src/client/flow.ts
+index 14dd0101f6..7b93b21927 100644
+--- a/packages/client/ui-directory-picker-browse/src/client/flow.ts
++++ b/packages/client/ui-directory-picker-browse/src/client/flow.ts
+@@ -79,7 +79,12 @@ function createOf(directory: DirectoryBrowserCreate['directory'], t: TranslateNS
+  * @returns the dialog element (renders nothing while closed).
+  */
+ export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactElement {
+-  return createElement(DirectoryBrowser, {
++  const Wrapper = (globalThis as { __DSH_BROWSER__?: {
++    WorkspaceDirectory?: import('react').ComponentType<DirectoryBrowserProps & {
++      Browser: typeof DirectoryBrowser
++    }>
++  } }).__DSH_BROWSER__?.WorkspaceDirectory
++  const input: DirectoryBrowserProps = {
+     open: props.open,
+     busy: props.busy,
+     listDirectory: props.listDirectory,
+@@ -87,7 +92,10 @@ export function BrowseDirectoryFlow(props: BrowseDirectoryFlowProps): ReactEleme
+     onOpen: props.onPicked,
+     onClose: props.onCancel,
+     labels: labelsOf(props.t),
+-  })
++  }
++  return Wrapper
++    ? createElement(Wrapper, { ...input, Browser: DirectoryBrowser })
++    : createElement(DirectoryBrowser, input)
+ }
+ 
+ /**
+diff --git a/packages/client/ui-layout/src/client/AppFrame.module.css b/packages/client/ui-layout/src/client/AppFrame.module.css
+index b1babc5e8b..1d7ba0a426 100644
+--- a/packages/client/ui-layout/src/client/AppFrame.module.css
++++ b/packages/client/ui-layout/src/client/AppFrame.module.css
+@@ -6,6 +6,12 @@
+   box-sizing: border-box;
+   overflow: hidden;
+   background: var(--dsw-alias-bg-base);
++  /* Under `viewport-fit=cover` the tracks stay inside the display cutout and
++     home-indicator insets. Vertical insets are padding, so the drawer and its
++     mask still reach the screen edges; horizontal insets are margins, so the
++     measured frame width stays the width the column solve divides. */
++  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
++  margin-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+ }
+ 
+ /* Only discrete collapse/expand and fold changes ease the tracks (the TSX holds
+@@ -236,6 +242,7 @@
+   z-index: 15;
+   display: flex;
+   align-items: center;
++  margin-top: env(safe-area-inset-top, 0px);
+   -webkit-app-region: no-drag;
+ }
+ 
+@@ -324,6 +331,7 @@
+   inset: 0 auto 0 0;
+   z-index: 71;
+   box-sizing: border-box;
++  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
+   border-right: none;
+   transform: none;
+   visibility: visible;
+@@ -397,7 +405,7 @@
+ 
+ .overlayLayer {
+   position: absolute;
+-  inset: 0;
++  inset: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+   z-index: 20;
+   pointer-events: none;
+ }
+diff --git a/packages/client/ui-layout/src/client/columns.ts b/packages/client/ui-layout/src/client/columns.ts
+index 6e99e6f910..c074e06cdd 100644
+--- a/packages/client/ui-layout/src/client/columns.ts
++++ b/packages/client/ui-layout/src/client/columns.ts
+@@ -18,7 +18,7 @@ export const SIDEBAR_DEFAULT = 280
+ /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
+ export const SIDEBAR_COLLAPSED = 56
+ /** Frame width below which the sidebar overlays the main content without a rail. */
+-export const SIDEBAR_DRAWER_BREAKPOINT = 768
++export const SIDEBAR_DRAWER_BREAKPOINT = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-compact-layout') ? 1024 : 768
+ /** Viewport width below which the sidebar auto-collapses to the rail (deepsuite
+  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
+  * (stores.ts narrowExpanded). */
+diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
+index 6d105de8f1..6cc5f73984 100644
+--- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
++++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
+@@ -82,12 +82,13 @@ export function registerContextMenus(
+       await directories.load()
+       signal.throwIfAborted()
+       const manager = directories.apps.getSnapshot()?.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
+-      return [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: manager === undefined,
++      if (manager === undefined) return []
++      return [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
+         failureLabel: t('path.revealError'),
+-        ...manager === undefined ? {} : { run: async () => {
++        run: async () => {
+           const outcome = await directories.launch(manager, path)
+           report(outcome.kind === 'failed' ? { kind: 'failed', failure: 'revealError' } : outcome)
+-        } } }]
++        } }]
+     },
+   }), 'open-in-app: Workspace context menu')
+   ctx.effect(() => ctx.contextMenus.register({
+@@ -98,8 +99,8 @@ export function registerContextMenus(
+       const absolutePath = resolveWorkspacePath(cwd, path)
+       signal.throwIfAborted()
+       return [
+-        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: paths.desktop.getSnapshot() !== true,
+-          run: () => open(absolutePath, 'reveal') },
++        ...paths.desktop.getSnapshot() === true ? [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
++          run: () => open(absolutePath, 'reveal') }] : [],
+         { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
+       ]
+     },
+@@ -124,11 +125,13 @@ export function registerContextMenus(
+     return [
+       { id: 'sidebar', icon: { key: 'open-in-app.sidebar' }, label: t('menu.openInSidebar'), disabled: !available, run: openIn('sidebar') },
+       { id: 'float', icon: { key: 'open-in-app.float' }, label: t('menu.openInFloat'), disabled: !available, run: openIn('float') },
+-      { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
+-        ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
+-      { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
+-        icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
+-        disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
++      ...paths.desktop.getSnapshot() === true ? [
++        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
++          ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
++        { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
++          icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
++          disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
++      ] : [],
+       { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
+         run: () => copy(absolutePath ?? resolveWorkspacePath(selectSessionDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
+     ]
+diff --git a/packages/client/ui-session-panel/src/client/ProjectRow.tsx b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
+index f548a0f237..16badce5db 100644
+--- a/packages/client/ui-session-panel/src/client/ProjectRow.tsx
++++ b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
+@@ -27,7 +27,7 @@ export function ProjectRow({
+   const home = useHost(facts => facts.home)
+   const { getTriggerProps } = useContextMenu()
+   const path = current ?? createdIn ?? workspacePath
+-  if (path === undefined) return null
++  if (path === undefined || (createdIn ?? path).startsWith('/root/.dsh/ssh-workspaces/')) return null
+   const shown = abbreviateHomePath(path, home)
+   const { directory, name } = pathPartsOf(shown)
+   const parent = ROOT.test(directory) ? directory : directory.replace(/[/\\]+$/, '')
+diff --git a/packages/client/ui-settings-account/src/client/SignInDialog.tsx b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
+index fdaa605d54..3bb99abe32 100644
+--- a/packages/client/ui-settings-account/src/client/SignInDialog.tsx
++++ b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
+@@ -61,6 +61,9 @@ export function SignInDialog({ account, colorScheme, start, cancel, close, useAp
+   }
+   const startSignIn = useCallback((): void => { void run(retry) }, [retry, run])
+   const title = error ? t('failureTitle') : active ? t('browserTitle') : expired ? t('timeoutTitle') : t('loginTitle')
++  const ConnectInstance = (globalThis as { __DSH_BROWSER__?: {
++    ConnectInstance?: import('react').ComponentType
++  } }).__DSH_BROWSER__?.ConnectInstance
+   return <Modal open headless title={title} onClose={dismiss} className={css.dialog as string}>
+     <div className={css.content}>
+       <div className={css.header}>
+@@ -86,5 +89,6 @@ export function SignInDialog({ account, colorScheme, start, cancel, close, useAp
+         {waiting ? <IconLoadingOutlineRegular className={css.spinner} /> : t(expired || error ? 'retry' : 'signIn')}
+       </Button>
+     </div>
++    {!active && ConnectInstance && <ConnectInstance />}
+   </Modal>
+ }
 diff --git a/packages/client/ui-settings-general/src/client/index.ts b/packages/client/ui-settings-general/src/client/index.ts
 index 87d9534913..8f4333878b 100644
 --- a/packages/client/ui-settings-general/src/client/index.ts
@@ -1660,187 +540,8 @@ index 87d9534913..8f4333878b 100644
    ctx.slots.inject('settings.general.group', () => ctx.slots.register({
      name: 'settings.general.group', id: 'updates', order: 60,
      label: () => t('general.group.updates'),
-diff --git a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
-index 13e10fe28b..81c9fa61b7 100644
---- a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
-+++ b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
-@@ -62,8 +62,11 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined):
-  * @param props - the row's item id, the Session list, the open callback, and copy.
-  * @returns the control, or null for a row without a local Session.
-  */
--export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
--  const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
-+export function SubagentRowActions({ sessionId, itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
-+  const target = useSessions(state => {
-+    if (state.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return undefined
-+    return rowTarget(state, itemId, t)
-+  }, sameTarget)
-   if (target === undefined) return null
-   return (
-     <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
-diff --git a/packages/client/ui-session-panel/src/client/ProjectRow.tsx b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
-index f548a0f237..16badce5db 100644
---- a/packages/client/ui-session-panel/src/client/ProjectRow.tsx
-+++ b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
-@@ -27,7 +27,7 @@ export function ProjectRow({
-   const home = useHost(facts => facts.home)
-   const { getTriggerProps } = useContextMenu()
-   const path = current ?? createdIn ?? workspacePath
--  if (path === undefined) return null
-+  if (path === undefined || (createdIn ?? path).startsWith('/root/.dsh/ssh-workspaces/')) return null
-   const shown = abbreviateHomePath(path, home)
-   const { directory, name } = pathPartsOf(shown)
-   const parent = ROOT.test(directory) ? directory : directory.replace(/[/\\]+$/, '')
-diff --git a/packages/boot/app-boot/src/profile.ts b/packages/boot/app-boot/src/profile.ts
-index 748e5faadd..6839fe1ada 100644
---- a/packages/boot/app-boot/src/profile.ts
-+++ b/packages/boot/app-boot/src/profile.ts
-@@ -841,7 +841,9 @@ export function loadProfile(
-         `${binName}: profile ${JSON.stringify(name)} does not exist; create it with 'dsh plugin --profile ${name} add <package>'`,
-       )
-     }
--    initProfile(dir, template.bundles)
-+    initProfile(dir, name === 'web' && process.env.DSH_BROWSER === '1'
-+      ? [...template.bundles, '@deepseek-ai/dsh-session-auto-resume']
-+      : template.bundles)
-   }
-   removeLinkProjections(dir)
-   normalizeShippedProfile(name, dir, readProfileManifest(binName, dir))
-diff --git a/packages/experimental/session-auto-resume/cordis.patch.yml b/packages/experimental/session-auto-resume/cordis.patch.yml
-index abb494a33e..2776c97844 100644
---- a/packages/experimental/session-auto-resume/cordis.patch.yml
-+++ b/packages/experimental/session-auto-resume/cordis.patch.yml
-@@ -1,6 +1,5 @@
--# Optional startup resumption of the Sessions the previous Host process left in
--# a Turn, with the recovery card in the Web overlay layer. Shipped profiles do
--# not include this layer; the Config schema supplies every default.
-+# Ask before sending any continuation, including after long-running browser sessions.
- - insert:
-     - id: session-auto-resume
-       name: '@deepseek-ai/dsh-session-auto-resume'
-+      config: { policy: ask, unsettledPolicy: ask }
-diff --git a/packages/experimental/session-auto-resume/locale/en.json b/packages/experimental/session-auto-resume/locale/en.json
-index a6c6fe2053..af477fa6f9 100644
---- a/packages/experimental/session-auto-resume/locale/en.json
-+++ b/packages/experimental/session-auto-resume/locale/en.json
-@@ -1,7 +1,7 @@
- {
-   "meta": {
-     "title": "Session auto-resume",
--    "description": "After a restart, continues the sessions whose agents were still working when the app quit. Each one starts a new turn, which uses model calls, so quitting does not stop the work. If the app quit soon after starting, a card at the top right first asks which ones to continue.",
-+    "description": "When you reopen the app, choose which interrupted sessions to continue. Each continuation sends a new model request and may incur charges. Saved conversations are kept either way.",
-     "detail": "docs/DETAIL.md"
-   }
- }
-diff --git a/packages/experimental/session-auto-resume/locale/zh.json b/packages/experimental/session-auto-resume/locale/zh.json
-index 367b091955..a1646cc636 100644
---- a/packages/experimental/session-auto-resume/locale/zh.json
-+++ b/packages/experimental/session-auto-resume/locale/zh.json
-@@ -1,7 +1,7 @@
- {
-   "meta": {
-     "title": "会话续跑",
--    "description": "重启后，继续退出前智能体仍在工作的会话。每个会话各开始一个新回合，会产生模型调用，因此退出并不会终止这些工作。如果上次启动后很快就退出，右上角会先弹出卡片，询问要继续哪些会话。",
-+    "description": "重新打开应用时，询问是否继续中断的会话。继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。",
-     "detail": "docs/DETAIL.zh.md"
-   }
- }
-diff --git a/packages/experimental/session-auto-resume/src/client/locales.ts b/packages/experimental/session-auto-resume/src/client/locales.ts
-index e9b13ef40f..1b3d7b5978 100644
---- a/packages/experimental/session-auto-resume/src/client/locales.ts
-+++ b/packages/experimental/session-auto-resume/src/client/locales.ts
-@@ -8,8 +8,8 @@ export const zh = {
-   'panel.label': '会话恢复',
-   'ask.heading.one': '{count} 个会话因重启中断',
-   'ask.heading.other': '{count} 个会话因重启中断',
--  'ask.hint.settled': '继续时会告知模型发生过重启',
--  'ask.hint.unsettled': '上次启动后很快就退出了，因此没有自动继续会话。请选择要继续的会话',
-+  'ask.hint.settled': '继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。',
-+  'ask.hint.unsettled': '继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。',
-   'ask.resume': '继续所选（{count}）',
-   'ask.selectAll': '全选',
-   'ask.bulkHint': '会话较多，只能全部继续或全部不继续',
-@@ -41,8 +41,8 @@ export const en = {
-   'panel.label': 'Session recovery',
-   'ask.heading.one': '{count} session was interrupted by a restart',
-   'ask.heading.other': '{count} sessions were interrupted by a restart',
--  'ask.hint.settled': 'The model in each continued session is told about the restart.',
--  'ask.hint.unsettled': 'The app quit soon after it last started, so sessions were not continued automatically. Choose which to continue.',
-+  'ask.hint.settled': 'Continuing sends a new model request and may incur charges. Saved conversations are kept either way.',
-+  'ask.hint.unsettled': 'Continuing sends a new model request and may incur charges. Saved conversations are kept either way.',
-   'ask.resume': 'Continue selected ({count})',
-   'ask.selectAll': 'Select all',
-   'ask.bulkHint': 'With this many sessions, you can only continue all or none.',
-diff --git a/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx b/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
-index 52bb296d2c..05cf3df5d1 100644
---- a/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
-+++ b/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
-@@ -47,7 +47,7 @@ describe('decisions', () => {
-     const run = show(value)
-     expect(screen.getByRole('heading').textContent).toBe('2 sessions were interrupted by a restart')
-     expect(status()).toBe('2 sessions were interrupted by a restart')
--    expect(screen.getByText('The app quit soon after it last started, so sessions were not continued automatically. Choose which to continue.')).not.toBeNull()
-+    expect(screen.getByText(/new model request and may incur charges/)).not.toBeNull()
-     expect(checkbox('Select all').checked).toBe(true)
-     fireEvent.click(checkbox('Untitled session'))
-     expect(checkbox('Select all').checked).toBe(false)
-@@ -86,7 +86,7 @@ describe('decisions', () => {
-   it('omits Select all for a single Session and disables continuing when it is unchecked', () => {
-     show(view([item('a', 'awaiting-decision', { title: 'Alpha' })]))
-     expect(screen.getByRole('heading').textContent).toBe('1 session was interrupted by a restart')
--    expect(screen.getByText('The model in each continued session is told about the restart.')).not.toBeNull()
-+    expect(screen.getByText(/new model request and may incur charges/)).not.toBeNull()
-     expect(screen.queryByRole('checkbox', { name: 'Select all' })).toBeNull()
-     fireEvent.click(checkbox('Alpha'))
-     expect(button('Continue selected (0)').disabled).toBe(true)
-diff --git a/packages/experimental/session-auto-resume/src/client/mount.ts b/packages/experimental/session-auto-resume/src/client/mount.ts
-index fa2d6d5ae5..c76cb76e20 100644
---- a/packages/experimental/session-auto-resume/src/client/mount.ts
-+++ b/packages/experimental/session-auto-resume/src/client/mount.ts
-@@ -62,6 +62,7 @@ function follow(ctx: Context): () => void {
-     decide: async (decision) => {
-       const result = await ctx.remote.sessionAutoResume.decide(decision)
-       if (!result.ok) ctx.logger.warn('session-auto-resume: decision failed; the card enables its controls again', result.error)
-+      else if (decision.resume.length === 1) ctx.uiWorkspace.openSession(decision.resume[0]!)
-       return result.ok
-     },
-     openSession: (sessionId) => { ctx.uiWorkspace.openSession(sessionId) },
-diff --git a/packages/client/ui-settings-account/src/client/SignInDialog.tsx b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
-index fdaa605d54..3bb99abe32 100644
---- a/packages/client/ui-settings-account/src/client/SignInDialog.tsx
-+++ b/packages/client/ui-settings-account/src/client/SignInDialog.tsx
-@@ -61,6 +61,9 @@ export function SignInDialog({ account, colorScheme, start, cancel, close, useAp
-   }
-   const startSignIn = useCallback((): void => { void run(retry) }, [retry, run])
-   const title = error ? t('failureTitle') : active ? t('browserTitle') : expired ? t('timeoutTitle') : t('loginTitle')
-+  const ConnectInstance = (globalThis as { __DSH_BROWSER__?: {
-+    ConnectInstance?: import('react').ComponentType
-+  } }).__DSH_BROWSER__?.ConnectInstance
-   return <Modal open headless title={title} onClose={dismiss} className={css.dialog as string}>
-     <div className={css.content}>
-       <div className={css.header}>
-@@ -86,5 +89,6 @@ export function SignInDialog({ account, colorScheme, start, cancel, close, useAp
-         {waiting ? <IconLoadingOutlineRegular className={css.spinner} /> : t(expired || error ? 'retry' : 'signIn')}
-       </Button>
-     </div>
-+    {!active && ConnectInstance && <ConnectInstance />}
-   </Modal>
- }
-diff --git a/packages/client/ui-layout/src/client/columns.ts b/packages/client/ui-layout/src/client/columns.ts
-index 6e99e6f910..c074e06cdd 100644
---- a/packages/client/ui-layout/src/client/columns.ts
-+++ b/packages/client/ui-layout/src/client/columns.ts
-@@ -18,7 +18,7 @@ export const SIDEBAR_DEFAULT = 280
- /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
- export const SIDEBAR_COLLAPSED = 56
- /** Frame width below which the sidebar overlays the main content without a rail. */
--export const SIDEBAR_DRAWER_BREAKPOINT = 768
-+export const SIDEBAR_DRAWER_BREAKPOINT = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-compact-layout') ? 1024 : 768
- /** Viewport width below which the sidebar auto-collapses to the rail (deepsuite
-  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
-  * (stores.ts narrowExpanded). */
 diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
-index 1b9efe8aea..5777fc22f3 100644
+index 81c3256250..9b09d1749a 100644
 --- a/packages/client/ui-sidebar-files/package.json
 +++ b/packages/client/ui-sidebar-files/package.json
 @@ -34,7 +34,8 @@
@@ -2007,7 +708,7 @@ index ea117f10a4..57b0e3a09b 100644
 @@ -157,6 +157,17 @@
    border-bottom: 0.5px solid var(--dsw-alias-border-l3);
  }
-
+ 
 +@media (any-pointer: coarse) {
 +  .header:has([data-context-menu-trigger]) {
 +    height: 46px;
@@ -2077,7 +778,7 @@ index d31adb42dc..0053c6249a 100644
   */
 -export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles']
 +export const inject = ['slots', 'locale', 'uiResponsive', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles']
-
+ 
  /**
   * Client plugin body: register the type, its shortcut, its dictionaries, the
 diff --git a/packages/client/ui-sidebar-files/src/client/locales.ts b/packages/client/ui-sidebar-files/src/client/locales.ts
@@ -2153,63 +854,1338 @@ index e5b1577ca6..a68b0c4d67 100644
 --- a/packages/client/ui-sidebar-files/tests/apply.client.spec.ts
 +++ b/packages/client/ui-sidebar-files/tests/apply.client.spec.ts
 @@ -42,6 +42,7 @@ const PANE = 'pane-1' as PaneId
-
+ 
  async function boot() {
    const ctx = new Context()
 +  ctx.provide('uiResponsive', {} as never)
    ctx.provide('contextMenus', { open: vi.fn() } as never)
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
-diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index cfa2570fe5..a803b23f55 100644
---- a/pnpm-lock.yaml
-+++ b/pnpm-lock.yaml
-@@ -8001,6 +8001,9 @@ importers:
-       '@deepseek-ai/dsh-client-ui-renderer':
-         specifier: workspace:*
-         version: link:../ui-renderer
-+      '@deepseek-ai/dsh-client-ui-responsive':
-+        specifier: workspace:*
-+        version: link:../ui-responsive
-       '@deepseek-ai/dsh-client-ui-session':
-         specifier: workspace:*
-         version: link:../ui-session
-diff --git a/packages/util/official-bundles/src/bundles.ts b/packages/util/official-bundles/src/bundles.ts
-index 27a240e94c..1346de4847 100644
---- a/packages/util/official-bundles/src/bundles.ts
-+++ b/packages/util/official-bundles/src/bundles.ts
-@@ -66,4 +66,7 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
+diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
+index 4a2a932b82..c80aecd662 100644
+--- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
++++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
+@@ -71,7 +71,7 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
+  * @returns `true` below 768px.
   */
- export const OPTIONAL_BUNDLES: readonly string[] = [
-+  '@dsh-browser/tailscale',
-+  '@dsh-browser/easytier',
-+  '@dsh-browser/local-mounts',
-   '@deepseek-ai/dsh-timeline',
-   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
-diff --git a/packages/util/official-bundles/src/plugin-manager.ts b/packages/util/official-bundles/src/plugin-manager.ts
-index eba57e054f..7dde286511 100644
---- a/packages/util/official-bundles/src/plugin-manager.ts
-+++ b/packages/util/official-bundles/src/plugin-manager.ts
-@@ -74,4 +74,7 @@ export const MORE_BUNDLES: readonly string[] = [
- /** Official bundles the plugin manager marks with the Experimental badge. */
- export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
-+  '@dsh-browser/tailscale',
-+  '@dsh-browser/easytier',
-+  '@dsh-browser/local-mounts',
-   '@deepseek-ai/dsh-timeline',
-   '@deepseek-ai/dsh-experimental-terminal-bundle',
+ export function isAutoFullscreen(viewportWidth: number): boolean {
+-  return viewportWidth < 768
++  return viewportWidth < 768 || (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-compact-layout'))
+ }
+ 
+ /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
+@@ -403,7 +403,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+  * names the on-screen Session itself; this seat reports only what it renders
+  * with: the room its kit measured.
+  */
+-export function RightbarSeat({
++export function RightbarSeat(props: RightbarSeatProps): ReactNode {
++  const ssh = props.useSessions(s => s.byId[props.sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
++  return ssh ? null : <LocalRightbar {...props} />
++}
++
++function LocalRightbar({
+   sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom,
+   openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
+   active, useShortcuts, splitPane, toggleFullscreen, useFlash,
+diff --git a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
+index 13e10fe28b..81c9fa61b7 100644
+--- a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
++++ b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
+@@ -62,8 +62,11 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined):
+  * @param props - the row's item id, the Session list, the open callback, and copy.
+  * @returns the control, or null for a row without a local Session.
+  */
+-export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
+-  const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
++export function SubagentRowActions({ sessionId, itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
++  const target = useSessions(state => {
++    if (state.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return undefined
++    return rowTarget(state, itemId, t)
++  }, sameTarget)
+   if (target === undefined) return null
+   return (
+     <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
+diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+index 96c5e49947..3ecfd16ffe 100644
+--- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
++++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+@@ -31,6 +31,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
+ 
+ /** Core flow props: the owner supplies popover control and pick semantics. */
+ export interface WorkspacePickFlowProps {
++  hero?: boolean
+   /** The standard locale seat, forwarded by whichever slot entry hosts the flow. */
+   t: WorkspacePickerProps['t']
+   /** Popover visibility (anchor button toggle state, owner-local). */
+@@ -80,6 +81,7 @@ export interface WorkspacePickFlowHandle {
+  * @returns menu + dialog elements.
+  */
+ export function WorkspacePickFlow({
++  hero,
+   t,
+   open,
+   anchorRef,
+@@ -139,15 +141,25 @@ export function WorkspacePickFlow({
+   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
+   // its identity across a language switch.
+   const defaultWorkspaceName = t('workspace.defaultName')
++  const browser = (globalThis as { __DSH_BROWSER__?: {
++    PrepareLocalVm?: import('react').ComponentType<{ onDone(ready: boolean): void }>
++    WorkspaceHost?: import('react').ComponentType<{ path: string | undefined; onClick(): void; children: ReactNode }>
++    workspaceLabel?: (path: string) => string | undefined
++  } }).__DSH_BROWSER__
++  const WorkspaceHost = browser?.WorkspaceHost
++  const PrepareLocalVm = browser?.PrepareLocalVm
++  const [pendingLocal, setPendingLocal] = useState<WorkspaceId>()
++  const selectedPath = workspaces.find(item => item.workspaceId === selectedId)?.path
+   const listed = useMemo(() => {
+     if (!pinAdd) return []
+     const rows = workspaces.map(workspace => ({
+       id: workspace.workspaceId,
+       title: workspaceDisplayTitle(workspace.title, defaultWorkspaceName),
+       path: workspace.path,
++      host: browser?.workspaceLabel?.(workspace.path),
+     }))
+     const suffixes = distinguishingPathSuffixes(rows)
+-    return rows.map(row => ({ ...row, suffix: suffixes.get(row.id) }))
++    return rows.map(row => ({ ...row, path: row.host ?? row.path, suffix: row.host ?? suffixes.get(row.id) }))
+   }, [pinAdd, workspaces, defaultWorkspaceName])
+   const searchIndex = useMemo(() => open && showSearch
+     ? new TextSearchIndex(listed, ({ title, path }) => ({ fuzzy: [title], substring: [path] }))
+@@ -249,8 +261,13 @@ export function WorkspacePickFlow({
+       openDirectoryFlow()
+       return
+     }
++    if (hero && PrepareLocalVm && listed.some(row => row.id === id && !row.host)) {
++      onClose()
++      setPendingLocal(id as WorkspaceId)
++      return
++    }
+     onPick(id as WorkspaceId)
+-  }, [onPick, openDirectoryFlow])
++  }, [hero, PrepareLocalVm, listed, onClose, onPick, openDirectoryFlow])
+ 
+   return (
+     <>
+@@ -275,7 +292,13 @@ export function WorkspacePickFlow({
+         anchorRef={anchorRef ?? absentAnchor}
+       />
+       {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === 'pending' && <div className={css.menuStatus} role="status">{t('picker.loading')}</div>}
+-      {renderDirectoryFlow(flowOwner)}
++      {pendingLocal && PrepareLocalVm && <PrepareLocalVm onDone={ready => {
++        setPendingLocal(undefined)
++        if (ready) onPick(pendingLocal)
++      }} />}
++      {hero && WorkspaceHost
++        ? <WorkspaceHost path={selectedPath} onClick={openDirectoryFlow}>{renderDirectoryFlow(flowOwner)}</WorkspaceHost>
++        : renderDirectoryFlow(flowOwner)}
+       <Modal
+         open={errorOpen}
+         onClose={closeModal}
+@@ -310,9 +333,11 @@ type PickerSurfaceProps = Pick<
+ function surfaceFlow(
+   { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
+   renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
++  hero = false,
+ ): ReactElement {
+   return (
+     <WorkspacePickFlow
++      hero={hero}
+       t={t}
+       open={open}
+       anchorRef={anchorRef}
+@@ -335,7 +360,7 @@ function surfaceFlow(
+  */
+ export function WorkspacePicker(props: WorkspacePickerProps) {
+   const { renderSlot } = props
+-  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner))
++  return surfaceFlow(props, owner => renderSlot('conversation.hero.workspace.directoryFlow', owner), true)
+ }
+ 
+ /**
+diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
+index c064fb294c..56a0269939 100644
+--- a/packages/core/tools/src/json-schema.ts
++++ b/packages/core/tools/src/json-schema.ts
+@@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
++      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
+   } catch {
+     return false
+   }
+diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
+index 2ab0fe1f05..ae288ab16e 100644
+--- a/packages/deliverables/workspace-changes/src/index.ts
++++ b/packages/deliverables/workspace-changes/src/index.ts
+@@ -147,6 +147,9 @@ export function apply(ctx: Context, config: Config): void {
+   }
+   ctx.on('session/event', (session, event) => {
+     if (event.type === 'turn/start') {
++      // The browser's internal Chat directory is not an execution workspace.
++      const preset = ctx.get('agentPresets')?.presetForSession(session)
++      if (preset === 'chat' || session.header.cwd?.startsWith('/root/.dsh/ssh-workspaces/')) return
+       const original = eligible(session)
+       if (original !== undefined) recorderFor(session, original).start(event.data.turn)
+       return
+diff --git a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
+index a947062ec0..93d45583b0 100644
+--- a/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
++++ b/packages/experimental/client-ui-connectors/src/client/connectors-store.ts
+@@ -109,6 +109,6 @@ export class ConnectorsController {
+ }
+ 
+ function statusOf(bundle: BundleInfo | undefined): ConnectorStatus {
+-  if (bundle?.installed !== true) return 'missing'
++  if (bundle === undefined || (!bundle.installed && bundle.availability !== 'installation')) return 'missing'
+   return bundle.enabled ? 'enabled' : 'installed'
+ }
+diff --git a/packages/experimental/session-auto-resume/cordis.patch.yml b/packages/experimental/session-auto-resume/cordis.patch.yml
+index abb494a33e..2776c97844 100644
+--- a/packages/experimental/session-auto-resume/cordis.patch.yml
++++ b/packages/experimental/session-auto-resume/cordis.patch.yml
+@@ -1,6 +1,5 @@
+-# Optional startup resumption of the Sessions the previous Host process left in
+-# a Turn, with the recovery card in the Web overlay layer. Shipped profiles do
+-# not include this layer; the Config schema supplies every default.
++# Ask before sending any continuation, including after long-running browser sessions.
+ - insert:
+     - id: session-auto-resume
+       name: '@deepseek-ai/dsh-session-auto-resume'
++      config: { policy: ask, unsettledPolicy: ask }
+diff --git a/packages/experimental/session-auto-resume/locale/en.json b/packages/experimental/session-auto-resume/locale/en.json
+index a6c6fe2053..af477fa6f9 100644
+--- a/packages/experimental/session-auto-resume/locale/en.json
++++ b/packages/experimental/session-auto-resume/locale/en.json
+@@ -1,7 +1,7 @@
+ {
+   "meta": {
+     "title": "Session auto-resume",
+-    "description": "After a restart, continues the sessions whose agents were still working when the app quit. Each one starts a new turn, which uses model calls, so quitting does not stop the work. If the app quit soon after starting, a card at the top right first asks which ones to continue.",
++    "description": "When you reopen the app, choose which interrupted sessions to continue. Each continuation sends a new model request and may incur charges. Saved conversations are kept either way.",
+     "detail": "docs/DETAIL.md"
+   }
+ }
+diff --git a/packages/experimental/session-auto-resume/locale/zh.json b/packages/experimental/session-auto-resume/locale/zh.json
+index 367b091955..a1646cc636 100644
+--- a/packages/experimental/session-auto-resume/locale/zh.json
++++ b/packages/experimental/session-auto-resume/locale/zh.json
+@@ -1,7 +1,7 @@
+ {
+   "meta": {
+     "title": "会话续跑",
+-    "description": "重启后，继续退出前智能体仍在工作的会话。每个会话各开始一个新回合，会产生模型调用，因此退出并不会终止这些工作。如果上次启动后很快就退出，右上角会先弹出卡片，询问要继续哪些会话。",
++    "description": "重新打开应用时，询问是否继续中断的会话。继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。",
+     "detail": "docs/DETAIL.zh.md"
+   }
+ }
+diff --git a/packages/experimental/session-auto-resume/src/client/locales.ts b/packages/experimental/session-auto-resume/src/client/locales.ts
+index e9b13ef40f..1b3d7b5978 100644
+--- a/packages/experimental/session-auto-resume/src/client/locales.ts
++++ b/packages/experimental/session-auto-resume/src/client/locales.ts
+@@ -8,8 +8,8 @@ export const zh = {
+   'panel.label': '会话恢复',
+   'ask.heading.one': '{count} 个会话因重启中断',
+   'ask.heading.other': '{count} 个会话因重启中断',
+-  'ask.hint.settled': '继续时会告知模型发生过重启',
+-  'ask.hint.unsettled': '上次启动后很快就退出了，因此没有自动继续会话。请选择要继续的会话',
++  'ask.hint.settled': '继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。',
++  'ask.hint.unsettled': '继续会向模型发送新请求，可能产生费用。不继续也会保留已保存的对话。',
+   'ask.resume': '继续所选（{count}）',
+   'ask.selectAll': '全选',
+   'ask.bulkHint': '会话较多，只能全部继续或全部不继续',
+@@ -41,8 +41,8 @@ export const en = {
+   'panel.label': 'Session recovery',
+   'ask.heading.one': '{count} session was interrupted by a restart',
+   'ask.heading.other': '{count} sessions were interrupted by a restart',
+-  'ask.hint.settled': 'The model in each continued session is told about the restart.',
+-  'ask.hint.unsettled': 'The app quit soon after it last started, so sessions were not continued automatically. Choose which to continue.',
++  'ask.hint.settled': 'Continuing sends a new model request and may incur charges. Saved conversations are kept either way.',
++  'ask.hint.unsettled': 'Continuing sends a new model request and may incur charges. Saved conversations are kept either way.',
+   'ask.resume': 'Continue selected ({count})',
+   'ask.selectAll': 'Select all',
+   'ask.bulkHint': 'With this many sessions, you can only continue all or none.',
+diff --git a/packages/experimental/session-auto-resume/src/client/mount.ts b/packages/experimental/session-auto-resume/src/client/mount.ts
+index fa2d6d5ae5..c76cb76e20 100644
+--- a/packages/experimental/session-auto-resume/src/client/mount.ts
++++ b/packages/experimental/session-auto-resume/src/client/mount.ts
+@@ -62,6 +62,7 @@ function follow(ctx: Context): () => void {
+     decide: async (decision) => {
+       const result = await ctx.remote.sessionAutoResume.decide(decision)
+       if (!result.ok) ctx.logger.warn('session-auto-resume: decision failed; the card enables its controls again', result.error)
++      else if (decision.resume.length === 1) ctx.uiWorkspace.openSession(decision.resume[0]!)
+       return result.ok
+     },
+     openSession: (sessionId) => { ctx.uiWorkspace.openSession(sessionId) },
+diff --git a/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx b/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
+index 52bb296d2c..05cf3df5d1 100644
+--- a/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
++++ b/packages/experimental/session-auto-resume/tests/recovery-card.client.spec.tsx
+@@ -47,7 +47,7 @@ describe('decisions', () => {
+     const run = show(value)
+     expect(screen.getByRole('heading').textContent).toBe('2 sessions were interrupted by a restart')
+     expect(status()).toBe('2 sessions were interrupted by a restart')
+-    expect(screen.getByText('The app quit soon after it last started, so sessions were not continued automatically. Choose which to continue.')).not.toBeNull()
++    expect(screen.getByText(/new model request and may incur charges/)).not.toBeNull()
+     expect(checkbox('Select all').checked).toBe(true)
+     fireEvent.click(checkbox('Untitled session'))
+     expect(checkbox('Select all').checked).toBe(false)
+@@ -86,7 +86,7 @@ describe('decisions', () => {
+   it('omits Select all for a single Session and disables continuing when it is unchecked', () => {
+     show(view([item('a', 'awaiting-decision', { title: 'Alpha' })]))
+     expect(screen.getByRole('heading').textContent).toBe('1 session was interrupted by a restart')
+-    expect(screen.getByText('The model in each continued session is told about the restart.')).not.toBeNull()
++    expect(screen.getByText(/new model request and may incur charges/)).not.toBeNull()
+     expect(screen.queryByRole('checkbox', { name: 'Select all' })).toBeNull()
+     fireEvent.click(checkbox('Alpha'))
+     expect(button('Continue selected (0)').disabled).toBe(true)
+diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
+index da54248946..508b257bf2 100644
+--- a/packages/experimental/webworker-packer/src/pack.ts
++++ b/packages/experimental/webworker-packer/src/pack.ts
+@@ -104,12 +104,15 @@ export interface PackOptions {
+   readonly workspaces: ReadonlyMap<string, string>
+   /** Directory Node-style dependency resolution walks up from for the roster. */
+   readonly resolveFrom: string
++  /** Publish client package assets beside the page instead of embedding them in the worker image. */
++  readonly emitPageAsset?: (packageName: string, assetPath: string, bytes: Uint8Array) => void
+   /** Config trees to copy in beside the composition. */
+   readonly configTrees?: readonly ConfigTree[]
+   /** Empty directories to create; defaults to `home/`, `workspace/`, `tmp/`. */
+   readonly emptyDirectories?: readonly string[]
+   /** Patch rows written to {@link HOME_PATCH_PATH}, which the image's app-boot reads as the home layer. */
+   readonly homePatch?: readonly PatchOptions[]
++  readonly platformPatch?: readonly PatchOptions[]
+   /**
+    * Patch rows written to {@link profilePatchPath} for {@link profile}: the editable profile layer the image's app-boot
+    * reads after the bundle layers and before the home layer.
+@@ -572,8 +575,15 @@ function materialize(
+       // minus the workspace exclude table (no sources, no dist: the page
+       // serves its own assets).
+       const published = Array.isArray(manifest.files) ? publishedFilter(manifest.files) : undefined
+-      collectTree(directory, files, prefix, relativePath =>
+-        !workspaceExcluded(relativePath) && (published === undefined || published(relativePath)))
++      const exports = manifest.exports as Record<string, unknown> | undefined
++      collectTree(directory, files, prefix, relativePath => {
++        if (workspaceExcluded(relativePath) || (published !== undefined && !published(relativePath))) return false
++        if (options.emitPageAsset && exports?.['./assets/*'] === './lib/assets/*' && relativePath.startsWith('lib/assets/')) {
++          options.emitPageAsset(name, relativePath.slice('lib/assets/'.length), readFileSync(join(directory, relativePath)))
++          return false
++        }
++        return true
++      })
+     } else {
+       collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
+     }
+@@ -722,6 +732,9 @@ export function packVfsImage(options: PackOptions): PackResult {
+     }
+     files[`node_modules/${installation.name}/package.json`] = readFileSync(installation.manifest)
+   }
++  if (options.platformPatch !== undefined) {
++    files['config/browser-platform.patch.yml'] = encoder.encode(stringifyEntryYaml(options.platformPatch))
++  }
+   if (options.homePatch !== undefined && options.homePatch.length > 0) {
+     files[HOME_PATCH_PATH] = encoder.encode(stringifyEntryYaml(options.homePatch))
+   }
+diff --git a/packages/experimental/webworker-runtime/src/index.ts b/packages/experimental/webworker-runtime/src/index.ts
+index 788120c22d..b0d760d608 100644
+--- a/packages/experimental/webworker-runtime/src/index.ts
++++ b/packages/experimental/webworker-runtime/src/index.ts
+@@ -51,5 +51,6 @@ export { packTar, parseTar, type TarEntry } from './storage/tar.ts'
+ export { requireActiveVfs, setActiveVfs } from './storage/active.ts'
+ export {
+   type VfsDeferredArchive, type VfsDeferredFile, type VfsDir, type VfsDirent, type VfsEncoding, type VfsError,
+-  type VfsFileHandle, type VfsReadOptions, type VfsStats, type VfsWriteOptions,
++  type VfsFileHandle, type VfsMutation, type VfsMutationListener, type VfsMutationSink,
++  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
+ } from './storage/types.ts'
+diff --git a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
+index ceb97b10e5..d31017b713 100644
+--- a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
++++ b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
+@@ -6,16 +6,17 @@
+  * package metadata through.
+  *
+  * Resolution is a narrowed Node `require` algorithm: `exports` walk with a
+- * fixed condition order, extension probing, and one cache keyed by resolved
+- * absolute path. Module bodies are wrapped as the image holds them: lowering is
+- * the packer's job, so nothing here parses JavaScript.
++ * fixed condition order, extension probing, and caches keyed by resolved
++ * absolute path. The packer lowers image modules. Writable profile modules
++ * are lowered at first use and expose their import graph for profile HMR.
+  * @module @deepseek-ai/dsh-experimental-webworker-runtime/src/module-system/module-loader
+  */
+ import { createAlsRuntime, type AlsCausality, type AlsRuntime } from '../polyfill/async-context/als-runtime.ts'
+ import { createCascadedLoader, type CascadedLoader } from '../node/internal_modules/esm-loader.ts'
+ import { dirname, fileUrlToPath, isAbsolute, join, pathToFileUrl, resolve as resolvePath } from './posix-path.ts'
+ import { WRAPPER_PARAMS } from '../image-layout.ts'
+-import type { MemoryVfs } from '../storage/memory.ts'
++import type { Vfs } from '../storage/types.ts'
++import { lowerModuleSource } from '../compile/transform.ts'
+ 
+ /** Condition keys honoured in `exports`, in order; `node` is deliberately absent. */
+ export const DEFAULT_CONDITIONS = ['browser', 'require', 'import', 'default'] as const
+@@ -55,7 +56,10 @@ export interface WorkerInternalResolution {
+ }
+ 
+ interface ModuleRecord {
+-  readonly module: { exports: unknown }
++  readonly filename: string
++  readonly children: ModuleRecord[]
++  exports: unknown
++  loaded: boolean
+ }
+ 
+ /** Resolution helpers carried by a Worker-backed CommonJS require. */
+@@ -78,12 +82,16 @@ export interface WorkerRequireResolve {
+ export interface WorkerRequire {
+   (specifier: string): unknown
+   readonly resolve: WorkerRequireResolve
++  /** Mutable modules only. A profile reload must never evict a shared image dependency. */
++  readonly cache: Record<string, ModuleRecord>
+ }
+ 
+ /** Construction inputs for {@link WorkerModuleLoader}. */
+ export interface WorkerModuleLoaderOptions {
+   /** Filesystem holding package metadata and module sources. */
+-  readonly vfs: MemoryVfs
++  readonly vfs: Vfs
++  /** Writable profile whose local bundles sit beside the image packages. */
++  readonly profileDir?: string
+   /** Virtual root whose `node_modules` bare specifiers resolve against. */
+   readonly root?: string
+   /**
+@@ -113,13 +121,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
+ 
+ /** Loader for one VFS mount; construct once per worker. */
+ export class WorkerModuleLoader {
+-  private readonly vfs: MemoryVfs
++  private readonly vfs: Vfs
++  private readonly profileDir: string | undefined
+   private readonly root: string
+   private readonly staticModules: ReadonlyMap<string, StaticModuleFactory>
+   private readonly staticPrefixes: ReadonlyArray<readonly [string, StaticModuleFactory]>
+   private readonly conditions: ReadonlySet<string>
+   private readonly als: AlsRuntime
+-  private readonly modules = new Map<string, ModuleRecord>()
++  private readonly packedModules: Record<string, ModuleRecord> = Object.create(null)
++  private readonly modules: Record<string, ModuleRecord> = Object.create(null)
+   private readonly manifests = new Map<string, PackageManifest>()
+   private readonly stack: string[] = []
+   private cascaded: CascadedLoader | undefined
+@@ -138,6 +148,7 @@ export class WorkerModuleLoader {
+ 
+   constructor(options: WorkerModuleLoaderOptions) {
+     this.vfs = options.vfs
++    this.profileDir = options.profileDir
+     this.root = options.root ?? '/dsh'
+     // A Map, not the record itself: a specifier that names an Object prototype
+     // member must miss the table the way any other unregistered name does.
+@@ -206,7 +217,7 @@ export class WorkerModuleLoader {
+     }
+     if (!isRecord(parsed)) this.fail(`${path} does not hold an object`)
+     const manifest = parsed as PackageManifest
+-    this.manifests.set(directory, manifest)
++    if (directory.startsWith(this.root + '/')) this.manifests.set(directory, manifest)
+     return manifest
+   }
+ 
+@@ -290,6 +301,14 @@ export class WorkerModuleLoader {
+     return this.staticModules.get(`node:${specifier}`)
+   }
+ 
++  private modulePaths(from: string): string[] {
++    const paths = [join(this.root, 'node_modules')]
++    if (this.profileDir && (from === this.profileDir || from.startsWith(this.profileDir + '/'))) {
++      paths.push(join(this.profileDir, 'node_modules'))
++    }
++    return paths
++  }
++
+   /**
+    * Resolve a specifier the way the module that requested it would.
+    * @param specifier - Bare name, relative path, absolute path, or file URL.
+@@ -314,9 +333,10 @@ export class WorkerModuleLoader {
+     const segments = specifier.split('/')
+     const packageName = specifier.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0] ?? specifier
+     const rest = specifier.slice(packageName.length).replace(/^\//, '')
+-    const packageDirectory = join(this.root, 'node_modules', packageName)
+-    if (!this.vfs.existsSync(join(packageDirectory, 'package.json'))) {
+-      return this.fail(`cannot resolve "${specifier}": ${packageDirectory}/package.json is not in the image`, 'MODULE_NOT_FOUND')
++    const packageDirectory = this.modulePaths(fromDirectory).map(path => join(path, packageName))
++      .find(dir => this.vfs.existsSync(join(dir, 'package.json')))
++    if (!packageDirectory) {
++      return this.fail(`cannot resolve "${specifier}": ${join(this.root, 'node_modules', packageName)}/package.json is not in the image`, 'MODULE_NOT_FOUND')
+     }
+     const manifest = this.manifestOf(packageDirectory)
+     const subpath = rest === '' ? '.' : `./${rest}`
+@@ -343,25 +363,28 @@ export class WorkerModuleLoader {
+   load(resolution: Resolution): unknown {
+     if (resolution.kind === 'static') return resolution.factory()
+     const path = resolution.path
+-    const cached = this.modules.get(path)
+-    if (cached !== undefined) return cached.module.exports
++    const packed = path.startsWith(this.root + '/')
++    const cache = packed ? this.packedModules : this.modules
++    const cached = cache[path]
++    if (cached !== undefined) return cached.exports
++    const record: ModuleRecord = { filename: path, children: [], exports: {}, loaded: false }
+     if (path.endsWith('.json')) {
+-      const parsed: unknown = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
+-      this.modules.set(path, { module: { exports: parsed } })
+-      return parsed
++      record.exports = JSON.parse(this.vfs.readFileSync(path, 'utf8') as string)
++      record.loaded = true
++      cache[path] = record
++      return record.exports
+     }
+-    const exports: Record<string, unknown> = {}
+-    const record: ModuleRecord = { module: { exports } }
+-    this.modules.set(path, record)
++    cache[path] = record
+     this.stack.push(path)
+     try {
+       const source = this.vfs.readFileSync(path, 'utf8') as string
+-      const factory = this.compile(source, path)
++      const code = packed ? source : lowerModuleSource({ filename: path, source }).code
++      const factory = this.compile(code, path)
+       const directory = dirname(path)
+       factory(
+-        record.module.exports,
+-        this.requireFrom(directory),
+-        record.module,
++        record.exports,
++        this.requireFrom(directory, packed ? undefined : record),
++        record,
+         path,
+         directory,
+         {
+@@ -376,9 +399,10 @@ export class WorkerModuleLoader {
+         },
+         this.als,
+       )
+-      return record.module.exports
++      record.loaded = true
++      return record.exports
+     } catch (reason) {
+-      this.modules.delete(path)
++      delete cache[path]
+       throw reason
+     } finally {
+       this.stack.pop()
+@@ -386,12 +410,8 @@ export class WorkerModuleLoader {
+   }
+ 
+   /**
+-   * Compile a body the image already lowered.
+-   *
+-   * Module syntax reaching here means the image was packed by something other
+-   * than the packer, or its collector missed the entry. The worker carries no
+-   * transform to recover with, so it names the image as the thing to rebuild.
+-   * @param code - Module body as the image holds it.
++   * Compile a lowered module body.
++   * @param code - CommonJS module body.
+    * @param path - Resolved VFS path.
+    * @returns The wrapper factory.
+    */
+@@ -414,10 +434,19 @@ export class WorkerModuleLoader {
+   /**
+    * Build a `require` bound to a directory.
+    * @param fromDirectory - Directory relative specifiers resolve against.
++   * @param parent - Writable module that needs dependency tracking for HMR.
+    * @returns Callable require with `resolve`.
+    */
+-  requireFrom(fromDirectory: string): WorkerRequire {
+-    const require = (specifier: string): unknown => this.load(this.resolve(specifier, fromDirectory))
++  requireFrom(fromDirectory: string, parent?: ModuleRecord): WorkerRequire {
++    const require = (specifier: string): unknown => {
++      const resolution = this.resolve(specifier, fromDirectory)
++      const value = this.load(resolution)
++      if (parent && resolution.kind === 'file') {
++        const child = this.modules[resolution.path]
++        if (child && !parent.children.includes(child)) parent.children.push(child)
++      }
++      return value
++    }
+     const resolve = ((specifier: string): string => {
+       const resolution = this.resolve(specifier, fromDirectory)
+       if (resolution.kind === 'static') {
+@@ -428,9 +457,9 @@ export class WorkerModuleLoader {
+     resolve.paths = (specifier: string): string[] | null => {
+       if (this.staticModule(specifier) !== undefined || specifier.startsWith('node:')) return null
+       if (specifier.startsWith('.')) return [resolvePath(fromDirectory, '.')]
+-      return [join(this.root, 'node_modules')]
++      return this.modulePaths(fromDirectory)
+     }
+-    return Object.assign(require, { resolve })
++    return Object.assign(require, { resolve, cache: this.modules })
+   }
+ 
+   /**
+@@ -447,7 +476,7 @@ export class WorkerModuleLoader {
+    * @returns How many module bodies it has run.
+    */
+   usage(): { modules: number } {
+-    return { modules: this.modules.size }
++    return { modules: Object.keys(this.packedModules).length + Object.keys(this.modules).length }
+   }
+ }
+ 
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
+index 32ebdbfbe6..43e2be06c7 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/crypto.ts
+@@ -10,9 +10,7 @@ import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
+ import { Buffer } from 'buffer'
+ import { notAvailableError } from '../../notImplementedFail.ts'
+ 
+-type Hasher = (input: Uint8Array) => Uint8Array
+-
+-const HASHERS: Record<string, Hasher> = {
++const HASHERS: Partial<Record<string, typeof sha1 | typeof sha256 | typeof sha512>> = {
+   sha1,
+   sha256,
+   sha512,
+@@ -39,11 +37,12 @@ export interface Hash {
+  * @returns the streaming hash face.
+  */
+ export function createHash(algorithm: string): Hash {
+-  const hasher = HASHERS[algorithm.toLowerCase().replace('-', '')]
++  const name = algorithm.toLowerCase().replace('-', '')
++  const hasher = Object.hasOwn(HASHERS, name) ? HASHERS[name] : undefined
+   if (hasher === undefined) {
+     throw new Error(`web-preview: node:crypto.createHash("${algorithm}") is not available in the worker host`)
+   }
+-  return streamingDigest(hasher)
++  return streamingDigest(hasher.create())
+ }
+ 
+ /**
+@@ -57,26 +56,17 @@ export function createHmac(algorithm: string, key: string | Uint8Array): Hash {
+   if (algorithm.toLowerCase() !== 'sha256') {
+     throw notAvailableError('node:crypto', `createHmac(${JSON.stringify(algorithm)})`)
+   }
+-  const secret = Buffer.from(toBytes(key))
+-  return streamingDigest(data => hmac(sha256, secret, data))
++  return streamingDigest(hmac.create(sha256, toBytes(key)))
+ }
+ 
+-function streamingDigest(hasher: Hasher): Hash {
+-  const chunks: Uint8Array[] = []
++function streamingDigest(state: { update(data: Uint8Array): unknown; digest(): Uint8Array }): Hash {
+   const hash: Hash = {
+     update(data) {
+-      chunks.push(toBytes(data))
++      state.update(toBytes(data))
+       return hash
+     },
+     digest(encoding?: 'hex' | 'base64') {
+-      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+-      const joined = new Uint8Array(total)
+-      let at = 0
+-      for (const chunk of chunks) {
+-        joined.set(chunk, at)
+-        at += chunk.byteLength
+-      }
+-      const digest = Buffer.from(hasher(joined))
++      const digest = Buffer.from(state.digest())
+       return (encoding === undefined ? digest : digest.toString(encoding)) as Buffer & string
+     },
+   }
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
+index 60230e2651..e5fe14fa7d 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
+@@ -150,7 +150,26 @@ export const __esModule = true
+  * statics (`once`, `on`, `getEventListeners`, `errorMonitor`) that no worker
+  * caller registers through.
+  */
+-type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter'>> & Record<'EventEmitter', unknown>
++type NodeFace = Partial<Omit<typeof import('node:events'), 'EventEmitter' | 'once'>> & Record<'EventEmitter' | 'once', unknown>
++
++/** Wait for the named event or reject on error/cancellation. */
++export function once(emitter: Pick<EventEmitter, 'on' | 'off'>, event: string, options?: { signal?: AbortSignal }): Promise<unknown[]> {
++  const signal = options?.signal
++  return new Promise((resolve, reject) => {
++    const cleanup = (): void => {
++      emitter.off(event, ready)
++      emitter.off('error', failed)
++      signal?.removeEventListener('abort', aborted)
++    }
++    const ready = (...args: unknown[]): void => { cleanup(); resolve(args) }
++    const failed = (error: unknown): void => { cleanup(); reject(error) }
++    const aborted = (): void => { failed(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError')) }
++    if (signal?.aborted) { aborted(); return }
++    emitter.on(event, ready)
++    if (event !== 'error') emitter.on('error', failed)
++    signal?.addEventListener('abort', aborted, { once: true })
++  })
++}
+ 
+ /** CommonJS default export: the members `require()` hands a caller of this module. */
+-export default { EventEmitter } satisfies NodeFace
++export default { EventEmitter, once } satisfies NodeFace
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
+index 1bf8ed270b..3218959590 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
+@@ -18,6 +18,13 @@ import {
+ 
+ const vfs = (): Vfs => requireActiveVfs()
+ 
++async function prepared<T>(path: string, flags: string, operation: () => T): Promise<T> {
++  const store = vfs()
++  if (store.prepare !== undefined) return await store.prepare(path, flags, operation)
++  await store.whenReadable(path)
++  return operation()
++}
++
+ export { FSWatcher, StatWatcher, unwatchFile, watch, watchFile }
+ 
+ type PathArg = string | URL | Uint8Array
+@@ -51,18 +58,18 @@ export class Dirent {
+   readonly name: string
+   /** Directory this entry was listed from. */
+   readonly parentPath: string
+-  private readonly file: boolean
++  private readonly kind: 'file' | 'dir' | 'symlink'
+ 
+   /**
+    * Build one directory entry.
+    * @param name - entry name.
+    * @param parentPath - directory holding it.
+-   * @param file - whether the entry is a regular file.
++   * @param kind - entry kind.
+    */
+-  constructor(name: string, parentPath: string, file: boolean) {
++  constructor(name: string, parentPath: string, kind: 'file' | 'dir' | 'symlink') {
+     this.name = name
+     this.parentPath = parentPath
+-    this.file = file
++    this.kind = kind
+   }
+ 
+   /**
+@@ -70,7 +77,7 @@ export class Dirent {
+    * @returns Whether the entry is a regular file.
+    */
+   isFile(): boolean {
+-    return this.file
++    return this.kind === 'file'
+   }
+ 
+   /**
+@@ -78,15 +85,14 @@ export class Dirent {
+    * @returns Whether the entry is a directory.
+    */
+   isDirectory(): boolean {
+-    return !this.file
++    return this.kind === 'dir'
+   }
+ 
+   /**
+-   * Symlink test, answered from the image's own shape.
+-   * @returns False — the image is materialized without symlinks.
++   * @returns Whether the entry is a symbolic link.
+    */
+   isSymbolicLink(): boolean {
+-    return false
++    return this.kind === 'symlink'
+   }
+ }
+ 
+@@ -199,11 +205,11 @@ export function chmodSync(path: PathArg, mode: number | string): void {
+  * @returns the stats, in the plain or BigInt shape.
+  */
+ export function lstatSync(path: PathArg, options?: VfsStatOptions): VfsStats | VfsBigIntStats {
+-  return statSync(path, options)
++  return vfs().lstatSync?.(asPath(path), options) ?? statSync(path, options)
+ }
+ 
+ /**
+- * Read link stats through Node's callback form; this symlink-free VFS delegates to stat.
++ * Read link stats through Node's callback form.
+  * @param path - Path to stat.
+  * @param optionsOrCallback - Stat options or the completion callback.
+  * @param maybeCallback - Completion callback when options are present.
+@@ -213,7 +219,14 @@ export function lstat(
+   optionsOrCallback: VfsStatOptions | ((error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void),
+   maybeCallback?: (error: NodeJS.ErrnoException | null, stats?: VfsStats | VfsBigIntStats) => void,
+ ): void {
+-  stat(path, optionsOrCallback, maybeCallback)
++  const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
++  const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback
++  queueMicrotask(() => {
++    let result: VfsStats | VfsBigIntStats
++    try { result = lstatSync(path, options) }
++    catch (error) { callback(error as NodeJS.ErrnoException); return }
++    callback(null, result)
++  })
+ }
+ 
+ /**
+@@ -255,9 +268,25 @@ export function readdirSync(
+   options?: { withFileTypes?: boolean } | BufferEncoding | null,
+ ): string[] | Dirent[] {
+   const target = asPath(path)
+-  const names = vfs().readdirSync(target)
+-  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return names
+-  return names.map(name => new Dirent(name, target, vfs().statSync(`${target}/${name}`).isFile()))
++  if (typeof options !== 'object' || options === null || options.withFileTypes !== true) return vfs().readdirSync(target)
++  const entries = vfs().readdirSync(target, { withFileTypes: true }) as import('../../../storage/types.ts').VfsDirent[]
++  return entries.map(entry => new Dirent(entry.name, target, entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'dir' : 'file'))
++}
++
++function unsupportedLink(path: string): never {
++  throw Object.assign(new Error(`EOPNOTSUPP: '${path}'`), { code: 'EOPNOTSUPP', path })
++}
++
++export function readlinkSync(path: PathArg): string {
++  const target = asPath(path)
++  return vfs().readlinkSync?.(target) ?? unsupportedLink(target)
++}
++
++export function symlinkSync(target: PathArg, path: PathArg): void {
++  const store = vfs()
++  const name = asPath(path)
++  if (!store.symlinkSync) unsupportedLink(name)
++  store.symlinkSync(asPath(target), name)
+ }
+ 
+ /**
+@@ -398,7 +427,9 @@ export function writeSync(fd: number, data: string | Uint8Array): number {
+  * @param fd - descriptor.
+  */
+ export function closeSync(fd: number): void {
+-  if (!openFiles.delete(fd)) fileOf(fd, 'close')
++  const { file } = fileOf(fd, 'close')
++  openFiles.delete(fd)
++  file.close?.()
+ }
+ 
+ /**
+@@ -427,6 +458,7 @@ export interface FileHandle {
+   sync(): Promise<void>
+   datasync(): Promise<void>
+   close(): Promise<void>
++  [Symbol.asyncDispose](): Promise<void>
+ }
+ 
+ /**
+@@ -479,10 +511,14 @@ export function openHandleSync(path: PathArg, flags = 'r', mode?: number): FileH
+     },
+     sync: async () => { await vfs().flush() },
+     datasync: async () => { await vfs().flush() },
++    [Symbol.asyncDispose]() { return this.close() },
+     close: async () => {
+       if (closed) return
+       closed = true
+-      if (fd !== -1) closeSync(fd)
++      if (fd === -1) return
++      const { file } = descriptor('close')
++      closeSync(fd)
++      if (file.writable && file.close !== undefined) await vfs().flush()
+     },
+   }
+ }
+@@ -616,16 +652,9 @@ export class ReadStream extends Readable {
+       callback(abortError(this.signal.reason))
+       return
+     }
+-    // A file a lazy archive supplies opens once its archive arrived.
+-    const arrival = vfs().whenReadable(this.path)
+-    if (arrival === undefined) {
++    void prepared(this.path, this.flags, () => {
+       openReadDescriptor(this, this.path, this.flags, callback)
+-      return
+-    }
+-    arrival.then(
+-      () => { openReadDescriptor(this, this.path, this.flags, callback) },
+-      (error: unknown) => { callback(error as Error) },
+-    )
++    }).catch((error: unknown) => { callback(error as Error) })
+   }
+ 
+   override _read(size: number): void {
+@@ -707,19 +736,15 @@ export class WriteStream extends Writable {
+       callback(abortError(this.signal.reason))
+       return
+     }
+-    let fd: number
+-    try {
+-      fd = openSync(this.path, this.flags, this.mode)
+-    } catch (error) {
+-      callback(error as Error)
+-      return
+-    }
+-    this.fd = fd
+-    if (this.start !== undefined) fileOf(fd, 'write').position = this.start
+-    this.pending = false
+-    callback()
+-    this.emit('open', fd)
+-    this.emit('ready')
++    void prepared(this.path, this.flags, () => {
++      const fd = openSync(this.path, this.flags, this.mode)
++      this.fd = fd
++      if (this.start !== undefined) fileOf(fd, 'write').position = this.start
++      this.pending = false
++      callback()
++      this.emit('open', fd)
++      this.emit('ready')
++    }).catch((error: unknown) => { callback(error as Error) })
+   }
+ 
+   override _write(
+@@ -810,8 +835,7 @@ export function opendirSync(path: PathArg): Dir {
+  */
+ export const promises = {
+   readFile: async (path: PathArg, options?: EncodingOption): Promise<Buffer | string> => {
+-    await vfs().whenReadable(asPath(path))
+-    return readFileSync(path, options)
++    return await prepared(asPath(path), 'r', () => readFileSync(path, options))
+   },
+   writeFile: async (
+     path: PathArg,
+@@ -820,15 +844,19 @@ export const promises = {
+   ): Promise<void> => {
+     const flag = typeof options === 'object' && options !== null ? options.flag : undefined
+     const mode = typeof options === 'object' && options !== null ? options.mode : undefined
+-    if (flag !== undefined && flag.includes('x') && existsSync(path)) {
+-      const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
+-      error.code = 'EEXIST'
+-      throw error
+-    }
+-    if (flag !== undefined && flag.startsWith('a')) appendFileSync(path, data)
+-    else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
++    await prepared(asPath(path), flag ?? 'w', () => {
++      if (flag !== undefined && flag.includes('x') && existsSync(path)) {
++        const error = new Error(`EEXIST: file already exists, open '${asPath(path)}'`) as Error & { code: string }
++        error.code = 'EEXIST'
++        throw error
++      }
++      if (flag?.startsWith('a')) appendFileSync(path, data)
++      else writeFileSync(path, data, { ...flag === undefined ? {} : { flag }, ...mode === undefined ? {} : { mode } })
++    })
++  },
++  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => {
++    await prepared(asPath(path), 'a', () => appendFileSync(path, data))
+   },
+-  appendFile: async (path: PathArg, data: string | Uint8Array): Promise<void> => { appendFileSync(path, data) },
+   mkdir: async (path: PathArg, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined> => mkdirSync(path, options),
+   mkdtemp: async (prefix: string): Promise<string> => mkdtempSync(prefix),
+   readdir: async (
+@@ -838,11 +866,36 @@ export const promises = {
+   stat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => statSync(path, options),
+   lstat: async (path: PathArg, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats> => lstatSync(path, options),
+   realpath: async (path: PathArg): Promise<string> => realpathSync(path),
++  readlink: async (path: PathArg): Promise<string> => readlinkSync(path),
++  symlink: async (target: PathArg, path: PathArg): Promise<void> => { symlinkSync(target, path) },
+   rm: async (path: PathArg, options?: { recursive?: boolean; force?: boolean }): Promise<void> => { rmSync(path, options) },
+   unlink: async (path: PathArg): Promise<void> => { unlinkSync(path) },
+   rename: async (from: PathArg, to: PathArg): Promise<void> => { renameSync(from, to) },
+   access: async (path: PathArg): Promise<void> => { accessSync(path) },
+   chmod: async (path: PathArg, mode: number | string): Promise<void> => { chmodSync(path, mode) },
++  copyFile: async (from: PathArg, to: PathArg, mode = 0): Promise<void> => {
++    const source = await promises.open(from)
++    try {
++      const stat = await source.stat({ bigint: true }) as VfsBigIntStats
++      if (!(mode & constants.COPYFILE_EXCL)) {
++        try {
++          const existing = statSync(to, { bigint: true }) as VfsBigIntStats
++          if (stat.dev === existing.dev && stat.ino === existing.ino) return
++        } catch (error) {
++          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
++        }
++      }
++      const target = await promises.open(to, mode & constants.COPYFILE_EXCL ? 'wx' : 'w', Number(stat.mode) & 0o777)
++      try {
++        const block = new Uint8Array(64 * 1024)
++        for (;;) {
++          const { bytesRead } = await source.read(block)
++          if (bytesRead === 0) break
++          await target.write(block.subarray(0, bytesRead))
++        }
++      } finally { await target.close() }
++    } finally { await source.close() }
++  },
+   cp: async (from: PathArg, to: PathArg): Promise<void> => {
+     const source = asPath(from)
+     const target = asPath(to)
+@@ -852,18 +905,16 @@ export const promises = {
+       return
+     }
+     mkdirSync(dirname(target), { recursive: true })
+-    await vfs().whenReadable(source)
+-    writeFileSync(target, bytesOf(source))
++    await promises.copyFile(source, target)
+   },
+   // The VFS keeps both names attached to one file identity until either name is removed.
+   link: async (from: PathArg, to: PathArg): Promise<void> => { linkSync(from, to) },
+-  open: async (path: PathArg, flags?: string, mode?: number): Promise<FileHandle> => {
+-    await vfs().whenReadable(asPath(path))
+-    return openHandleSync(path, flags, mode)
++  open: async (path: PathArg, flags = 'r', mode?: number): Promise<FileHandle> => {
++    return await prepared(asPath(path), flags, () => openHandleSync(path, flags, mode))
+   },
+   opendir: async (path: PathArg): Promise<Dir> => opendirSync(path),
+   truncate: async (path: PathArg, length = 0): Promise<void> => {
+-    vfs().truncateSync(asPath(path), length)
++    await prepared(asPath(path), 'r+', () => vfs().truncateSync(asPath(path), length))
+   },
+   watch: watchAsync,
+   constants,
+@@ -885,6 +936,7 @@ type OwnSignature =
+   | 'constants' | 'promises' | 'Dirent' | 'FSWatcher' | 'StatWatcher' | 'ReadStream' | 'WriteStream'
+   | 'readFileSync' | 'writeFileSync' | 'appendFileSync' | 'statSync' | 'lstatSync' | 'realpathSync' | 'realpath'
+   | 'readdirSync' | 'mkdirSync' | 'mkdtempSync' | 'rmSync' | 'opendirSync'
++  | 'readlinkSync' | 'symlinkSync'
+   | 'openSync' | 'readSync' | 'writeSync' | 'stat' | 'lstat' | 'watch' | 'watchFile' | 'unwatchFile'
+   | 'createReadStream' | 'createWriteStream'
+ 
+@@ -899,7 +951,7 @@ type NodeFace = Partial<Omit<typeof import('node:fs'), OwnSignature>>
+ /** CommonJS default export: the members `require()` hands a caller of this module. */
+ export default {
+   constants, promises, Dirent, FSWatcher, StatWatcher, ReadStream, WriteStream,
+-  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync,
++  readFileSync, writeFileSync, appendFileSync, existsSync, statSync, stat, lstatSync, lstat, realpathSync, realpath, chmodSync, readlinkSync, symlinkSync,
+   readdirSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, renameSync, accessSync, opendirSync,
+   openHandleSync, linkSync,
+   openSync, readSync, writeSync, closeSync, watch, watchFile, unwatchFile,
+diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
+index c83ca26b6d..4798391263 100644
+--- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
++++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs/promises.ts
+@@ -9,7 +9,7 @@ import { Dirent, promises } from '../fs.ts'
+ /** The promise members of the VFS bridge, as `node:fs/promises` names them. */
+ export const {
+   readFile, writeFile, appendFile, mkdir, mkdtemp, readdir, stat, lstat, realpath, rm, unlink,
+-  rename, access, chmod, cp, link, open, opendir, truncate, watch, constants,
++  readlink, symlink, rename, access, chmod, cp, copyFile, link, open, opendir, truncate, watch, constants,
+ } = promises
+ 
+ export { Dirent }
+diff --git a/packages/experimental/webworker-runtime/src/storage/types.ts b/packages/experimental/webworker-runtime/src/storage/types.ts
+index 4853b49473..aeaeaaa961 100644
+--- a/packages/experimental/webworker-runtime/src/storage/types.ts
++++ b/packages/experimental/webworker-runtime/src/storage/types.ts
+@@ -165,6 +165,8 @@ export interface VfsOpenFile {
+    * @returns Current file metadata, including device and inode identity.
+    */
+   statBigInt(): VfsBigIntStats
++  /** Release resources held by this descriptor. */
++  close?(): void
+ }
+ 
+ /**
+@@ -180,7 +182,7 @@ export type VfsMutation =
+   | {
+     readonly kind: 'write'
+     readonly path: string
+-    readonly bytes: Uint8Array
++    readonly bytes?: Uint8Array
+     readonly mode: number
+     readonly entryChanged: boolean
+     readonly appendedFrom?: number
+@@ -249,6 +251,8 @@ export interface Vfs {
+     stat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
+     lstat(path: string, options?: VfsStatOptions): Promise<VfsStats | VfsBigIntStats>
+     realpath(path: string): Promise<string>
++    readlink?(path: string): Promise<string>
++    symlink?(target: string, path: string): Promise<void>
+     rename(from: string, to: string): Promise<void>
+     unlink(path: string): Promise<void>
+     rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+@@ -265,6 +269,9 @@ export interface Vfs {
+   statSync(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
+   readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] & VfsDirent[]
+   realpathSync(path: string): string
++  lstatSync?(path: string, options?: VfsStatOptions): VfsStats | VfsBigIntStats
++  readlinkSync?(path: string): string
++  symlinkSync?(target: string, path: string): void
+   mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined
+   writeFileSync(path: string, data: string | Uint8Array, options?: VfsWriteOptions): void
+   appendFileSync(path: string, data: string | Uint8Array): void
+@@ -284,6 +291,8 @@ export interface Vfs {
+   subscribe(listener: VfsMutationListener): () => void
+   /** Settle the attached durable mutation sink, if any. */
+   flush(): Promise<void>
++  /** Prepare an asynchronous caller's content I/O and hold resources through the operation. */
++  prepare?<T>(path: string, flags: string | number, operation: () => T): Promise<T>
+   /**
+    * Fetch the lazy archive that supplies a registered path.
+    * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
+diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
+index a3915f0d40..55f2ac18f0 100644
+--- a/packages/experimental/webworker-runtime/src/worker-host.ts
++++ b/packages/experimental/webworker-runtime/src/worker-host.ts
+@@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
+ import { TunnelServer, type TunnelPort } from './transport/tunnel.ts'
+ import { inflateImage, inflateImageStream } from './storage/image-gzip.ts'
+ import { loadVfsImage, loadVfsOverlay, MemoryVfs } from './storage/memory.ts'
++import type { Vfs } from './storage/types.ts'
+ import { setActiveVfs } from './storage/active.ts'
+ import { setTextViewer } from './shell/process/xdg-open.ts'
+ import { packPackageAssets } from './package-assets.ts'
+@@ -70,6 +71,7 @@ export interface LogExporter {
+ export interface HostContext {
+   logger: { exporter(exporter: LogExporter): unknown }
+   get(service: string): unknown
++  effect(setup: () => () => void, label: string): unknown
+   provide(name: string, value: unknown): void
+   plugin(plugin: unknown, config?: unknown): Promise<unknown>
+   fiber: { dispose(): Promise<void> }
+@@ -93,6 +95,8 @@ export interface WorkerHostOptions {
+   readonly requestListener: () => Promise<RequestListener>
+   /** Image bytes, or the URL the worker fetches them from. */
+   readonly image: Uint8Array | string
++  /** Optional pass-through transform for observing the compressed base image. */
++  readonly imageStream?: TransformStream<Uint8Array, Uint8Array>
+   /** Ordered data overlays applied after the base image and before boot. */
+   readonly overlays?: readonly (Uint8Array | string)[]
+   /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
+@@ -124,6 +128,12 @@ export interface WorkerHostOptions {
+   readonly unaryApiLane?: 'route' | 'direct'
+   /** Channel back to the page; defaults to the worker global scope. */
+   readonly channel?: TunnelPort
++  /** Virtual harness home; defaults to `<root>/home`. */
++  readonly home?: string
++  /** Expose a filesystem that also contains the mounted runtime image. */
++  readonly createVfs?: (image: MemoryVfs) => Vfs
++  /** Profile patches under the installed runtime root, applied after user patches. */
++  readonly profileOverlayPaths?: readonly string[]
+ }
+ 
+ /** The assembled worker host. */
+@@ -138,9 +148,11 @@ export interface WorkerHost {
+   /** Dispose the tree; the tunnel keeps refusing afterwards. */
+   stop(): Promise<void>
+   /** Filesystem the tree reads, once {@link WorkerHost.start} mounted it. */
+-  readonly vfs: MemoryVfs | undefined
++  readonly vfs: Vfs | undefined
+   /** Module loader behind the Cordis module seam. */
+   readonly modules: WorkerModuleLoader | undefined
++  /** Root context for integrations owned by the running tree. */
++  readonly context: HostContext | undefined
+ }
+ 
+ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+@@ -153,14 +165,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+   return { postMessage: (message, transfer) => { post(message, transfer) } }
+ }
+ 
+-async function readImage(image: Uint8Array | string): Promise<Uint8Array> {
++async function readImage(image: Uint8Array | string, stream?: TransformStream<Uint8Array, Uint8Array>): Promise<Uint8Array> {
+   if (typeof image !== 'string') return await inflateImage(image, 'the image bytes given to createWorkerHost')
+   const response = await fetch(image)
+   if (!response.ok) throw new Error(`webworker host: image fetch failed with ${String(response.status)} for ${image}`)
+   if (response.body === null) throw new Error(`webworker host: image response for ${image} carried no body`)
+   // Inflated off the response stream: the archive is built while the rest of the
+   // image is still arriving.
+-  return await inflateImageStream(response.body, image)
++  return await inflateImageStream(stream ? response.body.pipeThrough(stream) : response.body, image)
+ }
+ 
+ /**
+@@ -179,18 +191,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+   })
+   setTextViewer((path, text) => { tunnel.viewText(path, text) })
+ 
+-  let vfs: MemoryVfs | undefined
++  let vfs: Vfs | undefined
+   let modules: WorkerModuleLoader | undefined
+   let context: HostContext | undefined
+ 
+   const start = async (): Promise<void> => {
+     try {
+-      const home = join(root, IMAGE_HOME_DIRECTORY)
++      const imageHome = join(root, IMAGE_HOME_DIRECTORY)
++      const home = options.home ?? imageHome
+       const processShim = installProcessGlobal({ cwd: root, env: { DSH_HOME: home, HOME: home, ...options.env } })
+ 
+       const [bytes, overlays] = await Promise.all([
+-        readImage(options.image),
+-        Promise.all((options.overlays ?? []).map(readImage)),
++        readImage(options.image, options.imageStream),
++        Promise.all((options.overlays ?? []).map(overlay => readImage(overlay))),
+       ])
+       const mounted = loadVfsImage(bytes, root)
+       for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
+@@ -199,8 +212,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       for (const directory of IMAGE_EMPTY_DIRECTORIES) {
+         mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
+       }
+-      setActiveVfs(mounted)
+-      vfs = mounted
++      const active = options.createVfs?.(mounted) ?? mounted
++      if (home !== imageHome) {
++        const seedHome = async (from: string, to: string): Promise<void> => {
++          await active.promises.mkdir(to, { recursive: true })
++          for (const entry of mounted.readdirSync(from, { withFileTypes: true })) {
++            const source = join(from, entry.name)
++            const target = join(to, entry.name)
++            if (entry.isDirectory()) await seedHome(source, target)
++            else if (!active.existsSync(target)) {
++              await active.promises.writeFile(target, mounted.readFileSync(source), {
++                mode: Number(mounted.statSync(source).mode),
++              })
++            }
++          }
++        }
++        await seedHome(imageHome, home)
++        mounted.rmSync(imageHome, { recursive: true })
++      }
++      setActiveVfs(active)
++      vfs = active
+ 
+       const manifestPath = options.manifestPath ?? join(root, IMAGE_MANIFEST_PATH)
+       const manifest = readImageManifest(mounted, manifestPath)
+@@ -212,7 +243,8 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+         staticModules[key] ??= (): unknown => (globalThis as { process?: unknown }).process
+       }
+       const loader = new WorkerModuleLoader({
+-        vfs: mounted,
++        vfs: active,
++        profileDir: join(home, 'profiles', manifest.profile),
+         root,
+         staticModules,
+         ...options.staticModulePrefixes === undefined ? {} : { staticModulePrefixes: options.staticModulePrefixes },
+@@ -236,7 +268,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       // Resolved once the tunnel serves; a failed start never resolves it.
+       const started = Promise.withResolvers<void>()
+ 
+-      const { patches, profile, environment } = prepareProfile(appBoot, mounted, manifest, root, processShim.env)
++      const { patches, profile, environment } = prepareProfile(appBoot, active, manifest, root, home, processShim.env, options.profileOverlayPaths ?? [])
+       const profileConfig = join(profile.dir, 'cordis.yml')
+       const ctx = await appBoot.boot(BIN_NAME, profileConfig, patches, async (hostCtx) => {
+         hostCtx.provide('profileContext', profile)
+@@ -293,12 +325,15 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+       tunnel.fail(new Error('webworker host: the tree was disposed'))
+       await context?.fiber.dispose()
+     },
+-    get vfs(): MemoryVfs | undefined {
++    get vfs(): Vfs | undefined {
+       return vfs
+     },
+     get modules(): WorkerModuleLoader | undefined {
+       return modules
+     },
++    get context(): HostContext | undefined {
++      return context
++    },
+   }
+ }
+ 
+@@ -427,15 +462,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+  */
+ function prepareProfile(
+   appBoot: AppBootFace,
+-  vfs: MemoryVfs,
++  vfs: Vfs,
+   manifest: ImageManifest,
+   root: string,
++  home: string,
+   env: Readonly<Record<string, string>>,
++  overlayPaths: readonly string[],
+ ): { patches: unknown[]; profile: ProfileContext; environment: unknown } {
+   if (manifest.installation === undefined) {
+     throw new Error('webworker host: the image names no installation manifest, so no profile bundle can resolve; rebuild the image')
+   }
+-  const home = join(root, IMAGE_HOME_DIRECTORY)
+   const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
+   const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
+   const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
+@@ -445,7 +481,7 @@ function prepareProfile(
+   const profile: ProfileContext = {
+     name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
+     startedBundles: loaded.layers.map(layer => layer.packageName),
+-    overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
++    overlayPaths, telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
+   }
+   return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded, console.warn), profile, environment }
+ }
+diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
+index 906ef7b577..3da531f743 100644
+--- a/packages/extensions/cordis-host-runner/src/guard.ts
++++ b/packages/extensions/cordis-host-runner/src/guard.ts
+@@ -48,7 +48,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
++      && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === 'Array' ? Array : Object)
+   } catch {
+     return false
+   }
+diff --git a/packages/fs/fs-local/src/index.ts b/packages/fs/fs-local/src/index.ts
+index 5133652932..57708765c5 100644
+--- a/packages/fs/fs-local/src/index.ts
++++ b/packages/fs/fs-local/src/index.ts
+@@ -69,6 +69,8 @@ export class LocalFileSystem extends FileSystem {
+     watcher.on('all', (_event, entry) => {
+       if (directory || resolve(entry) === path) changed()
+     })
++    // A broken symlink changes the directory even when Chokidar cannot stat its target.
++    if (directory) watcher.on('raw', () => { changed() })
+     watcher.on('error', (error) => { changed(error instanceof Error ? error : new Error(String(error))) })
+     try {
+       await once(watcher, 'ready', { signal })
+diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
+index 01fe5b9cd2..bfa6107a35 100644
+--- a/packages/host/directory-picker-browse/src/index.ts
++++ b/packages/host/directory-picker-browse/src/index.ts
+@@ -222,7 +222,7 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+     if (path !== undefined && !fullyQualified(path)) {
+       throw new DirectoryPickerError('directory-unreadable', path, `cannot list "${path}": not a fully qualified path`)
+     }
+-    const target = resolve(path ?? home)
++    const target = resolve(path ?? '/workspaces')
+     // Stream the level (opendir, one dirent at a time) into a name-sorted
+     // window of maxEntries + 1 candidates: memory stays bounded no matter how
+     // many children the directory holds, the window keeps the name-sorted
+diff --git a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
+index e3dfede704..8c1a648bc9 100644
+--- a/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
++++ b/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts
+@@ -87,7 +87,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+   try {
+     return constructor.name === name
+       && constructor.prototype === prototype
+-      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === `function ${name}() { [native code] }`
++      && intrinsicReflectApply(intrinsicFunctionToString, constructor, []) === intrinsicReflectApply(intrinsicFunctionToString, name === 'Array' ? Array : Object, [])
+   } catch {
+     return false
+   }
+diff --git a/packages/telemetry/otel/src/execution-environment.ts b/packages/telemetry/otel/src/execution-environment.ts
+index d9fdbabf3f..8cc42a2b6f 100644
+--- a/packages/telemetry/otel/src/execution-environment.ts
++++ b/packages/telemetry/otel/src/execution-environment.ts
+@@ -104,7 +104,8 @@ export class ExecutionEnvironmentCollector {
+ 
+   private read(session: Session | undefined, startProbes: boolean): ExecutionEnvironmentSnapshot {
+     const shell = this.ctx.get('shell')
+-    const program = shell?.program
++    // Discovering the shell in a browser would boot Linux just for telemetry.
++    const program = process.env.DSH_BROWSER === '1' ? undefined : shell?.program
+     const shellFacts = program === undefined ? {} : this.readShell(program, session, startProbes)
+     const policyService = this.ctx.get('sandboxPolicy')
+     let policy: SandboxExecutionPolicy | undefined
 diff --git a/packages/util/file-operations/src/index.ts b/packages/util/file-operations/src/index.ts
 index d9ad570be2..7c1b058059 100644
 --- a/packages/util/file-operations/src/index.ts
 +++ b/packages/util/file-operations/src/index.ts
-@@ -466,5 +466,5 @@ export async function fileOperation(
+@@ -465,13 +465,25 @@ export async function fileOperation(
+    */
    const publish = async (
      path: string, display: string, content: string | Uint8Array, mode: number | undefined,
 -    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean } = {},
 +    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean; observed?: BigIntStats | undefined } = {},
    ): Promise<void> => {
      const cancellable = options.cancellable ?? true
-@@ -473,4 +473,16 @@ export async function fileOperation(
+     const check = (): void => { if (cancellable) checkAborted('write') }
+     const existingDestination = options.existingDestination ?? mode !== undefined
      const platform = hooks.platform ?? env.platform
      check()
 +    // A browser mount publishes via its own writable stream. It cannot hard-link a staged file.
@@ -2226,31 +2202,82 @@ index d9ad570be2..7c1b058059 100644
 +    }
      const directory = P.dirname(path)
      try { await fs.mkdir(directory, { recursive: true }) } catch (error) { throw writeFailure(display, error) }
-@@ -738,5 +750,5 @@ export async function fileOperation(
+     check()
+@@ -737,7 +749,7 @@ export async function fileOperation(
+         ? await basis(path, basisMaxBytes)
          : null
        await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
 -        createIfAbsent: expected?.kind === 'createIfAbsent',
 +        createIfAbsent: expected?.kind === 'createIfAbsent', observed: existing ?? undefined,
        })
        return result('write', { operation: existing === null ? 'create' : 'update', version: await versionAfter(path), before })
-@@ -750,5 +762,5 @@ export async function fileOperation(
+     }
+@@ -749,7 +761,7 @@ export async function fileOperation(
+       const { content: before, crlf } = await readForEdit(path, display)
        const after = literalEdit(before, edit, display)
        if (!fits(before.length + after.length)) throw tooLarge('edit', display)
 -      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n))
 +      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n), { observed: existing })
        return result('edit', { version: await versionAfter(path), before, after })
      }
-@@ -763,5 +775,5 @@ export async function fileOperation(
+     case 'load': {
+@@ -762,7 +774,7 @@ export async function fileOperation(
+     case 'store': {
        const { path, display, verb, content, crlf, version } = request
        const existing = await requireFile(path, display, verb, version)
 -      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n))
 +      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n), { observed: existing })
        return result('store', { version: await versionAfter(path) })
      }
-@@ -790,5 +802,5 @@ export async function fileOperation(
+     case 'delete': {
+@@ -789,7 +801,7 @@ export async function fileOperation(
+       checkAborted('move')
        // After this checkpoint both effects complete and are reported, even if cancellation arrives.
        await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
 -        createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false,
 +        createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false, observed: existing ?? undefined,
        })
        const operation = existing === null ? 'create' : 'update'
+       const version = await versionAfter(destination)
+diff --git a/packages/util/official-bundles/src/bundles.ts b/packages/util/official-bundles/src/bundles.ts
+index 27a240e94c..1346de4847 100644
+--- a/packages/util/official-bundles/src/bundles.ts
++++ b/packages/util/official-bundles/src/bundles.ts
+@@ -65,6 +65,9 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
+  * [admission](../../../../.agents/notes/implemented/architecture/2026-09-21-experimental-capabilities-as-optional-bundles.md)).
+  */
+ export const OPTIONAL_BUNDLES: readonly string[] = [
++  '@dsh-browser/tailscale',
++  '@dsh-browser/easytier',
++  '@dsh-browser/local-mounts',
+   '@deepseek-ai/dsh-timeline',
+   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+   '@deepseek-ai/dsh-experimental-session-search',
+diff --git a/packages/util/official-bundles/src/plugin-manager.ts b/packages/util/official-bundles/src/plugin-manager.ts
+index eba57e054f..7dde286511 100644
+--- a/packages/util/official-bundles/src/plugin-manager.ts
++++ b/packages/util/official-bundles/src/plugin-manager.ts
+@@ -73,6 +73,9 @@ export const MORE_BUNDLES: readonly string[] = [
+ 
+ /** Official bundles the plugin manager marks with the Experimental badge. */
+ export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
++  '@dsh-browser/tailscale',
++  '@dsh-browser/easytier',
++  '@dsh-browser/local-mounts',
+   '@deepseek-ai/dsh-timeline',
+   '@deepseek-ai/dsh-experimental-terminal-bundle',
+   '@deepseek-ai/dsh-experimental-voice-input-bundle',
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 503a21c181..cf8eda80d8 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -8028,6 +8028,9 @@ importers:
+       '@deepseek-ai/dsh-client-ui-renderer':
+         specifier: workspace:*
+         version: link:../ui-renderer
++      '@deepseek-ai/dsh-client-ui-responsive':
++        specifier: workspace:*
++        version: link:../ui-responsive
+       '@deepseek-ai/dsh-client-ui-session':
+         specifier: workspace:*
+         version: link:../ui-session
