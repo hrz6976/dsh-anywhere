@@ -19,6 +19,7 @@ import { readTarGzArchive } from '../src/worker/vm/tar-gz.ts'
 import type { DistroManifest, RuntimeFonts } from '../src/shared/protocol.ts'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
 import { CONNECTOR_COMMANDS, ensureConnectorsPrebuild } from './pack-connectors.ts'
+import { chromiumArchive, chromiumCommands } from './chromium/archive.ts'
 import { injectManifest } from 'workbox-build'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -255,9 +256,22 @@ async function packLinuxVmAssets() {
   const connectorsDigest = createHash('sha256').update(connectorsBytes).digest('hex')
   const connectorsKey = publish(connectorsPath, 'connectors.tar.gz', connectorsDigest)
 
+  const chromiumBytes = chromiumArchive()
+  const chromiumDigest = createHash('sha256').update(chromiumBytes).digest('hex')
+  const chromiumKey = objectKey('chromium.tar.gz', chromiumDigest)
+  writeFileSync(join(DIST_DIR, chromiumKey), chromiumBytes)
+  r2Keys.push(chromiumKey)
+
   const baseIndex = JSON.parse(readFileSync(join(PROJECT_ROOT, 'prebuilds', 'index.json'), 'utf8')) as Record<string, unknown>
   const mergedIndexBytes = Buffer.from(JSON.stringify({
     ...baseIndex,
+    chromium: {
+      commands: chromiumCommands,
+      links: ['usr/share/icu'],
+      url: chromiumKey,
+      bytes: chromiumBytes.byteLength,
+      sha256: chromiumDigest,
+    },
     connectors: {
       commands: [...CONNECTOR_COMMANDS],
       links: [],

@@ -28,10 +28,12 @@ export function packageLaunchers(packages: ToolPackages): string {
   const script = [
     '#!/bin/sh', 'set -e', 'cmd=${0##*/}', 'case "$cmd" in', ...cases, '*) exit 127 ;;', 'esac',
     'case "$pkg" in',
-    '  connectors) ;;',
-    '  *) [ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python ;;',
+    // The browser's own archive may survive an update to Python or the shared fonts.
+    '  chromium) /run/kw/bin/dsh-prepare chromium ;;',
+    '  *)',
+    '    [ "$pkg" = connectors ] || [ -d /run/dsh-tools/python ] || /run/kw/bin/dsh-prepare python',
+    '    [ -d "/run/dsh-tools/$pkg" ] || /run/kw/bin/dsh-prepare "$pkg" ;;',
     'esac',
-    '[ -d "/run/dsh-tools/$pkg" ] || /run/kw/bin/dsh-prepare "$pkg"',
     'case "$cmd" in pdftoppm|pdftocairo|pdftops|pdftohtml|pdftotext|fc-*)',
     '  [ -d /run/dsh-tools/fonts ] || /run/kw/bin/dsh-prepare fonts ;;',
     'esac',
@@ -78,6 +80,9 @@ export function packageCommands(
   }
 
   async function download(name: string, log: (line: string) => void, explicit: boolean) {
+    if (name === 'chromium') {
+      for (const dep of ['python', 'poppler-utils', 'fonts']) await ensureComponent(dep, log)
+    }
     const pack = packages[name]
     const runtime = runtimes[name]
     if (pack) {

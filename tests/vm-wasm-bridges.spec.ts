@@ -57,6 +57,65 @@ const test = base.extend<{ context: BrowserContext; page: Page }>({
   },
 })
 
+test('chrome-only: install headless Chromium once and drive it from Edge.js and Python inside bwrap', async ({ page }) => {
+  test.setTimeout(240_000)
+  const downloads: string[] = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (/\/chromium\.[a-f0-9]{16}\.tar\.gz$/.test(path)) downloads.push(path)
+  })
+  await page.goto('/')
+  await page.locator('[data-composer-input]').waitFor()
+  const run = (script: string) => page.evaluate(script =>
+    (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__.vmExec(
+      'sh', ['-ec', script], { cwd: '/workspaces/default' },
+    ), script)
+  const signature = (name: string) => page.evaluate(async name => {
+    const api = (globalThis as unknown as BridgeBrowserWindow).__DSH_BROWSER__
+    const image = await api.readFile('/workspaces/default/' + name)
+    return image ? Array.from(image.subarray(0, 8)) : null
+  }, name)
+  const png = [137, 80, 78, 71, 13, 10, 26, 10]
+  const before = await run('dsh-get --list')
+  expect(before.stdout).toMatch(/chromium\s+.*\(not installed\)/)
+  expect(downloads).toEqual([])
+  const install = await run('dsh-get chromium && dsh-get chromium')
+  expect(install.exitCode, install.stderr).toBe(0)
+  expect(install.stderr).toContain('chromium: already installed')
+  const sandbox = 'bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "$PWD" "$PWD" --'
+  const edge = await run(`
+    cat > test.mjs <<'JS'
+export default async browser => {
+  if (!process.versions.edge) throw Error('Expected Edge.js')
+  const page = await browser.newPage()
+  await page.setContent('<button onclick="this.textContent=6*7">点击</button>')
+  await page.click('button')
+  if (await page.evaluate(() => document.querySelector('button').textContent) !== '42') throw Error('click failed')
+  await page.screenshot({path:'edge.png'})
+}
+JS
+    ${sandbox} chromium-node test.mjs
+    test -z "$(find . -name '.puppeteer-*')"
+  `)
+  expect(edge.exitCode, edge.stderr).toBe(0)
+  expect(await signature('edge.png')).toEqual(png)
+  const python = await run(`
+    ${sandbox} chromium-python - <<'PY'
+import json, os, urllib.request, websocket
+with urllib.request.urlopen(os.environ['CDP_URL'] + '/json/list') as res:
+    page = next(t for t in json.load(res) if t['type'] == 'page')
+ws = websocket.create_connection(page['webSocketDebuggerUrl'], suppress_origin=True, timeout=15)
+ws.send(json.dumps(dict(id=1, method='Runtime.evaluate', params=dict(expression='6*7'))))
+assert json.loads(ws.recv())['result']['result']['value'] == 42
+ws.close()
+PY
+    ${sandbox} chromium-headless-shell --screenshot=cli.png 'data:text/html,ok'
+  `)
+  expect(python.exitCode, python.stderr).toBe(0)
+  expect(await signature('cli.png')).toEqual(png)
+  expect(downloads).toHaveLength(1)
+})
+
 test('Layer 1/2: isolated cold boot keeps Python/FFmpeg/Office lazy, and on-demand WASM bridges succeed end-to-end', async ({ page, browserName }) => {
   test.setTimeout(150_000)
 

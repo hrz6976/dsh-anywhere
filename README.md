@@ -71,6 +71,30 @@ The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --
 
 Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. You can also follow downloads triggered by first use of Linux packages, FFmpeg, LibreOffice and ONNX Runtime.
 
+**Headless Chromium** runs as the Linux guest user with a fresh profile per command. Run `dsh-get chromium` to install the browser, Python and shared fonts ahead of time, or run a command directly in a writable workspace.
+
+- `chromium-headless-shell --screenshot=page.png 'data:text/html,<h1>Hello</h1>'` captures a page. Use `--dump-dom` to print the rendered HTML.
+- `chromium-node check.mjs` gives your default export a connected Puppeteer browser. The built-in Edge.js runtime uses the Chrome DevTools Protocol (CDP) over stdin and stdout. Console messages go to stderr. The launcher temporarily stages the bundled Puppeteer driver in the current workspace.
+
+  ```js
+  export default async function (browser) {
+    const page = await browser.newPage()
+    await page.setContent('<button onclick="this.textContent=42">Run</button>')
+    await page.click('button')
+    await page.screenshot({ path: 'result.png' })
+  }
+  ```
+
+- `chromium-python check.py` supplies `websocket-client` and the loopback endpoints `CDP_URL` (HTTP) and `CDP_WS_URL` (browser WebSocket).
+
+  ```python
+  import json, os, websocket
+  ws = websocket.create_connection(os.environ['CDP_WS_URL'], suppress_origin=True)
+  ws.send(json.dumps({'id': 1, 'method': 'Browser.getVersion'}))
+  print(json.loads(ws.recv())['result']['product'])
+  ws.close()
+  ```
+
 Linux stops after 10 idle minutes in the browser or 5 minutes in the iOS app. An active terminal, command or background process keeps it running. The next command restarts Linux automatically. Save work in the workspace or home directory. Changes on the VM's temporary root filesystem disappear when it stops.
 
 Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`$XDG_CACHE_HOME` under `$TMPDIR`). These survive automatic idle restarts within a session and clear on the first Linux boot of a new session. pip caching is off by default. Run `unset PIP_NO_CACHE_DIR` to allow caching in the current shell. Node, npm and pnpm keep their own cache settings.
@@ -262,6 +286,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **LibreOffice prebuild** — The pinned `vendor/dsh-libreoffice-kit` and `patches/dsh-libreoffice-kit.patch` produce `prebuilds/libreoffice.tar.gz` (~44 MiB). The app build splits that archive into Wasm, loader, data and metadata files for streaming compilation and offline reuse.
 - **Fonts** — Office and FFmpeg share a Western and symbol font archive and five individually downloadable CJK faces. Linux keeps the complete `fonts.tar.gz` for Poppler and Fontconfig. The extra font assets add about 49 MiB to the distribution and iOS bundle.
 - **Edge.js prebuild** — `npm run prebuilds:edge` verifies the pinned packages and uses Wasmer CLI 7.6.0 to bundle `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19` for offline use. Normal builds use `prebuilds/edge.webc.gz` (~27 MiB).
+- **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~139 MiB). Run `npm run build` after refreshing it.
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `d87fa15ef` (`0.3.0-rc.3`), applied via `npm run patch:upstream`.
 

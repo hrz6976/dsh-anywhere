@@ -1,6 +1,7 @@
 // Re-link large immutable prebuilds and npm WASM payloads into `dist/` after downloading
 // the trimmed CI artifact, avoiding ~220 MB of redundant artifact upload/download per job.
-import { existsSync, linkSync, readFileSync } from 'node:fs'
+import { existsSync, linkSync, readFileSync, writeFileSync } from 'node:fs'
+import { chromiumArchive } from './chromium/archive.ts'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,6 +22,11 @@ ensureLink(join(prebuilds, 'tailscale.wasm.gz'), manifest.tailscale.wasm)
 ensureLink(join(prebuilds, 'easytier.wasm.gz'), manifest.easytier.wasm)
 ensureLink(join(prebuilds, 'ssh.wasm.gz'), manifest.ssh.wasm)
 for (const [name, entry] of Object.entries(packages)) {
+  if (name === 'chromium') {
+    const dest = join(dist, entry.url)
+    if (!existsSync(dest)) writeFileSync(dest, chromiumArchive())
+    continue
+  }
   ensureLink(join(prebuilds, `${name}.tar.gz`), entry.url)
 }
 ensureLink(fileURLToPath(import.meta.resolve('@ffmpeg/core')), manifest.ffmpeg.coreJs)

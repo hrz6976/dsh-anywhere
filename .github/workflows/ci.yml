@@ -91,6 +91,7 @@ jobs:
             dist
             !dist/alpine-core.*.erofs
             !dist/connectors.*.tar.gz
+            !dist/chromium.*.tar.gz
             !dist/fonts.*.tar.gz
             !dist/poppler-utils.*.tar.gz
             !dist/python.*.tar.gz
