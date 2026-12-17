@@ -97,9 +97,13 @@ test('chrome-only: a real local folder can be read without granting writes', asy
     for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
       await cdp.send('Input.dispatchDragEvent', { type, x: 20, y: 20, data: { items: [], files: [folder], dragOperationsMask: 1 } })
     }
-    await page.getByRole('button', { name: '添加本地文件夹' }).click({ timeout: 5000 })
-    const path = '/mnt/' + basename(folder)
-    await expect(page.getByText(path, { exact: true })).toBeVisible()
+    const add = page.getByRole('button', { name: '添加本地文件夹' })
+    await expect(add).toHaveText('')
+    await add.click({ timeout: 5000 })
+    const name = basename(folder)
+    const path = '/mnt/' + name
+    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await expect(page.getByText(path, { exact: true })).toHaveCount(0)
     const run = (command: string) => page.evaluate(command =>
       (window as any).__DSH_BROWSER__.vmExec('bash', ['-ec', command]), command)
     expect((await run('cat ' + path + '/input.txt')).stdout).toBe('disk contents')
@@ -107,9 +111,11 @@ test('chrome-only: a real local folder can be read without granting writes', asy
     expect((await run('echo blocked > ' + path + '/new.txt')).exitCode).not.toBe(0)
     const prompt = page.getByRole('dialog', { name: '恢复访问' })
     await expect(prompt).toBeVisible({ timeout: 5000 })
+    await expect(prompt).toContainText(name)
+    await expect(prompt).not.toContainText('/mnt/')
     await prompt.getByRole('button', { name: '取消', exact: true }).last().click()
-    await page.getByRole('button', { name: '卸载 ' + path }).click()
-    await expect(page.getByText(path, { exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: '卸载 ' + name }).click()
+    await expect(page.getByText(name, { exact: true })).toHaveCount(0)
     expect(readdirSync(folder)).toEqual(['input.txt'])
   } finally { rmSync(folder, { recursive: true, force: true }) }
 })

@@ -110,11 +110,11 @@ Open **Settings → General → Version and updates** to see the current build, 
 
 #### Local folders
 
-In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental plugins**. Open the **Session panel** or **Settings → Data** and choose **Add local folder**. Each folder requests read and write access. Changes affect files on your computer directly.
+In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental plugins**. Open the **Session panel** or **Settings → Data** and select **+** beside **Local folders**. Each folder requests read and write access. Changes affect files on your computer directly.
 
 All local workspaces share the paths listed under `/mnt`. **Workspace write** and **Full access** let the agent write to all mounted folders. **Read-only** sessions cannot write. Use Bash, the agent's file tools, Office, FFmpeg or ONNX. SSH and Edge.js have no access to these mounts.
 
-**Unmount** removes the mapping and leaves your files in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
+The eject icon beside a folder removes the mapping and leaves your files in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
 
 Use a workspace for tools that need POSIX rename, links, permission changes or frequent large writes. Browser mounts commit each Linux write separately. Avoid editing the same file in another application while a command is writing it.
 
