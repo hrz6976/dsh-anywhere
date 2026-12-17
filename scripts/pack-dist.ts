@@ -54,7 +54,6 @@ const PACKED_OPTIONAL_BUNDLES: readonly string[] = [...OPTIONAL_BUNDLES, ...CONN
   .filter((bundle: string) => !UNPACKABLE_PACKAGES.has(bundle))
 
 const BROWSER_PLATFORM_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  'agent-preset-registry': { default: 'chat' },
   'session-persistence-jsonl': { compression: 'none' },
   'ptc-runtime': { launch: { kind: 'node-script', executable: '/opt/dsh/bin/edge-ptc', bootstrapPath: '/workspace/ptc.mjs' } },
   'sandbox-policy': { workspaceRoot: '/workspaces/default', additionalWritableRoots: ['/mnt'] },

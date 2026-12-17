@@ -107,10 +107,10 @@ index 68a2ccd7ee..9be5a2b3ad 100644
      let settled = false
      const settle = (finish: () => void): void => {
 diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
-index 77523c6a58..789c4c1ac5 100644
+index 77523c6a58..b8ec7fd88a 100644
 --- a/packages/bundle/web-app/cordis.patch.yml
 +++ b/packages/bundle/web-app/cordis.patch.yml
-@@ -705,6 +705,13 @@
+@@ -705,10 +705,17 @@
  - id: tool-web
    disabled: true
  
@@ -124,6 +124,11 @@ index 77523c6a58..789c4c1ac5 100644
  # The preset selection registry. The shipped preset declarations follow as
  # separate patch files under `presets/`, listed after this file in
  # `package.json` `dsh.bundle.patch`.
+ - id: agent-preset-registry
+   disabled: false
+   config:
+-    default: standard
++    default: chat
 diff --git a/packages/client/file-upload/src/http-route.ts b/packages/client/file-upload/src/http-route.ts
 index b03c4b9562..dedd28bd9e 100644
 --- a/packages/client/file-upload/src/http-route.ts

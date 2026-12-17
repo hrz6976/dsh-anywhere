@@ -824,6 +824,48 @@ test('Files panel updates for guest files and symlinks', async ({ page, browserN
   await expect.poll(() => readText(page, '/workspaces/default/menu.txt')).toBe('via menu\n')
 })
 
+test('Agent preset settings persist the new task default independently of a one-off selection', async ({ page, browserName }) => {
+  test.setTimeout(100_000)
+  const openPresets = async () => {
+    if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
+    await page.getByText('更多').last().click()
+    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('button', { name: 'Agent 预设', exact: true }).click()
+  }
+  const preset = (id: string) => page.locator(`[data-agent-preset-id="${id}"] button[aria-pressed]`)
+  if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'One-off Chat reply' }]])
+  await onboard(page, 'chat')
+  await openPresets()
+  await expect(preset('chat')).toHaveAttribute('aria-pressed', 'true')
+  await preset('standard').click()
+  await expect(preset('standard')).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  if (browserName === 'webkit') await page.getByRole('button', { name: '收起侧边栏' }).first().click()
+  const standard = page.getByRole('button', { name: '标准模式', exact: true }).first()
+  await expect(standard).toBeVisible()
+  await standard.click()
+  await page.getByText('聊天模式', { exact: true }).last().click()
+  await expect(page.getByRole('button', { name: '聊天模式', exact: true }).first()).toBeVisible()
+  // Only Chromium routes Worker requests to the mock model.
+  const reply = page.getByText('One-off Chat reply', { exact: true }).first()
+  if (browserName === 'chromium') {
+    await send(page, 'one-off')
+    await expect(reply).toBeVisible()
+  }
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  if (browserName === 'chromium') {
+    await expect(reply).toBeVisible()
+    await page.getByText('新会话', { exact: true }).first().click()
+    await expect(standard).toBeVisible()
+  }
+  await openPresets()
+  await expect(preset('standard')).toHaveAttribute('aria-pressed', 'true')
+  await preset('chat').click()
+  await expect(preset('chat')).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('settings', async ({ page, browserName }) => {
   test.setTimeout(120_000)
   await onboard(page)
