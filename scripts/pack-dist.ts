@@ -369,6 +369,9 @@ async function packLinuxVmAssets() {
     rmSync(temp, { recursive: true, force: true })
   }
 
+  function prefetch(...files: string[]) {
+    return { files, bytes: files.reduce((sum, file) => sum + statSync(join(DIST_DIR, file)).size, 0) }
+  }
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
     `${JSON.stringify({
@@ -382,6 +385,11 @@ async function packLinuxVmAssets() {
       libreoffice,
       fonts,
       onnx,
+      prefetch: {
+        ffmpeg: prefetch(ffmpeg.coreJs, ffmpeg.wasm),
+        office: prefetch(libreoffice.wasm, libreoffice.loader, libreoffice.data, libreoffice.metadata),
+        onnx: prefetch(onnx.wasm),
+      },
       tailscale,
       easytier,
       ssh,

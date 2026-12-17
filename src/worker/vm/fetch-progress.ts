@@ -14,6 +14,8 @@ export function formatByteSize(bytes: number): string {
 }
 
 export interface DownloadProgressOptions {
+  /** Size of the entire download when known before fetching the first file. */
+  readonly expectedBytes?: number
   /** Number of parallel HTTP responses expected in this batch (defaults to 1). */
   readonly expectedResponses?: number
   /** Minimum interval in ms between incremental progress lines (defaults to 1500 ms). */
@@ -27,6 +29,7 @@ export class DownloadProgressTracker {
   private readonly label: string
   private readonly onProgress: ProgressCallback | undefined
   private readonly expectedResponses: number
+  private readonly expectedBytes?: number
   private readonly intervalMs: number
   private knownResponses = 0
   private loadedBytes = 0
@@ -48,6 +51,7 @@ export class DownloadProgressTracker {
     this.label = label
     this.onProgress = onProgress
     this.expectedResponses = opts.expectedResponses ?? 1
+    this.expectedBytes = opts.expectedBytes
     this.intervalMs = opts.intervalMs ?? 1_500
     this.onBytes = opts.onBytes
   }
@@ -56,7 +60,7 @@ export class DownloadProgressTracker {
     if (this.started) return
     this.started = true
     this.lastReportAt = performance.now()
-    this.onBytes?.(0)
+    this.onBytes?.(0, this.total)
     this.onProgress?.(`${this.prefix} Fetching ${this.label}...`)
   }
 
@@ -73,7 +77,7 @@ export class DownloadProgressTracker {
     if (bytes <= 0) return
     this.loadedBytes += bytes
     const now = performance.now()
-    if (this.onBytes && (now - this.lastSampleAt >= 100 || this.loadedBytes === this.totalBytes)) {
+    if (this.onBytes && (now - this.lastSampleAt >= 100 || this.loadedBytes === this.totalBytes || this.loadedBytes === this.expectedBytes)) {
       this.lastSampleAt = now
       this.onBytes(this.loadedBytes, this.total)
     }
@@ -91,16 +95,18 @@ export class DownloadProgressTracker {
   }
 
   private get total(): number | undefined {
+    if (this.expectedBytes) return this.expectedBytes
     return this.knownResponses >= this.expectedResponses && !this.unknownTotal && this.totalBytes > 0
       ? this.totalBytes : undefined
   }
 
   private emitProgress(): void {
     if (!this.onProgress) return
-    if (this.total !== undefined) {
-      const pct = Math.min(100, Math.round((this.loadedBytes / this.totalBytes) * 100))
+    const total = this.total
+    if (total !== undefined) {
+      const pct = Math.min(100, Math.round((this.loadedBytes / total) * 100))
       this.onProgress(
-        `${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)} / ${formatByteSize(this.totalBytes)} (${String(pct)}%)`,
+        `${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)} / ${formatByteSize(total)} (${String(pct)}%)`,
       )
     } else {
       this.onProgress(`${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)}`)

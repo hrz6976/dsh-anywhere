@@ -109,6 +109,7 @@ export interface DistroManifest {
   readonly coreBytes: number
   readonly core: string
   readonly index: string
+  readonly prefetch: Readonly<Record<string, { files: readonly string[]; bytes: number }>>
   readonly ffmpeg: {
     readonly coreJs: string
     readonly wasm: string

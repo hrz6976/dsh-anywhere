@@ -59,6 +59,23 @@ describe('On-demand R2 fetch progress reporting', () => {
     expect(lines).toEqual(['[dsh] Fetching office...'])
   })
 
+  it('uses the published batch size before any response headers arrive', () => {
+    const samples: Array<[number, number | undefined]> = []
+    const lines: string[] = []
+    const tracker = new DownloadProgressTracker('[dsh]', 'office', line => lines.push(line), {
+      expectedBytes: 400,
+      intervalMs: 0,
+      onBytes: (loaded, total) => samples.push([loaded, total]),
+    })
+    tracker.start()
+    tracker.addTotal(null)
+    tracker.addLoaded(100)
+    expect(lines.at(-1)).toContain('100 B / 400 B (25%)')
+    tracker.addTotal(300)
+    tracker.addLoaded(300)
+    expect(samples).toEqual([[0, 400], [100, 400], [400, 400]])
+  })
+
   it('streams Response bodies through readResponseBytes and omits percentage when Content-Length is absent', async () => {
     const lines: string[] = []
     const tracker = new DownloadProgressTracker('[ffmpeg]', 'FFmpeg runtime', m => lines.push(m), {

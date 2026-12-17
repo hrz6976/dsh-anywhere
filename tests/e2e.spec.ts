@@ -915,6 +915,7 @@ test.describe('chrome-only', () => {
     test.setTimeout(100_000)
     const pack = Promise.withResolvers<void>()
     const wasm = Promise.withResolvers<void>()
+    const officeData = Promise.withResolvers<void>()
     const fail = Promise.withResolvers<void>()
     await page.route(/\/poppler-utils\..*\.tar\.gz/, async route => {
       await pack.promise
@@ -922,6 +923,10 @@ test.describe('chrome-only', () => {
     })
     await page.route(/\/ffmpeg-core\..*\.wasm/, async route => {
       await wasm.promise
+      await route.continue()
+    })
+    await page.route(/\/libreoffice\..*\.data\.gz/, async route => {
+      await officeData.promise
       await route.continue()
     })
     await page.route(/\/python\.[a-f0-9]+\.tar\.gz/, async route => {
@@ -933,7 +938,7 @@ test.describe('chrome-only', () => {
       (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', command]), command)
     const list = await run('dsh-get --list')
     expect(list.stdout, list.stderr).toContain('poppler-utils')
-    const download = run('dsh-get poppler-utils ffmpeg')
+    const download = run('dsh-get poppler-utils ffmpeg office')
     const meter = page.getByRole('progressbar')
     try {
       const pkg = page.locator('[data-slot="sidebar.footer.action"]').getByRole('progressbar', { name: /poppler-utils/ })
@@ -946,17 +951,21 @@ test.describe('chrome-only', () => {
       pack.resolve()
       const runtime = page.getByRole('progressbar', { name: /ffmpeg/i })
       await expect(runtime).toBeVisible()
-      await expect(runtime).not.toHaveAttribute('aria-valuenow')
-      await expect(runtime).toHaveAttribute('aria-valuetext', /[1-9].*(KB|MB)/)
+      await expect(runtime).toHaveAttribute('aria-valuetext', /%, [\d.]*[1-9].* \/ [\d.]+ MB/)
+      wasm.resolve()
+      const office = page.getByRole('progressbar', { name: /office/i })
+      await expect(office).toHaveAttribute('aria-valuenow', /^[1-9]\d?$/, { timeout: 15_000 })
       await expect(page.getByRole('region', { name: '有新版本可用' })).toHaveCount(0)
     } finally {
       pack.resolve()
       wasm.resolve()
+      officeData.resolve()
     }
     const result = await download
     expect(result.exitCode, result.stderr).toBe(0)
     expect(result.stderr).toContain('Downloaded poppler-utils')
     expect(result.stderr).toContain('Cached ffmpeg')
+    expect(result.stderr).toContain('Cached office')
     await expect(meter).toHaveCount(0)
     await expect(page.getByRole('region', { name: '有新版本可用' })).toBeVisible()
     expect((await run('dsh-get poppler-utils')).stderr).toContain('already installed')

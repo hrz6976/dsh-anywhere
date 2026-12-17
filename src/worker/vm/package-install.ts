@@ -1,7 +1,7 @@
 import { runtimeAsset } from './runtime-asset.ts'
 import { fetchAsset } from './fetch-asset.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
-import type { ControlEvent, ToolPackages } from '../../shared/protocol.ts'
+import type { ControlEvent, DistroManifest, ToolPackages } from '../../shared/protocol.ts'
 import { DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
 import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
@@ -43,15 +43,13 @@ export function packageLaunchers(packages: ToolPackages): string {
   return lines.join('\n')
 }
 
-export type PrefetchRuntimes = Readonly<Record<string, readonly string[]>>
-
 const encoder = new TextEncoder()
 
 export function packageCommands(
   packages: ToolPackages,
   urlFor: (path: string) => string,
   getKernel: () => Pick<WorkerKernel, 'exec'>,
-  runtimes: PrefetchRuntimes = {},
+  runtimes: DistroManifest['prefetch'] = {},
   report?: (event: Extract<ControlEvent, { event: 'vm-component' }>) => void,
 ): CommandsOption {
   const pending = new Map<string, Promise<void>>()
@@ -81,7 +79,7 @@ export function packageCommands(
 
   async function download(name: string, log: (line: string) => void, explicit: boolean) {
     const pack = packages[name]
-    const urls = runtimes[name]
+    const runtime = runtimes[name]
     if (pack) {
       const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + name], { user: 'root' })
       if (installed.exitCode === 0) {
@@ -90,8 +88,8 @@ export function packageCommands(
       }
     }
     const tracker = new DownloadProgressTracker('[dsh]', name, log, {
-      expectedResponses: urls?.length,
-      onBytes: (loaded, total) => report?.({ event: 'vm-component', name, progress: { loaded, total: pack?.bytes ?? total } }),
+      expectedBytes: pack?.bytes ?? runtime.bytes,
+      onBytes: (loaded, total) => report?.({ event: 'vm-component', name, progress: { loaded, total } }),
     })
     tracker.start()
     try {
@@ -99,7 +97,8 @@ export function packageCommands(
         await install(name, log, tracker)
         return
       }
-      for (const url of urls) {
+      for (const file of runtime.files) {
+        const url = urlFor(file)
         const response = name === 'office' ? await runtimeAsset(url) : await fetchAsset(url, { cache: 'force-cache' })
         if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
         await meteredBody(response, tracker).pipeTo(new WritableStream())
