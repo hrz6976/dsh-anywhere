@@ -33,8 +33,15 @@ export type ControlResponse =
   | { readonly id: number; readonly ok: true; readonly result: unknown }
   | { readonly id: number; readonly ok: false; readonly error: string }
 
+export interface ComponentDownload {
+  readonly loaded: number
+  readonly total?: number
+  readonly installing?: boolean
+}
+
 /** Unsolicited Worker → page notifications on the control port. */
 export type ControlEvent =
+  | { readonly event: 'vm-component'; readonly name: string; readonly progress: ComponentDownload | null }
   | { readonly event: 'local-mount-denied'; readonly id: string }
   | { readonly event: 'ssh-command'; readonly workspace: string; readonly command: string; readonly reply: MessagePort }
   | { readonly event: 'boot'; readonly phase: 'storage' | 'download' | 'unpack' | 'restore' | 'host'; readonly bytes?: number }

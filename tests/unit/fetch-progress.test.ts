@@ -42,6 +42,23 @@ describe('On-demand R2 fetch progress reporting', () => {
     expect(lines.at(-1)).toBe('[office] Initializing LibreOffice runtime (1.0 MB)...')
   })
 
+  it('reports byte counts independently of shell throttling and waits for every response total', () => {
+    const samples: Array<[number, number | undefined]> = []
+    const lines: string[] = []
+    const tracker = new DownloadProgressTracker('[dsh]', 'office', line => lines.push(line), {
+      expectedResponses: 2,
+      intervalMs: 60_000,
+      onBytes: (loaded, total) => samples.push([loaded, total]),
+    })
+    tracker.start()
+    tracker.addTotal(100)
+    tracker.addLoaded(100)
+    tracker.addTotal(300)
+    tracker.addLoaded(300)
+    expect(samples).toEqual([[0, undefined], [100, undefined], [400, 400]])
+    expect(lines).toEqual(['[dsh] Fetching office...'])
+  })
+
   it('streams Response bodies through readResponseBytes and omits percentage when Content-Length is absent', async () => {
     const lines: string[] = []
     const tracker = new DownloadProgressTracker('[ffmpeg]', 'FFmpeg runtime', m => lines.push(m), {

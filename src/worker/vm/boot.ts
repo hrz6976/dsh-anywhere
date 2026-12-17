@@ -22,7 +22,7 @@ import {
 } from 'unkernel/web'
 import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
-import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
+import { IOS_APP, resolveDistrosUrl, type ControlEvent, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { linuxEnv } from '../../shared/linux-env.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { closeIdleEdge } from '../modules/edge/index.ts'
@@ -190,10 +190,11 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
 }
 
 let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
-let reportAsset: (event: VmAssetProgress) => void = () => {}
+type AssetReporter = (event: Extract<ControlEvent, { event: 'vm-asset' | 'vm-component' }>) => void
+let reportAsset: AssetReporter = () => {}
 
 /** Report progress only when a caller actually requests Linux. */
-export function setVmAssetReporter(report: (event: VmAssetProgress) => void): void {
+export function setVmAssetReporter(report: AssetReporter): void {
   reportAsset = report
 }
 
@@ -352,6 +353,7 @@ async function bootOnce(): Promise<RunningVm> {
                   .map(path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase)),
                 onnx: [resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase)],
               },
+              reportAsset,
             ),
             ...createFfmpegCommands({
               fs,

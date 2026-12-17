@@ -911,6 +911,63 @@ test.describe('chrome-only', () => {
     })))
   }
 
+  test('dsh-get progress follows packages and runtimes without hiding shell output', async ({ page }) => {
+    test.setTimeout(100_000)
+    const pack = Promise.withResolvers<void>()
+    const wasm = Promise.withResolvers<void>()
+    const fail = Promise.withResolvers<void>()
+    await page.route(/\/poppler-utils\..*\.tar\.gz/, async route => {
+      await pack.promise
+      await route.continue()
+    })
+    await page.route(/\/ffmpeg-core\..*\.wasm/, async route => {
+      await wasm.promise
+      await route.continue()
+    })
+    await page.route(/\/python\.[a-f0-9]+\.tar\.gz/, async route => {
+      await fail.promise
+      await route.fulfill({ status: 503, body: 'unavailable' })
+    })
+    await onboard(page)
+    const run = (command: string) => page.evaluate(command =>
+      (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', command]), command)
+    const list = await run('dsh-get --list')
+    expect(list.stdout, list.stderr).toContain('poppler-utils')
+    const download = run('dsh-get poppler-utils ffmpeg')
+    const meter = page.getByRole('progressbar')
+    try {
+      const pkg = page.locator('[data-slot="sidebar.footer.action"]').getByRole('progressbar', { name: /poppler-utils/ })
+      await expect(pkg).toHaveAttribute('aria-valuenow', '0', { timeout: 5000 })
+      await expect(pkg).toHaveAttribute('aria-valuetext', /MB/)
+      await announceUpdate(page)
+      await page.setViewportSize({ width: 390, height: 740 })
+      await expect(page.locator('[data-composer-seat]').getByRole('progressbar', { name: /poppler-utils/ })).toBeVisible()
+      await expect(meter).toHaveCount(1)
+      pack.resolve()
+      const runtime = page.getByRole('progressbar', { name: /ffmpeg/i })
+      await expect(runtime).toBeVisible()
+      await expect(runtime).not.toHaveAttribute('aria-valuenow')
+      await expect(runtime).toHaveAttribute('aria-valuetext', /[1-9].*(KB|MB)/)
+      await expect(page.getByRole('region', { name: '有新版本可用' })).toHaveCount(0)
+    } finally {
+      pack.resolve()
+      wasm.resolve()
+    }
+    const result = await download
+    expect(result.exitCode, result.stderr).toBe(0)
+    expect(result.stderr).toContain('Downloaded poppler-utils')
+    expect(result.stderr).toContain('Cached ffmpeg')
+    await expect(meter).toHaveCount(0)
+    await expect(page.getByRole('region', { name: '有新版本可用' })).toBeVisible()
+    expect((await run('dsh-get poppler-utils')).stderr).toContain('already installed')
+    const automatic = run('python3 --version')
+    try {
+      await expect(page.getByRole('progressbar', { name: /python/ })).toBeVisible()
+    } finally { fail.resolve() }
+    expect((await automatic).stderr).toContain('HTTP 503')
+    await expect(meter).toHaveCount(0)
+  })
+
   test('Linux download moves from the dialog to the sidebar and compact composer', async ({ page }) => {
     const download = Promise.withResolvers<void>()
     await page.route(/\/alpine-core\..*\.erofs/, async route => {

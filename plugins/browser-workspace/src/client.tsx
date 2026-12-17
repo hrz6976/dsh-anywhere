@@ -14,7 +14,7 @@
 import type { RemoteTransportKind, RemoteAuthMethod, RemoteHostConfig, RemoteHostSecret } from '../../../src/remote/types.ts'
 import { useNetworks, useMeshStatus } from './networks.tsx'
 import { zh, row, rowText, title, desc, note, Row, errorText, useAction, plainInput, field, selectStyle, signInLinkStyle } from './settings-ui.tsx'
-import { IOS_APP } from '../../../src/shared/protocol.ts'
+import { IOS_APP, type ComponentDownload, type ControlEvent } from '../../../src/shared/protocol.ts'
 import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
 import { feedback, hapticsEnabled, hasNative, setHaptics } from './native.ts'
@@ -32,8 +32,7 @@ interface VmStatus {
   running: boolean
   bootMs: number | null
 }
-interface AssetEvent { event: 'vm-asset'; asset: 'kernel' | 'alpine'; state: 'cached' | 'loading' | 'failed' | 'ready'; loaded: number; total: number }
-interface SignInEvent { event: 'account-sign-in-started'; callbackOrigin: string; rewritten: boolean }
+type AssetEvent = Extract<ControlEvent, { event: 'vm-asset' }>
 type NetworkBackendKind = 'wisp' | 'tailscale' | 'easytier'
 interface HostPreferencesStatus {
   networkError: string | null
@@ -61,7 +60,7 @@ interface BrowserApi {
   exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
-  onEvent(listener: (event: SignInEvent | AssetEvent) => void): () => void
+  onEvent(listener: (event: ControlEvent) => void): () => void
 }
 /** The slice of upstream's `ctx.workspaces` (`@deepseek-ai/dsh-api-workspace-controller`) used here. */
 interface WorkspaceView { workspaceId: string; path: string; title: string }
@@ -796,6 +795,7 @@ function PrepareLocalVm({ onDone }: { onDone(ready: boolean): void }) {
   </Modal>
 }
 
+const downloads = createSnapshotStore<Record<string, ComponentDownload>>({})
 const vmAssets = createSnapshotStore<Partial<Record<AssetEvent['asset'], AssetEvent>>>({})
 const accent = 'var(--dsw-alias-brand-primary-new-colorprimary-new-color)'
 const activityTitle: CSSProperties = { ...groupTitle, display: 'flex', alignItems: 'center', gap: 7 }
@@ -807,28 +807,46 @@ function useVmDownloads() {
 
 function BrowserActivity({ useSessionStatus }: { useSessionStatus: UseSessionStatus }) {
   const parts = useVmDownloads()
-  return parts.some(part => part.state === 'loading')
-    ? <LinuxProgress parts={parts} />
-    : <AppUpdate notice useSessionStatus={useSessionStatus} />
+  const components = useSyncExternalStore(downloads.subscribe, downloads.getSnapshot)
+  if (parts.some(part => part.state === 'loading')) return <LinuxProgress parts={parts} />
+  const entries = Object.entries(components)
+  if (!entries.length) return <AppUpdate notice useSessionStatus={useSessionStatus} />
+  return <div className="browser-notice linux-background">
+    <div style={{ display: 'grid', gap: 12, maxHeight: '30vh', overflowY: 'auto' }}>
+      {entries.map(([name, { loaded, total, installing }]) => {
+        const action = installing ? (zh ? '正在安装' : 'Installing') : (zh ? '正在下载' : 'Downloading')
+        return <div key={name}>
+          <DownloadMeter label={action + ' ' + name} loaded={loaded} total={installing ? undefined : total} />
+        </div>
+      })}
+    </div>
+  </div>
 }
 
 function LinuxProgress({ parts, expected }: { parts: AssetEvent[]; expected?: number }) {
   const total = expected ?? parts.reduce((sum, part) => sum + part.total, 0)
   const loaded = Math.min(total, parts.reduce((sum, part) => sum + part.loaded, 0))
-  const percent = Math.floor(100 * loaded / total)
-  const size = `${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`
   return <div className={expected === undefined ? 'browser-notice linux-background' : 'linux-preparing'}>
-    {expected === undefined && <div style={{ ...activityTitle, marginBottom: 6 }}>
-      <IconDownloadOutlineRegular size={16} aria-hidden="true" />{T.sandboxProgress}
+    <DownloadMeter label={T.sandboxProgress} loaded={loaded} total={total} hideTitle={expected !== undefined} />
+  </div>
+}
+
+function DownloadMeter({ label, loaded, total, hideTitle }: { label: string; loaded: number; total?: number; hideTitle?: boolean }) {
+  const percent = total ? Math.min(100, Math.floor(100 * loaded / total)) : undefined
+  const size = total ? `${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`
+    : loaded < 1e6 ? `${Math.round(loaded / 1000)} KB` : `${(loaded / 1e6).toFixed(1)} MB`
+  return <>
+    {!hideTitle && <div style={{ ...activityTitle, marginBottom: 6 }}>
+      <IconDownloadOutlineRegular size={16} aria-hidden="true" />{label}
     </div>}
     <div style={{ ...note(false), display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums', marginBottom: 7 }}>
-      <span>{size}</span><span style={{ color: accent, fontWeight: 500 }}>{percent}%</span>
+      <span>{size}</span>{percent !== undefined && <span style={{ color: accent, fontWeight: 500 }}>{percent}%</span>}
     </div>
-    <div role="progressbar" aria-label={T.sandboxProgress} aria-valuenow={percent} aria-valuetext={`${percent}%, ${size}`}
-      style={{ height: 5, borderRadius: 8, background: 'var(--dsw-alias-border-l2)' }}>
-      <div style={{ width: percent + '%', height: '100%', borderRadius: 'inherit', background: accent }} />
+    <div role="progressbar" aria-label={label} aria-valuenow={percent} aria-valuetext={percent === undefined ? size : `${percent}%, ${size}`}
+      style={{ height: 5, borderRadius: 8, overflow: 'hidden', background: 'var(--dsw-alias-border-l2)' }}>
+      <div style={{ width: percent === undefined ? '35%' : percent + '%', height: '100%', borderRadius: 'inherit', background: accent }} />
     </div>
-  </div>
+  </>
 }
 
 // Use the frame's own collapse state, including manual resizes and the mobile drawer.
@@ -846,7 +864,9 @@ function BrowserActivityStyles() {
       }
       [data-sidebar-collapsed] [data-slot="sidebar.footer.action"] .browser-notice,
       body:has(.linux-preparing) .browser-notice { display: none }
+      @keyframes dsh-download { from { transform: translateX(-100%) } to { transform: translateX(290%) } }
       @media (prefers-reduced-motion: no-preference) {
+        .linux-background [role="progressbar"]:not([aria-valuenow]) > div { animation: dsh-download 1.3s ease-in-out infinite }
         :is(.linux-preparing, .linux-background) [role="progressbar"] > div { transition: width 120ms linear }
       }
   `}</style>
@@ -1453,6 +1473,10 @@ export function apply(ctx: Context): void {
   if (!IOS_APP) Object.assign(browser, { ConnectInstance })
   const effect = (ctx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(ctx)
   const stop = browser.onEvent((event) => {
+    if (event.event === 'vm-component') downloads.update(current => {
+      if (event.progress) current[event.name] = event.progress
+      else delete current[event.name]
+    })
     if (event.event === 'vm-asset') vmAssets.update(assets => { assets[event.asset] = event })
     // Only a rewritten (non-loopback page) callback needs the paste step.
     if (event.event === 'account-sign-in-started' && event.rewritten) {

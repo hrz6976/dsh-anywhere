@@ -69,6 +69,8 @@ For a local Anywhere workspace, choose either sign-in method below.
 
 The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --user <package>` or a virtual environment for Python packages. For system packages, use `apk add <package>`. If the agent gets a read-only filesystem error, it can request approval for that command alone.
 
+Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. Linux packages installed automatically on first use show the same progress.
+
 Linux stops after 10 idle minutes in the browser or 5 minutes in the iOS app. An active terminal, command or background process keeps it running. The next command restarts Linux automatically. Save work in the workspace or home directory. Changes on the VM's temporary root filesystem disappear when it stops.
 
 Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`$XDG_CACHE_HOME` under `$TMPDIR`). These survive automatic idle restarts within a session and clear on the first Linux boot of a new session. pip caching is off by default. Run `unset PIP_NO_CACHE_DIR` to allow caching in the current shell. Node, npm and pnpm keep their own cache settings.

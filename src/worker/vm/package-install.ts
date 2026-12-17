@@ -1,7 +1,7 @@
 import { runtimeAsset } from './runtime-asset.ts'
 import { fetchAsset } from './fetch-asset.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
-import type { ToolPackages } from '../../shared/protocol.ts'
+import type { ControlEvent, ToolPackages } from '../../shared/protocol.ts'
 import { DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
 import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
@@ -52,24 +52,21 @@ export function packageCommands(
   urlFor: (path: string) => string,
   getKernel: () => Pick<WorkerKernel, 'exec'>,
   runtimes: PrefetchRuntimes = {},
+  report?: (event: Extract<ControlEvent, { event: 'vm-component' }>) => void,
 ): CommandsOption {
   const pending = new Map<string, Promise<void>>()
-  async function install(group: string, log: (line: string) => void) {
-    const pack = packages[group]
-    const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + group], { user: 'root' })
-    if (installed.exitCode === 0) return
-    const label = group
-    const tracker = new DownloadProgressTracker('[dsh]', label, log)
-    tracker.start()
+  async function install(name: string, log: (line: string) => void, tracker: DownloadProgressTracker) {
+    const pack = packages[name]!
     const response = await fetchAsset(urlFor(pack.url), { cache: 'force-cache' })
-    if (!response.ok) throw new Error(`${label}: HTTP ${response.status}`)
+    if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
     const bytes = await readResponseBytes(response, tracker, pack.bytes)
-    if (bytes.length !== pack.bytes) throw new Error(`${label}: incomplete download`)
+    if (bytes.length !== pack.bytes) throw new Error(`${name}: incomplete download`)
     const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
     const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
-    if (hex !== pack.sha256) throw new Error(`${label}: checksum mismatch`)
+    if (hex !== pack.sha256) throw new Error(`${name}: checksum mismatch`)
+    report?.({ event: 'vm-component', name, progress: { loaded: pack.bytes, total: pack.bytes, installing: true } })
     const size = formatByteSize(pack.bytes)
-    log(`Downloaded ${label}: ${size} / ${size}. Installing…`)
+    log(`Downloaded ${name}: ${size} / ${size}. Installing…`)
     const result = await getKernel().exec('/bin/sh', ['-euc', [
       'cd /data/dsh-tools',
       'test ! -d "$1" || exit 0',
@@ -79,27 +76,46 @@ export function packageCommands(
       'tar -xz -C "$stage"',
       'mv "$stage" "$1"',
     ].join('\n'), 'install', pack.sha256], { user: 'root', input: bytes, timeout: 180_000 })
-    if (result.exitCode !== 0) throw new Error(`${label}: ${result.stderr}`)
+    if (result.exitCode !== 0) throw new Error(`${name}: ${result.stderr}`)
   }
 
-  async function ensurePackage(group: string, log: (line: string) => void): Promise<void> {
-    let task = pending.get(group)
-    if (!task) {
-      task = install(group, log).finally(() => pending.delete(group))
-      pending.set(group, task)
+  async function download(name: string, log: (line: string) => void, explicit: boolean) {
+    const pack = packages[name]
+    const urls = runtimes[name]
+    if (pack) {
+      const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + name], { user: 'root' })
+      if (installed.exitCode === 0) {
+        if (explicit) log(`[dsh] ${name}: already installed`)
+        return
+      }
     }
-    await task
-  }
-
-  async function warmRuntime(name: string, urls: readonly string[], log: (line: string) => void): Promise<void> {
-    const tracker = new DownloadProgressTracker('[dsh]', name, log, { expectedResponses: urls.length })
+    const tracker = new DownloadProgressTracker('[dsh]', name, log, {
+      expectedResponses: urls?.length,
+      onBytes: (loaded, total) => report?.({ event: 'vm-component', name, progress: { loaded, total: pack?.bytes ?? total } }),
+    })
     tracker.start()
-    for (const url of urls) {
-      const response = name === 'office' ? await runtimeAsset(url) : await fetchAsset(url, { cache: 'force-cache' })
-      if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
-      await meteredBody(response, tracker).pipeTo(new WritableStream())
+    try {
+      if (pack) {
+        await install(name, log, tracker)
+        return
+      }
+      for (const url of urls) {
+        const response = name === 'office' ? await runtimeAsset(url) : await fetchAsset(url, { cache: 'force-cache' })
+        if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`)
+        await meteredBody(response, tracker).pipeTo(new WritableStream())
+      }
+      log(`Cached ${name}.`)
+    } finally {
+      report?.({ event: 'vm-component', name, progress: null })
     }
-    log(`Cached ${name}.`)
+  }
+
+  function ensureComponent(name: string, log: (line: string) => void, explicit = false) {
+    const current = pending.get(name)
+    if (current) return current
+    const task = download(name, log, explicit).finally(() => pending.delete(name))
+    pending.set(name, task)
+    return task
   }
 
   return {
@@ -108,7 +124,7 @@ export function packageCommands(
       if (!group || !Object.hasOwn(packages, group)) return 2
       const progress = createStderrProgressWriter(ctx.stderr)
       try {
-        await ensurePackage(group, progress.write)
+        await ensureComponent(group, progress.write)
         return 0
       } catch (error) {
         progress.write(String(error))
@@ -155,18 +171,7 @@ export function packageCommands(
 
       const progress = createStderrProgressWriter(ctx.stderr)
       try {
-        for (const target of targets) {
-          if (Object.hasOwn(packages, target)) {
-            const installed = await getKernel().exec('test', ['-d', '/run/dsh-tools/' + target], { user: 'root' })
-            if (installed.exitCode === 0) {
-              progress.write(`[dsh] ${target}: already installed`)
-            } else {
-              await ensurePackage(target, progress.write)
-            }
-          } else {
-            await warmRuntime(target, runtimes[target]!, progress.write)
-          }
-        }
+        for (const target of targets) await ensureComponent(target, progress.write, true)
         return 0
       } catch (error) {
         progress.write(String(error))
