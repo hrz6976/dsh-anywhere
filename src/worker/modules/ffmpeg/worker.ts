@@ -2,8 +2,8 @@
 import { bindWorkerEntry } from '../../vm/ephemeral-worker.ts'
 import { runFfmpegInMemory, type FfmpegRunRequest, type FfmpegRunResponse } from './runner.ts'
 
-bindWorkerEntry<FfmpegRunRequest, FfmpegRunResponse>(async (req, onProgress) => {
-  const res = await runFfmpegInMemory(req, onProgress)
+bindWorkerEntry<FfmpegRunRequest, FfmpegRunResponse>(async (req, reporter) => {
+  const res = await runFfmpegInMemory(req, reporter)
   return {
     res,
     transfer: [

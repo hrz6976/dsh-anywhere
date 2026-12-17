@@ -24,6 +24,7 @@ vi.mock('../../src/worker/vm/fetch-asset.ts', () => ({
   }),
 }))
 vi.mock('../../src/worker/vm/assets.ts', () => ({
+  reportAsset: vi.fn(),
   loadVmAsset: vi.fn(async () => new Blob(['asset'])),
 }))
 

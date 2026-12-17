@@ -977,6 +977,39 @@ test.describe('chrome-only', () => {
     await expect(meter).toHaveCount(0)
   })
 
+  test('first use of ffprobe shows runtime progress and clears it after failure or success', async ({ page }) => {
+    test.setTimeout(90_000)
+    const failure = Promise.withResolvers<void>()
+    const success = Promise.withResolvers<void>()
+    let attempts = 0
+    await page.route(/\/ffmpeg-core\..*\.wasm/, async route => {
+      if (++attempts === 1) {
+        await failure.promise
+        return route.fulfill({ status: 503, body: 'unavailable' })
+      }
+      await success.promise
+      return route.continue()
+    })
+    await onboard(page)
+    const run = () => page.evaluate(() =>
+      (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', 'ffprobe -version']))
+    const runtime = page.getByRole('progressbar', { name: /ffmpeg/i })
+    const failed = run()
+    try {
+      await expect(runtime).toBeVisible({ timeout: 12_000 })
+    } finally { failure.resolve() }
+    expect((await failed).exitCode).not.toBe(0)
+    await expect(runtime).toHaveCount(0)
+    const retry = run()
+    try {
+      await expect(runtime).toBeVisible()
+    } finally { success.resolve() }
+    const result = await retry
+    expect(result.exitCode, result.stderr).toBe(0)
+    expect(result.stderr).toContain('Fetching FFmpeg runtime')
+    await expect(runtime).toHaveCount(0)
+  })
+
   test('Linux download moves from the dialog to the sidebar and compact composer', async ({ page }) => {
     const download = Promise.withResolvers<void>()
     await page.route(/\/alpine-core\..*\.erofs/, async route => {

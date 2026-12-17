@@ -22,7 +22,7 @@ import {
 } from 'unkernel/web'
 import type { WorkerEndpoint } from '#unkernel/core/worker-protocol.ts'
 import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
-import { IOS_APP, resolveDistrosUrl, type ControlEvent, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
+import { IOS_APP, resolveDistrosUrl, type DistroManifest, type ToolPackages } from '../../shared/protocol.ts'
 import { linuxEnv } from '../../shared/linux-env.ts'
 import { createFfmpegCommands, terminateFfmpegWorker } from '../modules/ffmpeg/index.ts'
 import { closeIdleEdge } from '../modules/edge/index.ts'
@@ -33,7 +33,7 @@ import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/i
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { createTailscaleCommands } from './tailscale-command.ts'
-import { cachedVmAsset, loadVmAsset, type VmAssetProgress } from './assets.ts'
+import { cachedVmAsset, loadVmAsset, reportAsset, type VmAssetProgress } from './assets.ts'
 import { DSH_ROOT, HOST_TMP, USER_HOME, WORKSPACES, type OpfsVfs } from '../opfs-vfs.ts'
 import { localMounts } from '../mounts.ts'
 import { mountReadOnlyVfs, mountVfs } from './vfs-9p.ts'
@@ -190,13 +190,6 @@ export async function getDistroManifest(): Promise<RuntimeManifest> {
 }
 
 let assetLoad: Promise<{ kernel: Blob; alpine: Blob }> | undefined
-type AssetReporter = (event: Extract<ControlEvent, { event: 'vm-asset' | 'vm-component' }>) => void
-let reportAsset: AssetReporter = () => {}
-
-/** Report progress only when a caller actually requests Linux. */
-export function setVmAssetReporter(report: AssetReporter): void {
-  reportAsset = report
-}
 
 function bootAssets(manifest: DistroManifest) {
   return [

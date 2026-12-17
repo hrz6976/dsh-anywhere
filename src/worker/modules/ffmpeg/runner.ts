@@ -8,7 +8,7 @@
 import {
   DownloadProgressTracker,
   compileWasmResponse,
-  type ProgressCallback,
+  type DownloadReporter,
 } from '../../vm/fetch-progress.ts'
 import type { RuntimeFonts } from '../../../shared/protocol.ts'
 import { readFonts } from '../../vm/runtime-fonts.ts'
@@ -145,12 +145,13 @@ let cachedFactory: Promise<FfmpegCoreFactory> | null = null
 let cachedWasmUrl: string | null = null
 let cachedWasmModule: Promise<WebAssembly.Module> | null = null
 
-async function loadFonts(fonts: RuntimeFonts, names: readonly string[], onProgress?: ProgressCallback): Promise<StagedFile[]> {
-  const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', onProgress)
+async function loadFonts(fonts: RuntimeFonts, names: readonly string[], reporter?: DownloadReporter): Promise<StagedFile[]> {
+  const tracker = new DownloadProgressTracker('[ffmpeg]', 'Fonts', reporter)
   tracker.start()
   const wanted = new Set(names.map(name => name.toLowerCase()))
   const faces = await readFonts(fonts, ({ name, family }) =>
     wanted.has(name.toLowerCase()) || wanted.has(family.toLowerCase().replace(/\s/g, '')), tracker)
+  tracker.finish()
   return faces.map(({ name, bytes }) => ({ path: '/dsh-fonts/' + name, data: bytes }))
 }
 
@@ -178,7 +179,7 @@ async function loadFactory(coreJsUrl: string): Promise<FfmpegCoreFactory> {
   return await cachedFactory
 }
 
-async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): Promise<WebAssembly.Module> {
+async function loadWasmModule(wasmUrl: string, reporter?: DownloadReporter): Promise<WebAssembly.Module> {
   if (cachedWasmModule !== null && cachedWasmUrl === wasmUrl) return await cachedWasmModule
   cachedWasmUrl = wasmUrl
   cachedWasmModule = (async () => {
@@ -188,7 +189,7 @@ async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): P
       const bytes = await readFile(fileURLToPath(wasmUrl))
       return await WebAssembly.compile(bytes)
     }
-    const tracker = new DownloadProgressTracker('[ffmpeg]', 'FFmpeg runtime', onProgress, { expectedResponses: 1 })
+    const tracker = new DownloadProgressTracker('[ffmpeg]', 'FFmpeg runtime', reporter, { expectedResponses: 1 })
     tracker.start()
     const res = await fetch(wasmUrl)
     if (!res.ok) throw new Error(`Failed to fetch ffmpeg-core.wasm (${String(res.status)}) from ${wasmUrl}`)
@@ -207,12 +208,12 @@ async function loadWasmModule(wasmUrl: string, onProgress?: ProgressCallback): P
 
 export async function runFfmpegInMemory(
   req: FfmpegRunRequest,
-  onProgress?: ProgressCallback,
+  reporter?: DownloadReporter,
 ): Promise<FfmpegRunResponse> {
   const [createCore, wasmModule, fonts] = await Promise.all([
     loadFactory(req.coreJsUrl),
-    loadWasmModule(req.wasmUrl, onProgress),
-    req.fonts && req.neededFonts ? loadFonts(req.fonts, req.neededFonts, onProgress) : Promise.resolve<StagedFile[]>([]),
+    loadWasmModule(req.wasmUrl, reporter),
+    req.fonts && req.neededFonts ? loadFonts(req.fonts, req.neededFonts, reporter) : Promise.resolve<StagedFile[]>([]),
   ])
 
   let stdinOffset = 0

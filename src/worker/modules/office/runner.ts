@@ -18,7 +18,7 @@ import {
   DownloadProgressTracker,
   compileWasmResponse,
   meteredBody,
-  type ProgressCallback,
+  type DownloadReporter,
 } from '../../vm/fetch-progress.ts'
 
 export type OfficeErrorCode =
@@ -264,10 +264,10 @@ async function probeWasmSource(source: OfficeWasmSource | null): Promise<string 
 
 async function loadWasmAssets(
   { source, bytes, extension }: Exclude<OfficeJobRequest, { op: 'discover' }>,
-  onProgress?: ProgressCallback,
+  reporter?: DownloadReporter,
 ): Promise<LoadedWasmAssets | null> {
   if (!source?.wasm) return null
-  const tracker = new DownloadProgressTracker('[office]', 'LibreOffice runtime', onProgress, { expectedResponses: 4 })
+  const tracker = new DownloadProgressTracker('[office]', 'LibreOffice runtime', reporter, { expectedResponses: 4 })
   tracker.start()
   if (cachedEngine?.wasm !== source.wasm || cachedEngine.loader !== source.loader) {
     const response = await runtimeAsset(source.wasm).catch(() => null)
@@ -1055,7 +1055,7 @@ async function convertWithReamkit(bytes: Uint8Array, format: string, maxOutputBy
 
 export async function runOfficeJob(
   req: OfficeJobRequest,
-  onProgress?: ProgressCallback,
+  reporter?: DownloadReporter,
 ): Promise<OfficeJobResponse> {
   if (req.op === 'discover') {
     const version = await probeWasmSource(req.source)
@@ -1077,7 +1077,7 @@ export async function runOfficeJob(
 
   const maxOutputBytes = req.maxOutputBytes ?? 128 * 1024 * 1024
   const timeoutMs = req.timeoutMs ?? 120_000
-  const assets = await loadWasmAssets(req, onProgress)
+  const assets = await loadWasmAssets(req, reporter)
 
   if (req.op === 'renderImages') {
     if (assets === null) {

@@ -5,6 +5,13 @@ import { IOS_APP, VM_ASSET_CACHE, type ControlEvent } from '../../shared/protoco
 
 export type VmAssetProgress = Extract<ControlEvent, { event: 'vm-asset' }>
 
+type AssetReporter = (event: Extract<ControlEvent, { event: 'vm-asset' | 'vm-component' }>) => void
+export let reportAsset: AssetReporter = () => {}
+
+export function setVmAssetReporter(report: AssetReporter): void {
+  reportAsset = report
+}
+
 export async function cachedVmAsset(url: string, size: number): Promise<Blob | undefined> {
   try {
     const cache = await caches.open(VM_ASSET_CACHE)

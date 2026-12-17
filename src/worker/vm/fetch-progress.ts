@@ -5,7 +5,13 @@
  * non-TTY agent subprocess logs (`stderr`), without ANSI escape codes or carriage-return noise.
  */
 
-export type ProgressCallback = (message: string) => void
+import type { ComponentDownload, ControlEvent } from '../../shared/protocol.ts'
+
+export type ComponentEvent = Extract<ControlEvent, { event: 'vm-component' }>
+export interface DownloadReporter {
+  log: (message: string) => void
+  report?: (event: ComponentEvent) => void
+}
 
 export function formatByteSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -16,19 +22,17 @@ export function formatByteSize(bytes: number): string {
 export interface DownloadProgressOptions {
   /** Size of the entire download when known before fetching the first file. */
   readonly expectedBytes?: number
-  /** Number of parallel HTTP responses expected in this batch (defaults to 1). */
+  /** Number of HTTP responses expected in this batch (defaults to 1). */
   readonly expectedResponses?: number
   /** Minimum interval in ms between incremental progress lines (defaults to 1500 ms). */
   readonly intervalMs?: number
-  /** Numeric UI updates have their own cadence, independent of terminal logging. */
-  readonly onBytes?: (loaded: number, total?: number) => void
 }
 
 export class DownloadProgressTracker {
   private readonly prefix: string
   private readonly label: string
-  private readonly onProgress: ProgressCallback | undefined
-  private readonly expectedResponses: number
+  private readonly reporter?: DownloadReporter
+  private expectedResponses: number
   private readonly expectedBytes?: number
   private readonly intervalMs: number
   private knownResponses = 0
@@ -37,31 +41,33 @@ export class DownloadProgressTracker {
   private unknownTotal = false
   private lastReportAt = 0
   private lastSampleAt = -Infinity
-  private readonly onBytes: DownloadProgressOptions['onBytes']
   private lastReportedBytes = 0
   private started = false
 
   constructor(
     prefix: string,
     label: string,
-    onProgress?: ProgressCallback,
+    reporter?: DownloadReporter,
     opts: DownloadProgressOptions = {},
   ) {
     this.prefix = prefix
     this.label = label
-    this.onProgress = onProgress
+    this.reporter = reporter
     this.expectedResponses = opts.expectedResponses ?? 1
     this.expectedBytes = opts.expectedBytes
     this.intervalMs = opts.intervalMs ?? 1_500
-    this.onBytes = opts.onBytes
   }
 
   start(): void {
     if (this.started) return
     this.started = true
     this.lastReportAt = performance.now()
-    this.onBytes?.(0, this.total)
-    this.onProgress?.(`${this.prefix} Fetching ${this.label}...`)
+    this.sample()
+    this.reporter?.log(`${this.prefix} Fetching ${this.label}...`)
+  }
+
+  expectRemaining(count: number): void {
+    this.expectedResponses = this.knownResponses + count
   }
 
   addTotal(bytes: number | null): void {
@@ -77,21 +83,32 @@ export class DownloadProgressTracker {
     if (bytes <= 0) return
     this.loadedBytes += bytes
     const now = performance.now()
-    if (this.onBytes && (now - this.lastSampleAt >= 100 || this.loadedBytes === this.totalBytes || this.loadedBytes === this.expectedBytes)) {
+    // Keep UI updates independent of terminal throttling and flush each completed file.
+    const complete = this.loadedBytes === this.totalBytes || this.loadedBytes === this.expectedBytes
+    if (this.reporter?.report && (complete || now - this.lastSampleAt >= 100)) {
       this.lastSampleAt = now
-      this.onBytes(this.loadedBytes, this.total)
+      this.sample()
     }
-    if (!this.onProgress) return
+    if (!this.reporter) return
     if (now - this.lastReportAt < this.intervalMs || this.loadedBytes === this.lastReportedBytes) return
     this.lastReportAt = now
     this.lastReportedBytes = this.loadedBytes
     this.emitProgress()
   }
 
+  private sample(progress: ComponentDownload | null = { loaded: this.loadedBytes, total: this.total }): void {
+    this.reporter?.report?.({ event: 'vm-component', name: this.label, progress })
+  }
+
+  finish(): void {
+    this.sample(null)
+  }
+
   initializing(): void {
-    if (!this.onProgress || !this.started) return
+    if (!this.reporter || !this.started) return
+    this.finish()
     const size = this.loadedBytes > 0 ? ` (${formatByteSize(this.loadedBytes)})` : ''
-    this.onProgress(`${this.prefix} Initializing ${this.label}${size}...`)
+    this.reporter.log(`${this.prefix} Initializing ${this.label}${size}...`)
   }
 
   private get total(): number | undefined {
@@ -101,15 +118,15 @@ export class DownloadProgressTracker {
   }
 
   private emitProgress(): void {
-    if (!this.onProgress) return
+    if (!this.reporter) return
     const total = this.total
     if (total !== undefined) {
       const pct = Math.min(100, Math.round((this.loadedBytes / total) * 100))
-      this.onProgress(
+      this.reporter.log(
         `${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)} / ${formatByteSize(total)} (${String(pct)}%)`,
       )
     } else {
-      this.onProgress(`${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)}`)
+      this.reporter.log(`${this.prefix} Fetching ${this.label}: ${formatByteSize(this.loadedBytes)}`)
     }
   }
 }

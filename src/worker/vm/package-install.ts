@@ -1,8 +1,8 @@
 import { runtimeAsset } from './runtime-asset.ts'
 import { fetchAsset } from './fetch-asset.ts'
 import type { CommandsOption, WorkerKernel } from 'unkernel/web'
-import type { ControlEvent, DistroManifest, ToolPackages } from '../../shared/protocol.ts'
-import { DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
+import type { DistroManifest, ToolPackages } from '../../shared/protocol.ts'
+import { type ComponentEvent, DownloadProgressTracker, formatByteSize, meteredBody, readResponseBytes } from './fetch-progress.ts'
 import { createStderrProgressWriter, writeStreamBytes } from './guest-paths.ts'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
@@ -50,7 +50,7 @@ export function packageCommands(
   urlFor: (path: string) => string,
   getKernel: () => Pick<WorkerKernel, 'exec'>,
   runtimes: DistroManifest['prefetch'] = {},
-  report?: (event: Extract<ControlEvent, { event: 'vm-component' }>) => void,
+  report?: (event: ComponentEvent) => void,
 ): CommandsOption {
   const pending = new Map<string, Promise<void>>()
   async function install(name: string, log: (line: string) => void, tracker: DownloadProgressTracker) {
@@ -87,9 +87,8 @@ export function packageCommands(
         return
       }
     }
-    const tracker = new DownloadProgressTracker('[dsh]', name, log, {
+    const tracker = new DownloadProgressTracker('[dsh]', name, { log, report }, {
       expectedBytes: pack?.bytes ?? runtime.bytes,
-      onBytes: (loaded, total) => report?.({ event: 'vm-component', name, progress: { loaded, total } }),
     })
     tracker.start()
     try {
@@ -105,7 +104,7 @@ export function packageCommands(
       }
       log(`Cached ${name}.`)
     } finally {
-      report?.({ event: 'vm-component', name, progress: null })
+      tracker.finish()
     }
   }
 

@@ -8,6 +8,8 @@
  */
 
 import { IOS_APP } from '../../shared/protocol.ts'
+import { reportAsset } from './assets.ts'
+import type { ComponentEvent, DownloadReporter } from './fetch-progress.ts'
 
 // A failed worker script has no job response. Keep it distinct from a rejected job.
 export class WorkerCrashError extends Error {}
@@ -21,6 +23,7 @@ export type WorkerWireResponse<Res> =
   | { readonly id: number; readonly ok: true; readonly res: Res }
   | { readonly id: number; readonly ok: false; readonly code?: string; readonly error: string }
   | { readonly id: number; readonly progress: string }
+  | { readonly id: number; readonly download: ComponentEvent }
 
 interface PlatformWorkerHandle<Req> {
   post(msg: WorkerWireRequest<Req>, transfer: ArrayBuffer[]): void
@@ -78,6 +81,12 @@ export function createEphemeralWorkerPool<Req, Res>(
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let queueTail: Promise<void> = Promise.resolve()
   let nextId = 1
+  const downloads = new Set<string>()
+
+  function clearDownloads(): void {
+    for (const name of downloads) reportAsset({ event: 'vm-component', name, progress: null })
+    downloads.clear()
+  }
 
   function clearIdle(): void {
     if (idleTimer !== null) {
@@ -88,6 +97,7 @@ export function createEphemeralWorkerPool<Req, Res>(
 
   async function terminate(): Promise<void> {
     clearIdle()
+    clearDownloads()
     const active = current
     current = null
     spawning = null
@@ -199,6 +209,7 @@ export function createEphemeralWorkerPool<Req, Res>(
             settled = true
             opts.signal?.removeEventListener('abort', onAbort)
             if (current === worker) {
+              clearDownloads()
               worker.onMessage = null
               worker.onError = null
             }
@@ -215,6 +226,13 @@ export function createEphemeralWorkerPool<Req, Res>(
             if (msg.id !== id) return
             if ('progress' in msg) {
               opts.onProgress?.(msg.progress)
+              return
+            }
+            if ('download' in msg) {
+              const { name, progress } = msg.download
+              if (progress) downloads.add(name)
+              else downloads.delete(name)
+              reportAsset(msg.download)
               return
             }
             scheduleIdle(idleMs)
@@ -246,7 +264,7 @@ export function createEphemeralWorkerPool<Req, Res>(
 export function bindWorkerEntry<Req, Res>(
   handler: (
     req: Req,
-    onProgress: (message: string) => void,
+    reporter: DownloadReporter,
   ) => Promise<{ readonly res: Res; readonly transfer?: ArrayBuffer[] }>,
   errorCodeOf?: (err: unknown) => string | undefined,
 ): void {
@@ -257,10 +275,10 @@ export function bindWorkerEntry<Req, Res>(
   async function dispatch(port: PortLike, msg: WorkerWireRequest<Req>): Promise<void> {
     if (typeof msg?.id !== 'number') return
     try {
-      const reportProgress = (progress: string) => {
-        port.postMessage({ id: msg.id, progress })
-      }
-      const { res, transfer } = await handler(msg.req, reportProgress)
+      const { res, transfer } = await handler(msg.req, {
+        log: progress => port.postMessage({ id: msg.id, progress }),
+        report: download => port.postMessage({ id: msg.id, download }),
+      })
       port.postMessage({ id: msg.id, ok: true, res }, transfer)
     } catch (err) {
       const code = errorCodeOf?.(err)

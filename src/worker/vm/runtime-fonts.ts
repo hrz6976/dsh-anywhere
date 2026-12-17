@@ -33,6 +33,7 @@ export async function readFonts(
 
   const faces = fonts.faces.filter(select)
   const names = new Set(faces.filter(face => !face.asset).map(face => face.name))
+  tracker?.expectRemaining((names.size ? 1 : 0) + faces.filter(face => face.asset).length)
   const base = names.size ? await extractTarStream(await open(fonts.base), name => names.has(name)) : undefined
   const loaded = []
   for (const { name, family, asset } of faces) {

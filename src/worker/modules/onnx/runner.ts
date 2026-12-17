@@ -10,7 +10,7 @@ import * as ort from 'onnxruntime-web/jspi'
 import {
   DownloadProgressTracker,
   readResponseBytes,
-  type ProgressCallback,
+  type DownloadReporter,
 } from '../../vm/fetch-progress.ts'
 import {
   decodeNpz,
@@ -89,7 +89,7 @@ let wasmReady: Promise<void> | null = null
 // `onnx-worker.js` here; threads would also need cross-origin isolation the app does not have.
 ort.env.wasm.numThreads = 1
 
-function initWasm(wasmUrl: string, onProgress?: ProgressCallback): Promise<void> {
+function initWasm(wasmUrl: string, reporter?: DownloadReporter): Promise<void> {
   wasmReady ??= (async () => {
     if (wasmUrl.startsWith('file://')) {
       const { readFile } = await import('node:fs/promises')
@@ -98,7 +98,7 @@ function initWasm(wasmUrl: string, onProgress?: ProgressCallback): Promise<void>
       ort.env.wasm.wasmBinary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
       return
     }
-    const tracker = new DownloadProgressTracker('[onnx]', 'ONNX Runtime', onProgress, { expectedResponses: 1 })
+    const tracker = new DownloadProgressTracker('[onnx]', 'ONNX Runtime', reporter, { expectedResponses: 1 })
     tracker.start()
     const res = await fetch(wasmUrl, { cache: 'force-cache' })
     if (!res.ok) throw new Error(`Failed to fetch ONNX Runtime WASM (${String(res.status)}) from ${wasmUrl}`)
@@ -192,7 +192,7 @@ function encodeOutputs(tensors: Record<string, TensorData>, format: 'npz' | 'jso
 
 export async function runOnnxInWorker(
   req: OnnxRunRequest,
-  onProgress?: ProgressCallback,
+  reporter?: DownloadReporter,
 ): Promise<OnnxRunResponse> {
   try {
     if (req.op === 'info') {
@@ -208,7 +208,7 @@ export async function runOnnxInWorker(
       }
     }
 
-    if (req.model.bytes !== undefined) await initWasm(req.wasmUrl, onProgress)
+    if (req.model.bytes !== undefined) await initWasm(req.wasmUrl, reporter)
     const cached = await getSession(req.model, req.provider)
     if (cached === null) return { ok: false, modelMissing: true }
     const { session, provider } = cached

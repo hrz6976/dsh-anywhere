@@ -3,8 +3,8 @@ import { bindWorkerEntry } from '../../vm/ephemeral-worker.ts'
 import { OfficeWorkerError, runOfficeJob, type OfficeJobRequest, type OfficeJobResponse } from './runner.ts'
 
 bindWorkerEntry<OfficeJobRequest, OfficeJobResponse>(
-  async (req, onProgress) => {
-    const res = await runOfficeJob(req, onProgress)
+  async (req, reporter) => {
+    const res = await runOfficeJob(req, reporter)
     const transfer: ArrayBuffer[] = []
     if (res.op === 'convert') {
       transfer.push(res.output.buffer as ArrayBuffer)
