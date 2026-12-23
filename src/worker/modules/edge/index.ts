@@ -1,5 +1,6 @@
 import { IOS_APP, resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
 import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../../opfs-vfs.ts'
+import { reportAsset } from '../../vm/assets.ts'
 import { attachGuestNetwork } from '../../vm/network-host.ts'
 import { edgeMounts, EdgeStorage } from './storage.ts'
 import { prepareProfilePnpm } from './plugins.ts'
@@ -8,7 +9,7 @@ import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 type Grant = { path: string; writable: boolean }
 type Exit = { type: 'exit'; code: number } | { type: 'signal'; signal: number; coreDumped: false }
 type Options = { cwd?: string; env?: Record<string, string> }
-let host: { disk: OpfsVfs; archive: string }
+let host: { disk: OpfsVfs; archive: EdgeLaunch['archive'] }
 const webProfile = DSH_HOME + '/profiles/web'
 let profileIdle = Promise.resolve()
 
@@ -51,9 +52,10 @@ function release(runtime: Runtime) {
   idle = { runtime, timer: setTimeout(closeIdleEdge, IOS_APP ? 0 : 5_000) }
 }
 
-export function configureEdge(disk: OpfsVfs, manifest: DistroManifest): void {
+export function configureEdge(disk: OpfsVfs, manifest: Pick<DistroManifest, 'edge' | 'prefetch' | 'distrosBase'>): void {
   closeIdleEdge()
-  host = { disk, archive: resolveDistrosUrl(manifest.edge, self.location.href, manifest.distrosBase) }
+  const url = resolveDistrosUrl(manifest.edge, self.location.href, manifest.distrosBase)
+  host = { disk, archive: { url, bytes: manifest.prefetch.edge.bytes } }
 }
 
 function pipe() {
@@ -77,10 +79,12 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
   const send = (message: EdgeRequest) => runtime?.worker.postMessage(message)
   let stopped = false
   let killed = false
+  let downloading = false
   let finish: Awaited<ReturnType<typeof prepareProfilePnpm>>
   function stop(outcome: Exit | Error) {
     if (stopped) return
     stopped = true
+    if (downloading) reportAsset({ event: 'vm-component', name: 'edge', progress: null })
     storage.close()
     if (runtime) {
       if (runtime.authority && owner === host && !killed && !(outcome instanceof Error)) release(runtime)
@@ -100,6 +104,10 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
   const onMessage = ({ data }: MessageEvent<EdgeResponse | { type: 'wasmer-filesystem-rpc' }>) => {
     if (stopped) return
     switch (data.type) {
+      case 'download':
+        downloading = data.download.progress !== null
+        reportAsset(data.download)
+        break
       case 'wasmer-filesystem-rpc': void storage.respond(data).catch(fail); break
       case 'error': fail(data.message); break
       case 'stdout': stdout.output.enqueue(data.bytes); break

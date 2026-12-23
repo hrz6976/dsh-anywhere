@@ -7,6 +7,7 @@ import { installWispNetworkGlobals } from '../../../../node_modules/@wasmer/sdk/
 import { createWasmerMemory } from './memory.ts'
 import { EdgeNetwork } from './network.ts'
 import { configureGuestNetwork, guestNetwork } from '../../vm/guest-network.ts'
+import { DownloadProgressTracker, meteredBody } from '../../vm/fetch-progress.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 installHostFileSystemWorkerBridge()
@@ -63,14 +64,27 @@ child.on('exit', code => process.exit(code ?? 1))
 
 const send = (message: EdgeResponse) => self.postMessage(message)
 
-async function read(url: string, gzip = false) {
+async function fetchFile(url: string) {
   const response = await fetch(url, { cache: 'force-cache' })
-  if (!response.ok || !response.body) throw Error('Failed to fetch ' + url + ' (HTTP ' + response.status + ')')
-  const body = gzip ? response.body.pipeThrough(new DecompressionStream('gzip')) : response.body
-  return new Uint8Array(await new Response(body).arrayBuffer())
+  if (!response.ok) throw Error('Failed to fetch ' + url + ' (HTTP ' + response.status + ')')
+  return response
 }
 
-async function createRuntime(archive: string) {
+async function readArchive({ url, bytes }: EdgeLaunch['archive']) {
+  // PTC uses the process streams for RPC and diagnostics. Send progress separately.
+  const tracker = new DownloadProgressTracker('[dsh]', 'edge', {
+    log() {}, report: download => send({ type: 'download', download }),
+  }, { expectedBytes: bytes })
+  tracker.start()
+  try {
+    const body = meteredBody(await fetchFile(url), tracker).pipeThrough(new DecompressionStream('gzip'))
+    return new Uint8Array(await new Response(body).arrayBuffer())
+  } finally {
+    tracker.finish()
+  }
+}
+
+async function createRuntime(archive: EdgeLaunch['archive']) {
   const base = new URL('./wasmer/', self.location.href)
   const sdk: typeof import('@wasmer/sdk/browser') = await import(new URL('dist/index.js', base).href)
   const init: typeof initWasmer = (await import(new URL('pkg/wasmer_sdk_js.js', base).href)).default
@@ -81,7 +95,7 @@ async function createRuntime(archive: string) {
   const client = new sdk.Wasmer()
   // SDK 0.19.1 exposes native directory mounts on its lower-level builder only.
   const core = await (client as unknown as { getCore(): Promise<WasmerCore> }).getCore()
-  const pkg = await core.loadPackageBytes(await read(archive, true))
+  const pkg = await core.loadPackageBytes(await readArchive(archive))
   return { sdk, client, core, pkg }
 }
 
@@ -98,7 +112,8 @@ async function createSandbox(launch: EdgeLaunch, { sdk, client, core, pkg }: Run
   }
   if (launch.command === 'ptc') {
     const url = new URL('./ptc.mjs' + self.location.search, self.location.href)
-    builder.file('ptc.mjs', await read(url.href))
+    const bootstrap = await fetchFile(url.href)
+    builder.file('ptc.mjs', new Uint8Array(await bootstrap.arrayBuffer()))
   }
   const network = launch.command === 'ptc' ? undefined : new EdgeNetwork(guestNetwork())
   if (network) {

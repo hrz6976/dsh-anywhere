@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkerModuleLoader } from '#dsh-runtime/module-system/module-loader.ts'
 import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
-import type { DistroManifest } from '../../src/shared/protocol.ts'
+import { setVmAssetReporter } from '../../src/worker/vm/assets.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs } from '../../src/worker/opfs-vfs.ts'
 import { configureEdge, edgeKernel } from '../../src/worker/modules/edge/index.ts'
@@ -48,6 +48,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   ios = false
+  setVmAssetReporter(() => {})
   vi.useRealTimers()
   await disk.close()
   vi.unstubAllGlobals()
@@ -72,13 +73,26 @@ function mockEdge() {
     postMessage = vi.fn()
     terminate = vi.fn()
   })
-  configureEdge(disk, { edge: 'edge.webc.gz' } as DistroManifest)
+  configureEdge(disk, { edge: 'edge.webc.gz', prefetch: { edge: { files: ['edge.webc.gz'], bytes: 123 } } })
   const lookup = () => edgeKernel.spawn('pnpm', ['config', 'get', 'registry'], { cwd: profile })
   const exit = (worker: Worker, code = 0) => worker.onmessage!(new MessageEvent('message', { data: { type: 'exit', code } }))
   return { workers, lookup, exit }
 }
 
 describe('Edge profile plugins', () => {
+  it('clears pending Edge.js download progress when the worker is killed', async () => {
+    const { workers } = mockEdge()
+    const report = vi.fn()
+    setVmAssetReporter(report)
+    const proc = await edgeKernel.spawn('node', [], {})
+    const download = { event: 'vm-component', name: 'edge', progress: { loaded: 10, total: 123 } }
+    workers[0].onmessage!(new MessageEvent('message', { data: { type: 'download', download } }))
+    expect(report).toHaveBeenCalledWith(download)
+    proc.kill('SIGKILL')
+    await proc.ended
+    expect(report).toHaveBeenLastCalledWith({ ...download, progress: null })
+  })
+
   it('reuses a warm runtime for queued commands, resets the idle timer and isolates different grants', async () => {
     const { workers, lookup, exit } = mockEdge()
     const first = await lookup()

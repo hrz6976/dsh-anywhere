@@ -157,7 +157,7 @@ export function packageCommands(
           lines.push(`  ${name.padEnd(18)} ${formatByteSize(packages[name]!.bytes).padStart(8)}  (${status})`)
         }
         for (const name of runtimeKeys) {
-          lines.push(`  ${name.padEnd(18)} ${'wasm'.padStart(8)}  (host runtime cache)`)
+          lines.push(`  ${name.padEnd(18)} ${formatByteSize(runtimes[name]!.bytes).padStart(8)}  (host runtime cache)`)
         }
         lines.push('', 'Examples:', '  dsh-get python python-packages', '  dsh-get ffmpeg', '  dsh-get all', '')
         await writeStreamBytes(ctx.stdout, encoder.encode(lines.join('\n')))

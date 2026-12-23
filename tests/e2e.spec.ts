@@ -351,11 +351,11 @@ test('Edge.js reuses the runtime offline with fresh sandboxes and stdin', async 
         worker.onmessage = ({ data }: MessageEvent<EdgeResponse>) => {
           if (data.type === 'error') reject(new Error(data.message))
           else if (data.type === 'exit') data.code === 0 ? resolve(output.trim()) : reject(new Error(output))
-          else output += new TextDecoder().decode(data.bytes)
+          else if (data.type !== 'download') output += new TextDecoder().decode(data.bytes)
         }
         worker.postMessage({
           type: 'launch', command: 'node', args: ['-e', script], cwd: '/workspace',
-          archive: new URL(manifest.edge, location.href).href, env, mounts: [],
+          archive: { url: new URL(manifest.edge, location.href).href, bytes: manifest.prefetch.edge.bytes }, env, mounts: [],
         } satisfies EdgeLaunch)
         worker.postMessage({ type: 'stdin', bytes: input })
         worker.postMessage({ type: 'eof' })
@@ -982,7 +982,8 @@ test.describe('chrome-only', () => {
       (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', command]), command)
     const list = await run('dsh-get --list')
     expect(list.stdout, list.stderr).toContain('poppler-utils')
-    const download = run('dsh-get poppler-utils ffmpeg office')
+    expect(list.stdout).toMatch(/\bedge\s+[\d.]+ MB\s+\(host runtime cache\)/)
+    const download = run('dsh-get poppler-utils ffmpeg office edge')
     const meter = page.getByRole('progressbar')
     try {
       const pkg = page.locator('[data-slot="sidebar.footer.action"]').getByRole('progressbar', { name: /poppler-utils/ })
@@ -1010,6 +1011,7 @@ test.describe('chrome-only', () => {
     expect(result.stderr).toContain('Downloaded poppler-utils')
     expect(result.stderr).toContain('Cached ffmpeg')
     expect(result.stderr).toContain('Cached office')
+    expect(result.stderr).toContain('Cached edge')
     await expect(meter).toHaveCount(0)
     await expect(page.getByRole('region', { name: '有新版本可用' })).toBeVisible()
     expect((await run('dsh-get poppler-utils')).stderr).toContain('already installed')
@@ -2048,6 +2050,11 @@ PY`,
 
   test('Edge.js PTC retains TypeScript state, writes to the workspace and respects a read-only session', async ({ page }) => {
     test.setTimeout(100_000)
+    const archive = Promise.withResolvers<void>()
+    await page.context().route(/\/edge\.[a-f0-9]+\.webc\.gz/, async route => {
+      await archive.promise
+      await route.continue()
+    })
     const results = await mockModel(page, [
       [{ type: 'tool_use', id: 'first', name: 'run_code', input: {
         description: 'Start a counter', code: 'const n: number = 41; inspect(n)',
@@ -2067,7 +2074,13 @@ PY`,
     await page.getByRole('menuitem', { name: /PTC 模式/ }).click()
     await selectDefaultWorkspace(page)
     await send(page, 'Run a program')
+    const progress = page.getByRole('progressbar', { name: /edge/i })
+    try {
+      await expect(progress).toBeVisible({ timeout: 10_000 })
+      await expect(progress).toHaveAttribute('aria-valuetext', /0%, .* \/ [\d.]+ MB/)
+    } finally { archive.resolve() }
     await expect(page.getByText('Saved counter', { exact: true }).first()).toBeVisible({ timeout: 30_000 })
+    await expect(progress).toHaveCount(0)
     expect(results).toEqual([
       { id: 'first', error: false, text: '41\n' },
       { id: 'second', error: false, text: '42\n' },

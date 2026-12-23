@@ -88,7 +88,7 @@ For a local Anywhere workspace, choose either sign-in method below.
 
 The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --user <package>` or a virtual environment for Python packages. For system packages, use `apk add <package>`. If the agent gets a read-only filesystem error, it can request approval for that command alone.
 
-Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. You can also follow downloads triggered by first use of Linux packages, FFmpeg, LibreOffice and ONNX Runtime.
+Run `dsh-get --list` to see optional components, or `dsh-get python ffmpeg` to download them in advance. The sidebar shows download and installation progress alongside the terminal output. When the sidebar is closed, progress appears above the message box. You can also follow downloads triggered by first use of Linux packages, Edge.js, FFmpeg, LibreOffice and ONNX Runtime. Run `dsh-get edge` to cache Edge.js before using PTC, local plugins or Node.js commands offline.
 
 **Headless Chromium** runs as the Linux guest user with a fresh profile per command. Importing Playwright in Python, importing Playwright or Puppeteer in a Node entry script, or running a browser command installs the same component on first use. Run from a writable workspace. Use `dsh-get chromium` to download it in advance.
 

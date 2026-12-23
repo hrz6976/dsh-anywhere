@@ -402,6 +402,7 @@ async function packLinuxVmAssets() {
       fonts,
       onnx: { jspi: onnxAsset('jspi'), asyncify: onnxAsset('asyncify') },
       prefetch: {
+        edge: prefetch(edge),
         ffmpeg: prefetch(ffmpeg.coreJs, ffmpeg.wasm),
         office: prefetch(libreoffice.wasm, libreoffice.loader, libreoffice.data, libreoffice.metadata),
       },
