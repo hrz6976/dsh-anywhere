@@ -35,13 +35,32 @@
 
 ## Browser Requirements
 
-The local Linux sandbox, its terminal and EasyTier require **WebAssembly JSPI**.
+DSH Anywhere checks browser storage (OPFS) and **WebAssembly JSPI** before opening setup. Use HTTPS or localhost.
+
+Choose **Chat only** to chat without changing browser flags. This works on Chrome 116, 125, 126 and 132. The site remembers your choice and checks capabilities silently on each visit. The local Linux sandbox and EasyTier become available once JSPI is enabled.
+
+These browser versions support JSPI by default.
 
 | Browser | Minimum Version |
 | :--- | :--- |
 | **Chrome / Edge / Chromium** | `137+` |
 | **Firefox** | `153+` |
 | **Safari / iOS** | `27+` |
+
+<details>
+<summary>Enable JSPI in Chromium 126–136</summary>
+
+If the startup check shows **Your browser is out of date** with JSPI instructions, use the browser's experimental features page.
+
+1. Open a new tab. Paste `chrome://flags/#enable-experimental-webassembly-jspi` into the address bar and press Enter. In Edge, use `edge://flags/#enable-experimental-webassembly-jspi`.
+2. Set **Experimental WebAssembly JavaScript Promise Integration (JSPI)** to **Enabled**. Other Chromium browsers may use a different flags page. Search there for `JSPI`.
+3. Save your work and select **Relaunch**. Return to DSH Anywhere. It checks again on startup.
+
+This change applies to the browser. Only JSPI is needed. Resource links and PDF previews adapt automatically, and ONNX Runtime uses its Asyncify build when WebAssembly exception references are unavailable.
+
+If the option is missing or managed by your organization, ask your administrator or upgrade the browser. Standard Chromium versions before 126 lack the required JSPI API.
+
+</details>
 
 ---
 

@@ -22,4 +22,18 @@
   @keyframes dsh-tide { to { background-position:100% 0 } }
   @media (prefers-reduced-motion:reduce) { #boot-progress progress:indeterminate { animation:none } }
   body:has(#boot-progress) [data-dsh-boot]:has([data-dsh-boot-spinner]) { visibility:hidden }
+  body:has(#browser-compatibility) :is(#root, #boot-progress) { display:none }
+  #browser-compatibility { color-scheme:light dark; box-sizing:border-box; width:min(30rem,92vw); padding:clamp(1.25rem,5vw,1.75rem); border:1px solid #8883; border-radius:1rem; box-shadow:0 12px 48px #0002; color:CanvasText; background:Canvas; font: .95rem/1.6 system-ui,sans-serif }
+  #browser-compatibility::backdrop { background:rgba(80,85,100,.18) }
+  #browser-compatibility h1 { font-size:1.25rem; line-height:1.35; margin:0 }
+  #browser-compatibility p { margin:.625rem 0 0 }
+  #browser-compatibility ol { padding-inline-start:1.35rem }
+  #browser-compatibility li { margin:.625rem 0 }
+  #browser-compatibility .hint { font-size:.875rem; opacity:.75 }
+  #browser-compatibility div { display:flex; gap:.5rem; align-items:center; margin-top:.5rem; background:#8881; border:1px solid #8885; border-radius:.625rem; padding:.4rem .4rem .4rem .75rem }
+  #browser-compatibility code { flex:1; overflow-wrap:anywhere; user-select:all; font:.85rem/1.5 ui-monospace,monospace }
+  #browser-compatibility button { cursor:pointer; border-radius:.6rem; padding:.6rem .9rem; background:#8882; color:inherit; font:inherit; font-weight:500; border:0 }
+  #browser-compatibility button:hover { filter:brightness(.93) }
+  #browser-compatibility footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.625rem; margin-top:1.25rem }
+  #browser-compatibility #retry-browser { color:Canvas; background:CanvasText; padding-inline:1.25rem }
 </style>

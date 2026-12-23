@@ -45,6 +45,7 @@
   },
   "dependencies": {
     "@mercuryworkshop/wisp-js": "^0.5.4",
+    "@sec-ant/readable-stream": "0.7.1",
     "@wasmer/sdk": "0.19.1",
     "core-js": "3.51.0",
     "fflate": "0.8.3",

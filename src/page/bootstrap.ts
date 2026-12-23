@@ -12,6 +12,7 @@ import { createLocalMounts } from './local-mounts.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
 import { createAppUpdates } from './app-updates.ts'
 import { trackBoot } from './boot-progress.ts'
+import { CHAT_ONLY_KEY, checkBrowser } from './browser-compatibility.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
@@ -26,10 +27,6 @@ const buildQuery = new URL(import.meta.url).search
 const image = document.querySelector<HTMLElement>('#boot-progress')!.dataset.image!
 const workerUrl = new URL(`./worker.js${buildQuery}`, import.meta.url)
 const remoteWorkerUrl = new URL(`./remote-worker.js${buildQuery}`, import.meta.url)
-
-if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
-suppressIosBlankPopup()
-resetScrollAfterKeyboard()
 
 let remoteHostStorePromise: Promise<RemoteHostStore> | null = null
 function getRemoteHostStore(): Promise<RemoteHostStore> {
@@ -64,7 +61,12 @@ function createRemoteHostsApi() {
 const boot = globalThis as { __DSH_BOOT_READY__?: PromiseWithResolvers<void> }
 boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
 
-{
+// Wait for a working sandbox or an explicit choice to continue with Chat.
+if (await checkBrowser()) {
+  if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
+  suppressIosBlankPopup()
+  resetScrollAfterKeyboard()
+
   let overlays: readonly (string | URL)[] = []
   if (new URLSearchParams(location.search).has('preview-fixture')) {
     overlays = (await chooseWorkerHostSource({ image })).overlays
@@ -128,6 +130,7 @@ boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
     resetStorage: async () => {
       await (await getRemoteHostStore()).clearAll()
       localStorage.removeItem(INSTANCE_KEY)
+      localStorage.removeItem(CHAT_ONLY_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
       await localMounts.reset()
       await networks.reset()

@@ -93,6 +93,11 @@ async function mockModel(page: Page, script: MockBlock[][], tools?: string[][]):
 
 async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url = '/'): Promise<void> {
   await page.goto(url)
+  await finishOnboarding(page)
+  if (preset === 'standard') await selectStandard(page)
+}
+
+async function finishOnboarding(page: Page): Promise<void> {
   const preview = page.getByRole('button', { name: '继续', exact: true })
   const addKey = page.getByRole('button', { name: '添加 API Key' })
   await preview.or(addKey).first().waitFor({ timeout: 60_000 })
@@ -101,7 +106,6 @@ async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url
   await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
   await page.getByRole('button', { name: '保存并继续' }).click()
   await page.locator('[data-composer-input]').waitFor()
-  if (preset === 'standard') await selectStandard(page)
 }
 
 async function selectStandard(page: Page) {
@@ -1125,6 +1129,37 @@ test.describe('chrome-only', () => {
     await expect(prompt).toBeHidden()
     await page.keyboard.press('Escape')
     await expect(page.getByText('finished after cancel', { exact: true }).first()).toBeVisible()
+  })
+
+  test('Chat only works without JSPI and remembers the choice on reload', async ({ context, page }) => {
+    // Modern CI browsers have JSPI. Leave older engines with no JSPI untouched.
+    await page.addInitScript(() => {
+      if (!('promising' in WebAssembly)) return
+      Reflect.deleteProperty(WebAssembly, 'promising')
+      Object.defineProperty(navigator, 'userAgentData', { value: { brands: [{ brand: 'Chromium', version: '126' }] } })
+    })
+    const assets: string[] = []
+    context.on('request', req => {
+      if (/\/(?:unkernel\.|alpine-core\.|easytier\.|(?:easytier|unkernel)-worker\.js)/.test(req.url())) assets.push(req.url())
+    })
+    await mockModel(page, [[{ type: 'text', text: 'chat-answer-1' }], [{ type: 'text', text: 'chat-answer-2' }]])
+    await page.goto('/')
+    const dialog = page.getByRole('dialog', { name: '浏览器过旧' })
+    await expect(dialog).toContainText('WebAssembly JSPI')
+    await dialog.getByRole('button', { name: '仅聊天' }).click()
+    await finishOnboarding(page)
+    await expect(page.getByRole('button', { name: '聊天模式' }).first()).toBeVisible()
+    await send(page, 'chat-question-1')
+    const answer = page.getByText('chat-answer-1', { exact: true }).first()
+    await expect(answer).toBeVisible()
+    await page.reload()
+    await expect(answer).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await send(page, 'chat-question-2')
+    await expect(page.getByText('chat-answer-2', { exact: true }).first()).toBeVisible()
+    const vm = await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStatus())
+    expect(vm.running).toBe(false)
+    expect(assets).toEqual([])
   })
 
   test('default Chat sends two turns, restores history and opens settings without optional runtimes', async ({ context, page }) => {

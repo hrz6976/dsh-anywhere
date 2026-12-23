@@ -1,0 +1,120 @@
+import { checkSupport } from '#unkernel/core/support.ts'
+import { hasJspiApi } from '../shared/jspi.ts'
+
+export const CHAT_ONLY_KEY = 'dsh-browser:chat-only'
+
+interface BrowserIssue {
+  kind: 'storage' | 'upgrade' | 'flags' | 'unsupported'
+  canChat: boolean
+  version?: number
+}
+
+// Use the engine version only to choose instructions. Some browsers backport JSPI.
+function chromiumVersion(): number | undefined {
+  const { userAgentData } = navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } }
+  const version = userAgentData?.brands.find(item => item.brand === 'Chromium')?.version
+    ?? /\b(?:Headless)?Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent)?.[1]
+  return version ? Number.parseInt(version, 10) : undefined
+}
+
+/** JSPI is needed for local Linux and EasyTier, but not for the chat host. */
+async function detectBrowserIssue(): Promise<BrowserIssue | undefined> {
+  if (typeof navigator.storage?.getDirectory !== 'function') return { kind: 'storage', canChat: false }
+  const support = await checkSupport()
+  if (support.ok) return
+
+  const canChat = support.wasm && support.bigint && typeof AbortSignal.any === 'function'
+  const version = chromiumVersion()
+  if (version !== undefined && version < 126) return { kind: 'upgrade', version, canChat }
+  if (canChat && version !== undefined && version < 137 && !hasJspiApi()) return { kind: 'flags', version, canChat }
+  return { kind: 'unsupported', canChat }
+}
+
+export async function checkBrowser(): Promise<boolean> {
+  const issue = await detectBrowserIssue()
+  if (!issue) return true
+  // Remember the user's choice, never a probe result. Storage and JSPI can change between visits.
+  if (issue.canChat) {
+    try {
+      if (localStorage.getItem(CHAT_ONLY_KEY) === '1') return true
+    } catch { /* Storage access restricted. */ }
+  }
+  if (!await showBrowserIssue(issue)) return false
+  try { localStorage.setItem(CHAT_ONLY_KEY, '1') } catch { /* Continue for this page only. */ }
+  return true
+}
+
+async function showBrowserIssue({ kind, version, canChat }: BrowserIssue): Promise<boolean> {
+  const zh = /^zh\b/i.test(navigator.language)
+  const scheme = /\bEdgA?\//.test(navigator.userAgent) ? 'edge' : 'chrome'
+  const address = `${scheme}://flags/#enable-experimental-webassembly-jspi`
+  const dialog = document.createElement('dialog')
+  dialog.id = 'browser-compatibility'
+  dialog.lang = zh ? 'zh' : 'en'
+  dialog.setAttribute('aria-labelledby', 'compat-title')
+  dialog.setAttribute('aria-describedby', 'compat-reason')
+  dialog.addEventListener('cancel', event => event.preventDefault())
+  let title: string
+  let reason: string
+  if (kind === 'storage') {
+    title = zh ? '无法使用浏览器存储' : 'Browser storage unavailable'
+    reason = zh ? '请通过 HTTPS 打开此页，并允许网站使用本地存储（OPFS）。'
+      : 'Open this page over HTTPS and allow the site to use local storage (OPFS).'
+  } else if (kind === 'unsupported') {
+    title = zh ? '浏览器不兼容' : 'Browser not supported'
+    reason = zh ? '本地 Linux 沙箱需要 WebAssembly JSPI。请检查浏览器是否禁用了 WebAssembly，或升级到 Chrome / Edge 137+、Firefox 153+ 或 Safari 27+。'
+      : 'The local Linux sandbox requires WebAssembly JSPI. Check whether WebAssembly is disabled or upgrade to Chrome / Edge 137+, Firefox 153+ or Safari 27+.'
+  } else {
+    title = zh ? '浏览器过旧' : 'Your browser is out of date'
+    if (kind === 'flags') {
+      reason = zh ? `检测到 Chromium ${version} 内核。要运行本地 Linux 沙箱，请开启 WebAssembly JSPI。`
+        : `To run the local Linux sandbox on Chromium ${version}, enable WebAssembly JSPI.`
+    } else {
+      reason = zh ? `当前 Chromium ${version} 内核不支持本地 Linux 沙箱所需的 WebAssembly JSPI。请升级到 Chrome 或 Edge 137 及以上版本，再重新打开此页。`
+        : `Chromium ${version} lacks the WebAssembly JSPI API required by the local Linux sandbox. Upgrade to Chrome or Edge 137 or later and reopen this page.`
+    }
+  }
+  dialog.innerHTML = `
+    <h1 id="compat-title">${title}</h1>
+    <p id="compat-reason">${reason}</p>
+    ${kind === 'flags' ? `<ol>
+      <li>${zh ? '复制以下地址，粘贴到新标签页的地址栏，按回车。' : 'Paste this address into the address bar of a new tab and press Enter.'}
+        <div><code>${address}</code>
+          <button id="copy-flag">${zh ? '复制' : 'Copy'}</button></div>
+      </li>
+      <li>${zh ? '找到带有 JSPI 的选项，选择 <strong>Enabled（已启用）</strong>。' : 'Find the JSPI option and select <strong>Enabled</strong>.'}</li>
+      <li>${zh ? '保存工作并点击 <strong>Relaunch（重启）</strong>，再回到此页。' : 'Save your work and click <strong>Relaunch</strong>. Return here after the browser restarts.'}</li>
+    </ol>
+    <p class="hint">${zh ? '若地址无法打开，可在浏览器的实验性功能页面搜索 JSPI。若没有此选项或由单位管理，请联系管理员或升级到 Chrome / Edge 137 及以上版本。'
+      : 'If the address does not open, search for JSPI on your browser’s flags page. If it is missing or managed, contact your administrator or upgrade to Chrome / Edge 137 or later.'}</p>` : ''}
+    ${canChat ? `<p>${zh ? '无需开启 JSPI 即可聊天，但无法使用本地沙箱和 EasyTier。'
+      : 'You can chat without JSPI. The local sandbox and EasyTier will be unavailable.'}</p>` : ''}
+    <footer>
+      ${canChat ? `<button id="chat-only">${zh ? '仅聊天' : 'Chat only'}</button>` : ''}
+      <button id="retry-browser">${zh ? '重新检测' : 'Check again'}</button>
+    </footer>`
+  const copy = dialog.querySelector<HTMLButtonElement>('#copy-flag')
+  if (copy) {
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(address)
+        copy.textContent = zh ? '已复制' : 'Copied'
+      } catch {
+        window.getSelection()?.selectAllChildren(dialog.querySelector('code')!)
+        copy.textContent = zh ? '请手动复制' : 'Copy manually'
+      }
+    }
+  }
+  dialog.querySelector<HTMLButtonElement>('#retry-browser')!.onclick = () => location.reload()
+  document.body.append(dialog)
+  dialog.showModal()
+  const chat = dialog.querySelector<HTMLButtonElement>('#chat-only')
+  if (!chat) return false
+  return new Promise(resolve => {
+    chat.onclick = () => {
+      dialog.close()
+      dialog.remove()
+      resolve(true)
+    }
+  })
+}

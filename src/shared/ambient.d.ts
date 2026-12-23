@@ -1,6 +1,10 @@
 declare module 'core-js/actual/*' {}
 declare module '../../prebuilds/wasm_exec.js' {}
 
+declare module '#unkernel/core/support.ts' {
+  export { checkSupport } from 'unkernel/web'
+}
+
 declare module '#unkernel/core/worker-protocol.ts' {
   export interface ToWorker {
     readonly t: string
