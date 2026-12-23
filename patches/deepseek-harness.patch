@@ -169,6 +169,21 @@ index b03c4b9562..dedd28bd9e 100644
    const reader = body.getReader()
    try {
      while (true) {
+diff --git a/packages/client/resources/src/client/resources.ts b/packages/client/resources/src/client/resources.ts
+index 614387cfd7..a9801474ea 100644
+--- a/packages/client/resources/src/client/resources.ts
++++ b/packages/client/resources/src/client/resources.ts
+@@ -63,6 +63,10 @@ export function protocolOf(address: string): string | undefined {
+     return undefined
+   }
+   if (parsed.protocol !== `${RESOURCE_SCHEME}:`) return undefined
++  // Older Chromium includes the authority in pathname for non-special schemes.
++  if (!parsed.hostname && parsed.pathname.startsWith('//')) {
++    return /^dsh-resource:\/\/([\w-]+)(?:[/?#]|$)/i.exec(parsed.href)?.[1]?.toLowerCase()
++  }
+   // A non-special scheme's host is opaque to the URL parser and keeps its case.
+   return parsed.hostname === '' ? undefined : parsed.hostname.toLowerCase()
+ }
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
 index 938e0bd396..ad3cb1d28c 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
@@ -893,6 +908,22 @@ index 4a2a932b82..c80aecd662 100644
    sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom,
    openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
    active, useShortcuts, splitPane, toggleFullscreen, useFlash,
+diff --git a/packages/client/ui-sidebar-right/src/client/tab-registry.ts b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
+index 5f84f94054..9c639a42cb 100644
+--- a/packages/client/ui-sidebar-right/src/client/tab-registry.ts
++++ b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
+@@ -199,7 +199,10 @@ interface Ranked {
+  */
+ function pathOf(address: string): string | undefined {
+   try {
+-    return new URL(address).pathname
++    const url = new URL(address)
++    // Older Chromium leaves the authority in the path of non-special URLs.
++    if (!url.hostname && /^(dsh-resource|sidebar):\/\/[^/]/i.test(url.href)) return url.pathname.replace(/^\/\/[^/]+/, '')
++    return url.pathname
+   } catch {
+     // The only thrower is the URL parser rejecting a non-URI address, which by
+     // the rule above matches no path pattern.
 diff --git a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx b/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
 index 13e10fe28b..81c9fa61b7 100644
 --- a/packages/client/ui-subagent/src/client/SubagentRowActions.tsx
@@ -911,6 +942,23 @@ index 13e10fe28b..81c9fa61b7 100644
    if (target === undefined) return null
    return (
      <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
+diff --git a/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx b/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx
+index d181230ae8..1143ff89b7 100644
+--- a/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx
++++ b/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx
+@@ -81,8 +81,11 @@ export function parseSubagentChatAddress(value: string): SessionTarget | undefin
+   } catch (_invalidUrl) {
+     return undefined
+   }
+-  if (url.protocol !== 'dsh-resource:' || url.hostname.toLowerCase() !== 'subagentchat') return undefined
++  if (url.protocol !== 'dsh-resource:') return undefined
+   const parts = url.pathname.split('/').filter(Boolean)
++  // Older Chromium leaves the authority in the path.
++  const host = url.hostname || (/^dsh-resource:\/\/[^/]/i.test(url.href) ? parts.shift() : undefined)
++  if (host?.toLowerCase() !== 'subagentchat') return undefined
+   if (parts.length !== 2 || parts[0] !== 'session') return undefined
+   let sessionId: SessionId
+   try {
 diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
 index 96c5e49947..3ecfd16ffe 100644
 --- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
