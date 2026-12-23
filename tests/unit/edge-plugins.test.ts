@@ -73,7 +73,7 @@ function mockEdge() {
     postMessage = vi.fn()
     terminate = vi.fn()
   })
-  configureEdge(disk, { edge: 'edge.webc.gz', prefetch: { edge: { files: ['edge.webc.gz'], bytes: 123 } } })
+  configureEdge(disk, { edge: 'edge.webc.gz', edgeBytes: 123 })
   const lookup = () => edgeKernel.spawn('pnpm', ['config', 'get', 'registry'], { cwd: profile })
   const exit = (worker: Worker, code = 0) => worker.onmessage!(new MessageEvent('message', { data: { type: 'exit', code } }))
   return { workers, lookup, exit }

@@ -52,10 +52,10 @@ function release(runtime: Runtime) {
   idle = { runtime, timer: setTimeout(closeIdleEdge, IOS_APP ? 0 : 5_000) }
 }
 
-export function configureEdge(disk: OpfsVfs, manifest: Pick<DistroManifest, 'edge' | 'prefetch' | 'distrosBase'>): void {
+export function configureEdge(disk: OpfsVfs, manifest: Pick<DistroManifest, 'edge' | 'edgeBytes' | 'distrosBase'>): void {
   closeIdleEdge()
   const url = resolveDistrosUrl(manifest.edge, self.location.href, manifest.distrosBase)
-  host = { disk, archive: { url, bytes: manifest.prefetch.edge.bytes } }
+  host = { disk, archive: { url, bytes: manifest.edgeBytes } }
 }
 
 function pipe() {

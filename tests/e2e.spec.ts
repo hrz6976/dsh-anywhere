@@ -355,7 +355,7 @@ test('Edge.js reuses the runtime offline with fresh sandboxes and stdin', async 
         }
         worker.postMessage({
           type: 'launch', command: 'node', args: ['-e', script], cwd: '/workspace',
-          archive: { url: new URL(manifest.edge, location.href).href, bytes: manifest.prefetch.edge.bytes }, env, mounts: [],
+          archive: { url: new URL(manifest.edge, location.href).href, bytes: manifest.edgeBytes }, env, mounts: [],
         } satisfies EdgeLaunch)
         worker.postMessage({ type: 'stdin', bytes: input })
         worker.postMessage({ type: 'eof' })
@@ -2077,7 +2077,7 @@ PY`,
     const progress = page.getByRole('progressbar', { name: /edge/i })
     try {
       await expect(progress).toBeVisible({ timeout: 10_000 })
-      await expect(progress).toHaveAttribute('aria-valuetext', /0%, .* \/ [\d.]+ MB/)
+      await expect(progress).toHaveAttribute('aria-valuetext', /^[1-9]\d?%, .* \/ [\d.]+ MB/)
     } finally { archive.resolve() }
     await expect(page.getByText('Saved counter', { exact: true }).first()).toBeVisible({ timeout: 30_000 })
     await expect(progress).toHaveCount(0)

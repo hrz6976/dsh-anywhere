@@ -338,7 +338,13 @@ async function bootOnce(): Promise<RunningVm> {
             ...createNodeCommands(dropCaches),
             ...packageCommands(
               manifest.packages,
-              path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase),
+              path => {
+                if (!path.startsWith('dsh-browser/')) return resolveDistrosUrl(path, self.location.href, manifest.distrosBase)
+                // The Edge worker and PTC bootstrap use the host build query. Wasmer imports are relative.
+                const url = new URL('../' + path, self.location.href)
+                if (!path.startsWith('dsh-browser/wasmer/')) url.search = self.location.search
+                return url.href
+              },
               () => kernel,
               { ...manifest.prefetch, onnx: { files: [onnx.wasm], bytes: onnx.bytes } },
               reportAsset,

@@ -104,6 +104,7 @@ export interface DistroManifest {
   readonly fonts: RuntimeFonts
   readonly distrosBase?: string
   readonly edge: string
+  readonly edgeBytes: number
   readonly kernel: string
   readonly kernelBytes: number
   readonly coreBytes: number

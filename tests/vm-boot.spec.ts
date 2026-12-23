@@ -228,7 +228,7 @@ test('only VFS loads on cold start, Linux downloads on first use and works on of
 
 test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) and work on offline reload', async ({ page, context, baseURL, browserName }) => {
   test.skip(browserName !== 'chromium', 'Measures an isolated persistent Chrome install')
-  const { readFileSync } = await import('node:fs')
+  const { readFileSync, statSync } = await import('node:fs')
   const { createServer, get } = await import('node:http')
   const r2Keys = new Set(readFileSync(join(process.cwd(), 'dist/.assetsignore'), 'utf8').trim().split('\n'))
   const appRequests: string[] = []
@@ -323,12 +323,13 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     expect(cdnCounts.get(indexKey!)).toBe(1)
 
     // Edge.js stays optional at install. Bypass the HTTP cache to exercise the SW's R2 cache.
-    const { edge: edgeKey, prefetch } = JSON.parse(readFileSync(join(process.cwd(), 'dist/vm/distro-manifest.json'), 'utf8'))
+    const { edge: edgeKey } = JSON.parse(readFileSync(join(process.cwd(), 'dist/vm/distro-manifest.json'), 'utf8'))
     const loadEdge = () => page.evaluate(async url => {
       const response = await fetch(url, { cache: 'no-store' })
       return response.ok ? (await response.arrayBuffer()).byteLength : 0
     }, `${cdnOrigin}/${edgeKey}`)
     expect(cdnCounts.has(edgeKey)).toBe(false)
+    expect(appRequests.some(path => path.includes('/wasmer/'))).toBe(false)
     const cached = await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', 'dsh-get edge']))
     expect(cached.exitCode, cached.stderr).toBe(0)
     expect(cdnCounts.get(edgeKey)).toBe(1)
@@ -341,7 +342,9 @@ test('R2 assets load directly from cross-origin distrosBase (0 app-origin hits) 
     await page.reload()
     await page.locator('[data-composer-input]').waitFor({ timeout: 30_000 })
     expect((await exec()).stdout.trim()).toBe('Linux')
-    expect(await loadEdge()).toBe(prefetch.edge.bytes)
+    expect(await loadEdge()).toBe(statSync(join(process.cwd(), 'dist', edgeKey)).size)
+    const node = await page.evaluate(() => (window as unknown as VmBrowserApiWindow).__DSH_BROWSER__.vmExec('sh', ['-c', 'node -p "6 * 7"']))
+    expect(node.stdout.trim(), node.stderr).toBe('42')
     expect(cdnCounts.get(edgeKey)).toBe(1)
     expect(cdnCounts.get(vfsKey!)).toBe(1)
     expect(cdnCounts.get(alpineKey!)).toBe(1)

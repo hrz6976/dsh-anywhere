@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { buildSync } from 'esbuild'
 import { readTarGzArchive } from '../src/worker/vm/tar-gz.ts'
 import type { DistroManifest, RuntimeFonts } from '../src/shared/protocol.ts'
 import { guestPrebuilds, objectKey } from './guest-prebuilds.ts'
@@ -247,6 +248,19 @@ async function packLinuxVmAssets() {
       recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.d.ts'),
     })
   }
+  // WebKit can bypass the service worker for imports in nested workers.
+  // Bind the SDK URL supplied by Wasmer to the same bundled SDK at build time.
+  const worker = readFileSync(join(sdk, 'dist/browser-worker.js'), 'utf8')
+  const sdkImport = 'import(/* @vite-ignore */ data.sdkUrl)'
+  if (!worker.includes(sdkImport)) throw Error('Wasmer browser worker SDK import changed')
+  buildSync({
+    stdin: {
+      contents: worker.replace(sdkImport, 'import("../pkg/wasmer_sdk_js.js")'),
+      resolveDir: join(sdk, 'dist'),
+    },
+    outfile: join(edgeDir, 'wasmer/dist/browser-worker.js'),
+    bundle: true, format: 'esm',
+  })
   // The VFS packer lowers ESM for the Host. Edge.js needs the unmodified Node bootstrap.
   copyFileSync(join(DSH_REPO, 'packages/ptc-runtime/ptc-runtime-node/lib/process.js'), join(edgeDir, 'ptc.mjs'))
   const edgeFile = join(PROJECT_ROOT, 'prebuilds/edge.webc.gz')
@@ -388,12 +402,17 @@ async function packLinuxVmAssets() {
   function prefetch(...files: string[]) {
     return { files, bytes: files.reduce((sum, file) => sum + statSync(join(DIST_DIR, file)).size, 0) }
   }
+  const edgeBinaries = prefetch(edge, 'dsh-browser/wasmer/pkg/wasmer_sdk_js_bg.wasm')
+  const bindings = readdirSync(join(edgeDir, 'wasmer/pkg'), { recursive: true, encoding: 'utf8' })
+    .filter(file => /\.m?js$/.test(file))
+    .map(file => 'dsh-browser/wasmer/pkg/' + file.replaceAll('\\', '/')).sort()
   writeFileSync(
     join(vmDir, 'distro-manifest.json'),
     `${JSON.stringify({
       kernel: `../vm/${kernelName}`,
       kernelBytes: upKernel.byteLength,
       edge,
+      edgeBytes: edgeBinaries.bytes,
       coreBytes,
       core: coreFileName,
       index: keys['index.json'],
@@ -402,7 +421,9 @@ async function packLinuxVmAssets() {
       fonts,
       onnx: { jspi: onnxAsset('jspi'), asyncify: onnxAsset('asyncify') },
       prefetch: {
-        edge: prefetch(edge),
+        edge: prefetch(...edgeBinaries.files, 'dsh-browser/edge-worker.js', 'dsh-browser/ptc.mjs',
+          'dsh-browser/wasmer/dist/index.js', 'dsh-browser/wasmer/dist/node-compat.js',
+          'dsh-browser/wasmer/dist/browser-worker.js', ...bindings),
         ffmpeg: prefetch(ffmpeg.coreJs, ffmpeg.wasm),
         office: prefetch(libreoffice.wasm, libreoffice.loader, libreoffice.data, libreoffice.metadata),
       },

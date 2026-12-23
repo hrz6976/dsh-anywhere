@@ -7,7 +7,7 @@ import { installWispNetworkGlobals } from '../../../../node_modules/@wasmer/sdk/
 import { createWasmerMemory } from './memory.ts'
 import { EdgeNetwork } from './network.ts'
 import { configureGuestNetwork, guestNetwork } from '../../vm/guest-network.ts'
-import { DownloadProgressTracker, meteredBody } from '../../vm/fetch-progress.ts'
+import { compileWasmResponse, DownloadProgressTracker, meteredBody } from '../../vm/fetch-progress.ts'
 import type { EdgeLaunch, EdgeRequest, EdgeResponse } from './protocol.ts'
 
 installHostFileSystemWorkerBridge()
@@ -70,33 +70,30 @@ async function fetchFile(url: string) {
   return response
 }
 
-async function readArchive({ url, bytes }: EdgeLaunch['archive']) {
+async function createRuntime({ url, bytes }: EdgeLaunch['archive']) {
   // PTC uses the process streams for RPC and diagnostics. Send progress separately.
   const tracker = new DownloadProgressTracker('[dsh]', 'edge', {
     log() {}, report: download => send({ type: 'download', download }),
   }, { expectedBytes: bytes })
   tracker.start()
   try {
+    const base = new URL('./wasmer/', self.location.href)
+    const sdk: typeof import('@wasmer/sdk/browser') = await import(new URL('dist/index.js', base).href)
+    const init: typeof initWasmer = (await import(new URL('pkg/wasmer_sdk_js.js', base).href)).default
+    const wasm = await fetchFile(new URL('pkg/wasmer_sdk_js_bg.wasm', base).href)
+    await init({
+      module_or_path: await compileWasmResponse(wasm, tracker),
+      memory: createWasmerMemory(),
+    })
+    const client = new sdk.Wasmer()
+    // SDK 0.19.1 exposes native directory mounts on its lower-level builder only.
+    const core = await (client as unknown as { getCore(): Promise<WasmerCore> }).getCore()
     const body = meteredBody(await fetchFile(url), tracker).pipeThrough(new DecompressionStream('gzip'))
-    return new Uint8Array(await new Response(body).arrayBuffer())
+    const pkg = await core.loadPackageBytes(new Uint8Array(await new Response(body).arrayBuffer()))
+    return { sdk, client, core, pkg }
   } finally {
     tracker.finish()
   }
-}
-
-async function createRuntime(archive: EdgeLaunch['archive']) {
-  const base = new URL('./wasmer/', self.location.href)
-  const sdk: typeof import('@wasmer/sdk/browser') = await import(new URL('dist/index.js', base).href)
-  const init: typeof initWasmer = (await import(new URL('pkg/wasmer_sdk_js.js', base).href)).default
-  await init({
-    module_or_path: new URL('pkg/wasmer_sdk_js_bg.wasm', base),
-    memory: createWasmerMemory(),
-  })
-  const client = new sdk.Wasmer()
-  // SDK 0.19.1 exposes native directory mounts on its lower-level builder only.
-  const core = await (client as unknown as { getCore(): Promise<WasmerCore> }).getCore()
-  const pkg = await core.loadPackageBytes(await readArchive(archive))
-  return { sdk, client, core, pkg }
 }
 
 type Runtime = Awaited<ReturnType<typeof createRuntime>>
