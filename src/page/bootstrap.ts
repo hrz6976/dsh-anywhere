@@ -12,7 +12,7 @@ import { createLocalMounts } from './local-mounts.ts'
 import { createBrowserApi, createControlClient } from './control.ts'
 import { createAppUpdates } from './app-updates.ts'
 import { trackBoot } from './boot-progress.ts'
-import { CHAT_ONLY_KEY, checkBrowser } from './browser-compatibility.ts'
+import { CHAT_ONLY_KEY, EXNREF_HINT_KEY, checkBrowser } from './browser-compatibility.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
 import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
@@ -131,6 +131,7 @@ if (await checkBrowser()) {
       await (await getRemoteHostStore()).clearAll()
       localStorage.removeItem(INSTANCE_KEY)
       localStorage.removeItem(CHAT_ONLY_KEY)
+      localStorage.removeItem(EXNREF_HINT_KEY)
       for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-browser:ssh:')) localStorage.removeItem(key)
       await localMounts.reset()
       await networks.reset()

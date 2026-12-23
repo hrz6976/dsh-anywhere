@@ -4,7 +4,10 @@ import { test } from './browser-fixture.ts'
 test('JSPI guidance stays closed after a successful recheck and reload', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgentData', { value: { brands: [{ brand: 'Chromium', version: '126' }] } })
-    if (!sessionStorage.getItem('restarted')) Reflect.deleteProperty(WebAssembly, 'promising')
+    if (!sessionStorage.getItem('restarted')) {
+      Reflect.deleteProperty(WebAssembly, 'promising')
+      WebAssembly.validate = () => false
+    }
     Object.defineProperty(navigator, 'clipboard', { value: {
       writeText: async (address: string) => sessionStorage.setItem('copied', address),
     } })
@@ -15,7 +18,11 @@ test('JSPI guidance stays closed after a successful recheck and reload', async (
   await expect(dialog).toContainText('Enabled')
   await expect(dialog).toContainText('Relaunch')
   await expect(dialog.getByRole('button', { name: '仅聊天' })).toBeVisible()
-  await dialog.getByRole('button', { name: '复制' }).click()
+  await expect(dialog).toContainText('exnref（可选）')
+  await expect(dialog).toContainText('Experimental WebAssembly')
+  await dialog.getByRole('button', { name: '复制 exnref 地址' }).click()
+  expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe('chrome://flags/#enable-experimental-webassembly-features')
+  await dialog.getByRole('button', { name: '复制 JSPI 地址' }).click()
   expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe('chrome://flags/#enable-experimental-webassembly-jspi')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeVisible()
@@ -30,6 +37,36 @@ test('JSPI guidance stays closed after a successful recheck and reload', async (
   await page.reload()
   await expect(page.locator('[data-composer-input]')).toBeVisible()
   await expect(page.locator('#browser-compatibility')).toHaveCount(0)
+})
+
+test('missing exnref alone offers a dismissible hint without blocking the sandbox', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgentData', { value: { brands: [{ brand: 'Chromium', version: '126' }] } })
+    WebAssembly.validate = () => false
+  })
+  await page.goto('/')
+  const hint = page.locator('#exnref-hint')
+  await expect(hint).toContainText('exnref')
+  await expect(page.locator('[data-composer-input]')).toBeVisible()
+  await expect(page.locator('#browser-compatibility')).toHaveCount(0)
+  await hint.getByRole('button', { name: '不再提示' }).click()
+  await expect(hint).toHaveCount(0)
+  await page.reload()
+  await expect(page.locator('[data-composer-input]')).toBeVisible()
+  await expect(hint).toHaveCount(0)
+})
+
+test('JSPI guidance omits the experimental features option when exnref works', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgentData', { value: { brands: [{ brand: 'Chromium', version: '126' }] } })
+    Reflect.deleteProperty(WebAssembly, 'promising')
+    WebAssembly.validate = () => true
+  })
+  await page.goto('/')
+  const dialog = page.getByRole('dialog', { name: '浏览器过旧' })
+  await expect(dialog).toContainText('JSPI')
+  await expect(dialog).not.toContainText('exnref')
+  await expect(dialog.locator('code')).toHaveCount(1)
 })
 
 test('older Chromium can stream chat replies but gets upgrade advice instead of a JSPI flag', async ({ page }) => {
@@ -87,11 +124,14 @@ test('Edge exposes the full flags address even without clipboard access', async 
     Object.defineProperty(navigator, 'userAgent', { value: 'Chrome/136.0.0.0 Edg/136.0.0.0' })
     Object.defineProperty(navigator, 'clipboard', { value: undefined })
     Reflect.deleteProperty(WebAssembly, 'Suspending')
+    WebAssembly.validate = () => false
   })
   await page.goto('/')
   const dialog = page.getByRole('dialog', { name: '浏览器过旧' })
-  await dialog.getByRole('button', { name: '复制' }).click()
-  await expect(dialog.getByRole('button', { name: '请手动复制' })).toBeVisible()
+  await dialog.getByRole('button', { name: '复制 exnref 地址' }).click()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('edge://flags/#enable-experimental-webassembly-features')
+  await dialog.getByRole('button', { name: '复制 JSPI 地址' }).click()
+  await expect(dialog.getByText('请手动复制')).toHaveCount(2)
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('edge://flags/#enable-experimental-webassembly-jspi')
 })
 

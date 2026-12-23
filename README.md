@@ -48,13 +48,14 @@ These browser versions support JSPI by default.
 | **Safari / iOS** | `27+` |
 
 <details>
-<summary>Enable JSPI in Chromium 126–136</summary>
+<summary>Enable JSPI and optional exnref in Chromium 126–136</summary>
 
 If the startup check shows **Your browser is out of date** with JSPI instructions, use the browser's experimental features page.
 
 1. Open a new tab. Paste `chrome://flags/#enable-experimental-webassembly-jspi` into the address bar and press Enter. In Edge, use `edge://flags/#enable-experimental-webassembly-jspi`.
 2. Set **Experimental WebAssembly JavaScript Promise Integration (JSPI)** to **Enabled**. Other Chromium browsers may use a different flags page. Search there for `JSPI`.
-3. Save your work and select **Relaunch**. Return to DSH Anywhere. It checks again on startup.
+3. **Optional for ONNX Runtime.** If the startup check suggests enabling `exnref`, open `chrome://flags/#enable-experimental-webassembly-features` (in Edge, `edge://flags/#enable-experimental-webassembly-features`) and set **Experimental WebAssembly** to **Enabled**. This enables other experimental WebAssembly features as well.
+4. Save your work and select **Relaunch**. Return to DSH Anywhere. It checks again on startup.
 
 This change applies to the browser. Only JSPI is needed, including for PTC and Node.js. Resource links and PDF previews adapt automatically, and ONNX Runtime uses its Asyncify build when WebAssembly exception references are unavailable.
 
