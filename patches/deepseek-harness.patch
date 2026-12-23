@@ -560,6 +560,35 @@ index 87d9534913..8f4333878b 100644
    ctx.slots.inject('settings.general.group', () => ctx.slots.register({
      name: 'settings.general.group', id: 'updates', order: 60,
      label: () => t('general.group.updates'),
+diff --git a/packages/client/ui-sidebar-documentpreview/tsdown.config.ts b/packages/client/ui-sidebar-documentpreview/tsdown.config.ts
+index bac6013901..768bcc1cf0 100644
+--- a/packages/client/ui-sidebar-documentpreview/tsdown.config.ts
++++ b/packages/client/ui-sidebar-documentpreview/tsdown.config.ts
+@@ -57,7 +57,7 @@ const pdfWorker: NonNullable<UserConfig['plugins']> = [{
+   },
+   load(id) {
+     if (id !== workerModule) return null
+-    const path = require.resolve('pdfjs-dist/build/pdf.worker.min.mjs')
++    const path = require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs')
+     this.addWatchFile(path)
+     return `export default ${JSON.stringify(readFileSync(path, 'utf8'))};`
+   },
+@@ -212,7 +212,14 @@ export default (options: Parameters<ReturnType<typeof clientBundle>>[0]): UserCo
+       ...config,
+       inputOptions: {
+         ...config.inputOptions,
+-        resolve: { ...config.inputOptions?.resolve, mainFields: ['browser', 'module', 'main'], aliasFields: [['browser']] },
++        resolve: {
++          ...config.inputOptions?.resolve, mainFields: ['browser', 'module', 'main'], aliasFields: [['browser']],
++          // Keep PDF.js's feature-tested polyfills in the lazy preview and its separate Worker.
++          alias: {
++            'pdfjs-dist$': require.resolve('pdfjs-dist/legacy/build/pdf.mjs'),
++            'pdfjs-dist/web/pdf_viewer.mjs': require.resolve('pdfjs-dist/legacy/web/pdf_viewer.mjs'),
++          },
++        },
+       },
+       plugins: [config.plugins, sourcePreview(config, (banner) => { sourceLicenses = banner }), pdfWorker, excelWorker],
+       define: { ...config.define, __DSH_PDFJS_ASSETS__: pdfAssets() },
 diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
 index 81c3256250..9b09d1749a 100644
 --- a/packages/client/ui-sidebar-files/package.json
