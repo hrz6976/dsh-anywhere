@@ -296,8 +296,10 @@ async function packLinuxVmAssets() {
     coreJs: packageAsset('@ffmpeg/core', 'ffmpeg-core.js'),
     wasm: packageAsset('@ffmpeg/core/wasm', 'ffmpeg-core.wasm'),
   }
-  const onnx = {
-    wasm: packageAsset('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm', 'ort-wasm-simd-threaded.jspi.wasm'),
+  function onnxAsset(variant: string) {
+    const name = `ort-wasm-simd-threaded.${variant}.wasm`
+    const wasm = packageAsset(`onnxruntime-web/${name}`, name)
+    return { wasm, bytes: statSync(join(DIST_DIR, wasm)).size }
   }
   const tsWasmPath = join(PROJECT_ROOT, 'prebuilds', 'tailscale.wasm.gz')
   const etWasmPath = join(PROJECT_ROOT, 'prebuilds', 'easytier.wasm.gz')
@@ -398,11 +400,10 @@ async function packLinuxVmAssets() {
       ffmpeg,
       libreoffice,
       fonts,
-      onnx,
+      onnx: { jspi: onnxAsset('jspi'), asyncify: onnxAsset('asyncify') },
       prefetch: {
         ffmpeg: prefetch(ffmpeg.coreJs, ffmpeg.wasm),
         office: prefetch(libreoffice.wasm, libreoffice.loader, libreoffice.data, libreoffice.metadata),
-        onnx: prefetch(onnx.wasm),
       },
       tailscale,
       easytier,

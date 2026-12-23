@@ -31,4 +31,6 @@ for (const [name, entry] of Object.entries(packages)) {
 }
 ensureLink(fileURLToPath(import.meta.resolve('@ffmpeg/core')), manifest.ffmpeg.coreJs)
 ensureLink(fileURLToPath(import.meta.resolve('@ffmpeg/core/wasm')), manifest.ffmpeg.wasm)
-ensureLink(fileURLToPath(import.meta.resolve('onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm')), manifest.onnx.wasm)
+for (const [variant, { wasm }] of Object.entries(manifest.onnx)) {
+  ensureLink(fileURLToPath(import.meta.resolve(`onnxruntime-web/ort-wasm-simd-threaded.${variant}.wasm`)), wasm)
+}

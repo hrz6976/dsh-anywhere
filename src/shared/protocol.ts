@@ -122,9 +122,7 @@ export interface DistroManifest {
     readonly version: string
     readonly programDirectory: string
   }
-  readonly onnx: {
-    readonly wasm: string
-  }
+  readonly onnx: Readonly<Record<'jspi' | 'asyncify', { wasm: string; bytes: number }>>
   readonly tailscale: {
     readonly wasm: string
     readonly wasmBytes: number

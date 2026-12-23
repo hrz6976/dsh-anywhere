@@ -19,7 +19,8 @@ vi.mock('../../src/worker/vm/ephemeral-worker.ts', async importOriginal => ({
 vi.mock('../../src/worker/vm/fetch-asset.ts', () => ({
   fetchAsset: async (url: string) => Response.json(url.endsWith('index.json') ? {} : {
     kernel: 'kernel.wasm', core: 'alpine.erofs', index: 'index.json',
-    ffmpeg: { coreJs: 'core.js', wasm: 'ffmpeg.wasm' }, onnx: { wasm: 'onnx.wasm' },
+    ffmpeg: { coreJs: 'core.js', wasm: 'ffmpeg.wasm' },
+    onnx: { jspi: { wasm: 'onnx.jspi.wasm', bytes: 1 }, asyncify: { wasm: 'onnx.asyncify.wasm', bytes: 2 } },
     libreoffice: { wasm: 'office.wasm', loader: 'loader', data: 'data', metadata: 'metadata' },
   }),
 }))

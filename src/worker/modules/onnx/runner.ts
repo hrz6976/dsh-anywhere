@@ -1,12 +1,13 @@
 /**
- * `onnxruntime-web` (JSPI build: WebGPU + Wasm SIMD) runner executed inside an ephemeral sub-Worker.
+ * `onnxruntime-web` (WebGPU + Wasm SIMD) runner executed inside an ephemeral sub-Worker.
  *
- * Fetches `ort-wasm-simd-threaded.jspi.wasm` once per ephemeral Worker lifetime with download
+ * Fetches the selected Wasm build once per ephemeral Worker lifetime with download
  * progress reporting and keeps the most recent `InferenceSession` keyed by the host's model
  * identity, so repeated calls (e.g. Python `sess.run` in a loop) neither resend the model nor
  * recreate the session until the Worker idles out and releases all GPU/Wasm memory.
  */
-import * as ort from 'onnxruntime-web/jspi'
+import type { InferenceSession, Tensor } from 'onnxruntime-web'
+import { onnxVariant } from './variant.ts'
 import {
   DownloadProgressTracker,
   readResponseBytes,
@@ -85,6 +86,8 @@ export interface OnnxRunResponse {
 
 let wasmReady: Promise<void> | null = null
 
+const ort = onnxVariant === 'jspi' ? await import('onnxruntime-web/jspi') : await import('onnxruntime-web/webgpu')
+
 // Single-threaded: ORT's pthread Workers load its Emscripten glue by URL, which is bundled into
 // `onnx-worker.js` here; threads would also need cross-origin isolation the app does not have.
 ort.env.wasm.numThreads = 1
@@ -128,7 +131,7 @@ function detectWebGpu(): Promise<{ available: boolean; adapterInfo?: Record<stri
 interface CachedSession {
   readonly key: string
   readonly provider: string
-  readonly session: ort.InferenceSession
+  readonly session: InferenceSession
 }
 
 let lastSession: CachedSession | null = null
@@ -157,7 +160,7 @@ async function getSession(model: OnnxModelRef, choice: OnnxProviderChoice): Prom
   return lastSession
 }
 
-function fromOrtTensor(t: ort.Tensor): TensorData {
+function fromOrtTensor(t: Tensor): TensorData {
   const raw = t.data
   if (!ArrayBuffer.isView(raw)) throw new Error(`Unsupported output tensor type "${t.type}"`)
   // ORT returns `Float16Array` where the engine has it; the `.npy` codec carries float16 as raw `Uint16Array` bits.
@@ -167,7 +170,7 @@ function fromOrtTensor(t: ort.Tensor): TensorData {
 
 function metadataEntries(
   names: readonly string[],
-  meta: readonly ort.InferenceSession.ValueMetadata[] | undefined,
+  meta: readonly InferenceSession.ValueMetadata[] | undefined,
 ): { name: string; type?: string; shape?: readonly (number | string)[] }[] {
   return names.map((name, i) => {
     const m = meta?.[i]
@@ -226,7 +229,7 @@ export async function runOnnxInWorker(
       }
     }
 
-    const feeds: Record<string, ort.Tensor> = {}
+    const feeds: Record<string, Tensor> = {}
     for (const [name, t] of Object.entries(decodeInputs(req.inputBytes, req.inputFormat))) {
       feeds[name] = new ort.Tensor(t.type, t.data, t.dims)
     }

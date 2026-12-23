@@ -32,6 +32,7 @@ import { chromiumGuestInit } from '../modules/chromium/index.ts'
 import { createNodeCommands } from '../modules/edge/commands.ts'
 import { createOfficeCommands, terminateOfficeWorker } from '../modules/office/index.ts'
 import { createOnnxCommands, onnxGuestInit, terminateOnnxWorker } from '../modules/onnx/index.ts'
+import { onnxVariant } from '../modules/onnx/variant.ts'
 import { packageCommands, packageLaunchers } from './package-install.ts'
 import { createTailscaleCommands } from './tailscale-command.ts'
 import { cachedVmAsset, loadVmAsset, reportAsset, type VmAssetProgress } from './assets.ts'
@@ -289,6 +290,7 @@ async function bootOnce(): Promise<RunningVm> {
     throw new Error('dsh-browser: Linux VM requires Origin Private File System (OPFS) FileSystemSyncAccessHandle.')
   }
   const manifest = await getDistroManifest()
+  const onnx = manifest.onnx[onnxVariant]
   const image = imageStore ?? await imageReady.promise
   const net = buildNetSpec()
   const RETRY_DELAYS_MS = [50, 100, 200, 300, 500] as const
@@ -338,7 +340,7 @@ async function bootOnce(): Promise<RunningVm> {
               manifest.packages,
               path => resolveDistrosUrl(path, self.location.href, manifest.distrosBase),
               () => kernel,
-              manifest.prefetch,
+              { ...manifest.prefetch, onnx: { files: [onnx.wasm], bytes: onnx.bytes } },
               reportAsset,
             ),
             ...createFfmpegCommands({
@@ -357,7 +359,7 @@ async function bootOnce(): Promise<RunningVm> {
             ...createOnnxCommands({
               fs,
               dropCaches,
-              getWasmUrl: () => resolveDistrosUrl(manifest.onnx.wasm, self.location.href, manifest.distrosBase),
+              getWasmUrl: () => resolveDistrosUrl(onnx.wasm, self.location.href, manifest.distrosBase),
             }),
             ...createTailscaleCommands({ getClient: vmTailscaleClient }),
           },
