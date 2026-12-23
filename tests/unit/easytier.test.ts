@@ -17,7 +17,8 @@ import {
 } from '../../src/worker/easytier/protocol.ts'
 import { EasyTierMonitor } from '../../src/worker/easytier/metrics.ts'
 import { EasyTierWorkerClient } from '../../src/worker/easytier/client.ts'
-import { EasyTierWasmRuntime, supportsEasyTierJspi } from '../../src/worker/easytier/runtime.ts'
+import { hasJspiApi } from '../../src/shared/jspi.ts'
+import { EasyTierWasmRuntime } from '../../src/worker/easytier/runtime.ts'
 import { createEasyTierNetBackend } from '../../src/worker/vm/easytier-net.ts'
 import { EasyTierTunnel } from '../../src/worker/vm/easytier-tunnel.ts'
 import type { RuntimeWebSocket } from '#easytier-runtime/websocket-host.ts'
@@ -336,7 +337,7 @@ describe('EasyTier exit monitoring', () => {
 })
 
 describe('EasyTier prebuilt WASI WASM core', () => {
-  it.runIf(supportsEasyTierJspi())('publishes the DHCP lease before opening any sockets', async () => {
+  it.runIf(hasJspiApi())('publishes the DHCP lease before opening any sockets', async () => {
     const module = await WebAssembly.compile(gunzipSync(readFileSync('prebuilds/easytier.wasm.gz')))
     const toml = encodeEasyTierToml({
       instanceId: crypto.randomUUID(), networkName: 'test', peers: ['ws://relay.invalid/'],
@@ -358,7 +359,7 @@ describe('EasyTier prebuilt WASI WASM core', () => {
     }
   })
 
-  it.runIf(supportsEasyTierJspi())('boots prebuilds/easytier.wasm.gz, dials configured ws peer, and stops cleanly', async () => {
+  it.runIf(hasJspiApi())('boots prebuilds/easytier.wasm.gz, dials configured ws peer, and stops cleanly', async () => {
     const gz = readFileSync(resolve(process.cwd(), 'prebuilds/easytier.wasm.gz'))
     const raw = gunzipSync(gz)
     const module = await WebAssembly.compile(raw)

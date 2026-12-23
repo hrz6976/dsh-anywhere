@@ -1,15 +1,11 @@
 import { meshWorker } from '../../../src/page/mesh-worker.ts'
 import { meshStopped, rememberSubnet, savedNode, setMeshStopped } from '../../../src/page/mesh-startup.ts'
 import { attachToEasyTierWorker, createAttachedEasyTierPort } from '../../../src/worker/easytier/client.ts'
-import type { EasyTierNodeConfig, EasyTierStatus, EasyTierWorkerEvent } from '../../../src/worker/easytier/protocol.ts'
-
-function browserSupportsJspi(): boolean {
-  const wa = WebAssembly as unknown as { Suspending?: unknown; promising?: unknown }
-  return typeof wa.Suspending === 'function' && typeof wa.promising === 'function'
-}
+import { EASYTIER_JSPI_ERROR, type EasyTierNodeConfig, type EasyTierStatus, type EasyTierWorkerEvent } from '../../../src/worker/easytier/protocol.ts'
+import { hasJspiApi } from '../../../src/shared/jspi.ts'
 
 function idleEasyTierStatus(): EasyTierStatus {
-  return browserSupportsJspi()
+  return hasJspiApi()
     ? { phase: 'idle', running: false, connections: 0, peerCount: 0, ipv4: null, config: {}, error: null }
     : {
         phase: 'unsupported',
@@ -18,7 +14,7 @@ function idleEasyTierStatus(): EasyTierStatus {
         peerCount: 0,
         ipv4: null,
         config: {},
-        error: 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).',
+        error: EASYTIER_JSPI_ERROR,
       }
 }
 
@@ -57,7 +53,7 @@ export function createEasyTierNode(url: URL, attach: (port: MessagePort | null) 
   return Object.assign(node, {
     api,
     async restore() {
-      if (browserSupportsJspi() && await savedNode('easytier') && !meshStopped('easytier') && !node.signal.aborted && !node.client) {
+      if (hasJspiApi() && await savedNode('easytier') && !meshStopped('easytier') && !node.signal.aborted && !node.client) {
         await api.start()
       }
     },

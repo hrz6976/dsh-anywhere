@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Input, Modal, Tooltip, useClipboardCopy } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState } from 'react'
-import { DEFAULT_EASYTIER_RELAY, type EasyTierStatus } from '../../../src/worker/easytier/protocol.ts'
+import { DEFAULT_EASYTIER_RELAY, EASYTIER_JSPI_ERROR, type EasyTierStatus } from '../../../src/worker/easytier/protocol.ts'
 import { meshPlugins, type MeshRowProps } from '../../browser-workspace/src/networks.tsx'
 import { zh, desc, note, Row, useAction, plainInput, field } from '../../browser-workspace/src/settings-ui.tsx'
 import { createEasyTierNode } from './node.ts'
@@ -14,7 +14,7 @@ const T = zh
       etDesc: '通过共享网络连接 Linux 沙箱',
       etLoadingWasm: '正在加载 EasyTier…',
       etStarting: '正在连接 EasyTier 节点…',
-      etUnsupported: '当前浏览器不支持 WebAssembly JSPI，无法运行 EasyTier（需 Chrome / Edge 137+ 或 Firefox 153+）。',
+      etUnsupported: '运行 EasyTier 需要 WebAssembly JSPI。请刷新页面，重新检测浏览器兼容性。',
       etLocked: '另一个标签页已占用 EasyTier 节点，请关闭其他标签页后重试。',
       etConnect: '连接 EasyTier',
       etDisconnect: '断开连接',
@@ -37,7 +37,7 @@ const T = zh
       etDesc: 'Connect the sandbox to a private network.',
       etLoadingWasm: 'Loading EasyTier…',
       etStarting: 'Connecting to EasyTier…',
-      etUnsupported: 'This browser does not support WebAssembly JSPI, which EasyTier requires (Chrome / Edge 137+ or Firefox 153+).',
+      etUnsupported: EASYTIER_JSPI_ERROR,
       etLocked: 'EasyTier is active in another browser tab. Close the other tab to connect here.',
       etConnect: 'Connect EasyTier',
       etDisconnect: 'Disconnect',

@@ -5,6 +5,7 @@
  */
 
 export const DEFAULT_EASYTIER_RELAY = 'wss://web.dpsk.dev/_relay/easytier'
+export const EASYTIER_JSPI_ERROR = 'EasyTier requires WebAssembly JSPI. Reload the page to check browser support.'
 
 export interface EasyTierNodeConfig {
   readonly networkName?: string

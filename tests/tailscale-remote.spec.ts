@@ -482,16 +482,12 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     expect(started.stopped.running).toBe(false)
     expect(requestedUrls.some(u => /easytier\.[a-f0-9]+\.wasm\.gz/.test(u))).toBe(true)
 
-    // Verify unsupported-browser state when WebAssembly JSPI is missing.
-    await page.addInitScript(() => {
-      try {
-        delete (WebAssembly as unknown as Record<string, unknown>).Suspending
-        delete (WebAssembly as unknown as Record<string, unknown>).promising
-      } catch { /* ignore */ }
-    })
+    // Simulate losing JSPI after the startup check, before the idle node is queried.
     await page.reload()
     await page.waitForFunction(() => Boolean((window as unknown as { __DSH_BROWSER__?: { easytier?: unknown } }).__DSH_BROWSER__?.easytier))
     const unsupported = await page.evaluate(async () => {
+      Reflect.deleteProperty(WebAssembly, 'Suspending')
+      Reflect.deleteProperty(WebAssembly, 'promising')
       const api = (window as unknown as {
         __DSH_BROWSER__: { easytier: { getStatus(): Promise<{ phase: string; running: boolean; error: string | null }> } }
       }).__DSH_BROWSER__

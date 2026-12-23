@@ -12,9 +12,11 @@ import {
   type DistroManifest,
 } from '../../shared/protocol.ts'
 import { decodeDnsAResponse, encodeDnsAQuery } from './dns.ts'
+import { hasJspiApi } from '../../shared/jspi.ts'
 import { EasyTierMonitor } from './metrics.ts'
 import {
   EASYTIER_LOCK_NAME,
+  EASYTIER_JSPI_ERROR,
   encodeEasyTierToml,
   isEasyTierAttachPortMessage,
   isValidIpv4Address,
@@ -30,7 +32,6 @@ import {
 import {
   compileEasyTierWasm,
   EasyTierWasmRuntime,
-  supportsEasyTierJspi,
   type EasyTierTcpStreamHandle,
   type EasyTierUdpSocketHandle,
 } from './runtime.ts'
@@ -76,14 +77,12 @@ let lockAcquired = false
 let runtime: EasyTierWasmRuntime | null = null
 let monitor: EasyTierMonitor | null = null
 
-let phase: EasyTierWorkerPhase = supportsEasyTierJspi() ? 'idle' : 'unsupported'
+let phase: EasyTierWorkerPhase = hasJspiApi() ? 'idle' : 'unsupported'
 let connections = 0
 let peerCount = 0
 let activeIpv4: string | null = null
 let tunnelPort: MessagePort | null = null
-let lastError: string | null = supportsEasyTierJspi()
-  ? null
-  : 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).'
+let lastError: string | null = phase === 'unsupported' ? EASYTIER_JSPI_ERROR : null
 let currentConfig: EasyTierNodeConfig = {}
 let dnsTxId = 1
 
@@ -215,10 +214,8 @@ async function stopNode(): Promise<EasyTierStatus> {
     await prev.stop().catch(() => {})
   }
   releaseLock?.()
-  phase = supportsEasyTierJspi() ? 'idle' : 'unsupported'
-  lastError = supportsEasyTierJspi()
-    ? null
-    : 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).'
+  phase = hasJspiApi() ? 'idle' : 'unsupported'
+  lastError = phase === 'unsupported' ? EASYTIER_JSPI_ERROR : null
   broadcastStatus()
   return snapshotStatus()
 }
@@ -237,9 +234,9 @@ async function refreshHealth(): Promise<void> {
 }
 
 async function startNode(options?: EasyTierStartOptions): Promise<EasyTierStatus> {
-  if (!supportsEasyTierJspi()) {
+  if (!hasJspiApi()) {
     phase = 'unsupported'
-    lastError = 'EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).'
+    lastError = EASYTIER_JSPI_ERROR
     broadcastStatus()
     return snapshotStatus()
   }

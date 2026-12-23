@@ -283,7 +283,7 @@ async function bootOnce(): Promise<RunningVm> {
   const [support, opfs] = await Promise.all([checkSupport(), opfsAvailable()])
   if (!support.ok) {
     throw new Error(
-      `dsh-browser: Linux VM requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+, Safari/iOS 27+): ${support.problems.join('; ')}`,
+      `dsh-browser: Linux VM requires WebAssembly JSPI: ${support.problems.join('; ')}`,
     )
   }
   if (!opfs) {

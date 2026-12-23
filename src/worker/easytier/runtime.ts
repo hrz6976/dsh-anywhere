@@ -14,7 +14,8 @@ import {
   type WebSocketHostHealth,
 } from '#easytier-runtime/websocket-host.ts'
 import { VM_ASSET_CACHE } from '../../shared/protocol.ts'
-import { parseIpv4Uint32 } from './protocol.ts'
+import { hasJspiApi } from '../../shared/jspi.ts'
+import { EASYTIER_JSPI_ERROR, parseIpv4Uint32 } from './protocol.ts'
 
 const CORE_CONFIG_VERSION = 14
 const HOST_TUNNEL_ABI_VERSION = 1
@@ -54,11 +55,6 @@ type PromisingExport = (...args: WasmValue[]) => Promise<WasmValue>
 interface JspiWebAssembly {
   Suspending?: new (fn: (...args: never[]) => Promise<number>) => unknown
   promising?: (fn: WasmCallable) => PromisingExport
-}
-
-export function supportsEasyTierJspi(): boolean {
-  const wa = WebAssembly as unknown as JspiWebAssembly
-  return typeof wa.Suspending === 'function' && typeof wa.promising === 'function'
 }
 
 interface CoreExports {
@@ -735,9 +731,7 @@ export class EasyTierWasmRuntime {
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
   private async initialize(): Promise<void> {
-    if (!supportsEasyTierJspi()) {
-      throw new Error('EasyTier requires WebAssembly JSPI support (Chrome/Edge 137+ or Firefox 153+).')
-    }
+    if (!hasJspiApi()) throw new Error(EASYTIER_JSPI_ERROR)
 
     let instance: WebAssembly.Instance | undefined
     const clock = new WasiClock(() => {
