@@ -13,12 +13,33 @@ unpack() {
   wasmer package unpack -o "$tmp/$name" "$tmp/$name.webc"
 }
 
+# The published guest uses exnref, which enabling JSPI alone does not provide
+# on Chrome 126. Rebuild its exact source with legacy Wasm exceptions throughout.
+(
+  git init -q "$tmp/edgejs"
+  cd "$tmp/edgejs"
+  git fetch --quiet --depth 1 https://github.com/wasmerio/edgejs.git f3170cc3d2b1bd4497d9057714d7423992044853
+  git checkout -q --detach FETCH_HEAD
+  git submodule update --init --depth 1 --jobs 3 -- deps/libuv-wasix deps/openssl-wasix napi
+  git -C napi submodule update --init --depth 1 -- quickjs/deps/quickjs
+
+  # The compiler wrapper overrides the environment and the final wasm-opt
+  # pass converts back to exnref. Keep pnpm from the verified WebC below.
+  sed -i.bak 's/WASIXCC_WASM_EXCEPTIONS=exnref/WASIXCC_WASM_EXCEPTIONS=legacy/' wasix/cmake/wasixcc-env.sh
+  sed -i.bak -e 's/ --emit-exnref / /' -e '/stage-pnpm.sh/d' quickjs-wasm/build.sh
+  export WASIXCC_WASM_EXCEPTIONS=legacy WASIXCC_RUN_WASM_OPT=no
+  export WASIXCC_COMPILER_FLAGS="-ffile-prefix-map=$PWD=/edgejs"
+  export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+  make build-quickjs-wasix
+  node --no-experimental-wasm-exnref -e 'new WebAssembly.Module(require("fs").readFileSync(process.argv[1]))' build-quickjs-wasix/edgejs.wasm
+)
+
 unpack edgejs-quickjs@0.2.5 812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124 package
+cp "$tmp/edgejs/build-quickjs-wasix/edgejs.wasm" "$tmp/package/modules/edge"
 unpack bash@1.0.25 059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1 bash
 unpack coreutils@1.0.19 6b2fd4494bd198f60859987608a7633f807a05147e4d8398ec061639d047ce75 coreutils
 # Include the upstream notice in WebC metadata, alongside the guest it covers.
-curl --fail --location --retry 3 \
-  https://raw.githubusercontent.com/wasmerio/edgejs/173b6d933f77d29e4f8f01c8c4d0570989ded73c/LICENSE -o "$tmp/package/LICENSE"
+cp "$tmp/edgejs/LICENSE" "$tmp/package/LICENSE"
 echo "517826cd682bd10acc3b2aa8dc947ac5f6ddc9650736067c7a639794d0bdb318  $tmp/package/LICENSE" | shasum -a 256 -c -
 
 # Upstream aliases npm to pnpm. Expose the two real bundled npm entrypoints

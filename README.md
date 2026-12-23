@@ -56,7 +56,7 @@ If the startup check shows **Your browser is out of date** with JSPI instruction
 2. Set **Experimental WebAssembly JavaScript Promise Integration (JSPI)** to **Enabled**. Other Chromium browsers may use a different flags page. Search there for `JSPI`.
 3. Save your work and select **Relaunch**. Return to DSH Anywhere. It checks again on startup.
 
-This change applies to the browser. Only JSPI is needed. Resource links and PDF previews adapt automatically, and ONNX Runtime uses its Asyncify build when WebAssembly exception references are unavailable.
+This change applies to the browser. Only JSPI is needed, including for PTC and Node.js. Resource links and PDF previews adapt automatically, and ONNX Runtime uses its Asyncify build when WebAssembly exception references are unavailable.
 
 If the option is missing or managed by your organization, ask your administrator or upgrade the browser. Standard Chromium versions before 126 lack the required JSPI API.
 
@@ -322,7 +322,8 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - Verify checksums independently with `(cd prebuilds && shasum -a 256 -c SHA256SUMS)`.
 - **LibreOffice prebuild** — The pinned `vendor/dsh-libreoffice-kit` and `patches/dsh-libreoffice-kit.patch` produce `prebuilds/libreoffice.tar.gz` (~44 MiB). The app build splits that archive into Wasm, loader, data and metadata files for streaming compilation and offline reuse.
 - **Fonts** — Office and FFmpeg share a Western and symbol font archive and five individually downloadable CJK faces. Linux keeps the complete `fonts.tar.gz` for Poppler and Fontconfig. The extra font assets add about 49 MiB to the distribution and iOS bundle.
-- **Edge.js prebuild** — `npm run prebuilds:edge` verifies the pinned packages and uses Wasmer CLI 7.6.0 to bundle `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19` for offline use. Normal builds use `prebuilds/edge.webc.gz` (~27 MiB).
+- **Edge.js prebuild** — Normal builds use `prebuilds/edge.webc.gz` (~27 MiB). `npm run prebuilds:edge` rebuilds the QuickJS guest from Edge.js commit `f3170cc` with legacy WebAssembly exceptions so Chromium 126 can run it with JSPI alone. It verifies the guest with exception references disabled and packages it with the assets from `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19`.
+  - The tested toolchain was Wasmer CLI 7.6.0, wasixcc 0.4.7 with LLVM `21.1.206` and sysroot `v2026-07-30.1`, Binaryen 134, CMake, Make, Ninja, Perl and Python 3. Use `wasixccenv download-llvm 21.1.206` and `wasixccenv download-sysroot v2026-07-30.1` to install the WASIX toolchain after installing wasixcc.
 - **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~142 MiB). Run `npm run build` after refreshing it.
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `9e7a09556` (`0.3.0-rc.4`), applied via `npm run patch:upstream`.
