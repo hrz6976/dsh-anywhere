@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import { expect, test } from '@playwright/test'
-import { openPlugins, toggleMesh } from './network-plugins.ts'
+import { openPlugins, toggleMesh } from './plugins.ts'
 
 async function loopbackPort() {
   const socket = createTcpServer().listen(0, '127.0.0.1')
@@ -45,7 +45,7 @@ test('EasyTier exit carries VM terminal HTTP and DNS (chrome-only)', { tag: '@ne
     await toggleMesh(page, 'EasyTier', true)
     expect(gateway.exitCode, 'EasyTier exited before the browser connected').toBeNull()
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: '网络', exact: true }).click()
     await page.getByRole('button', { name: '连接 EasyTier' }).click()
     const dialog = page.getByRole('dialog', { name: '连接 EasyTier' })

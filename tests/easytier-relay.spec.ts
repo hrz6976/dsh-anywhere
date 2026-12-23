@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openPlugins, toggleMesh } from './network-plugins.ts'
+import { openPlugins, toggleMesh } from './plugins.ts'
 import type { EasyTierNodeConfig, EasyTierStatus } from '../src/worker/easytier/protocol.ts'
 
 interface TestWindow extends Window {

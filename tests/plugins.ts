@@ -15,10 +15,17 @@ export async function openPlugins(page: Page) {
   await expect(page.locator('[data-plugin-panel]')).toBeVisible()
 }
 
+export async function setExperimentalPlugin(page: Page, name: string, enabled: boolean) {
+  const group = page.locator('[data-mine-group="experimental"]')
+  const toggle = group.getByRole('switch', { name: '启用 ' + name, exact: true })
+  await expect(toggle).toBeChecked({ checked: !enabled })
+  // Desktop shows the switch only while the plugin row is hovered or focused.
+  await group.getByRole('button', { name, exact: true }).hover()
+  await toggle.click()
+  await expect(toggle).toBeChecked({ checked: enabled })
+}
+
 export async function toggleMesh(page: Page, name: 'EasyTier' | 'Tailscale', enabled: boolean) {
-  const button = page.locator('[data-plugin-panel]').getByRole('switch', { name: new RegExp(name + '$') })
-  await expect(button).toHaveAttribute('aria-checked', String(!enabled))
-  await button.click()
-  await expect(button).toHaveAttribute('aria-checked', String(enabled))
+  await setExperimentalPlugin(page, name, enabled)
   await page.waitForFunction(([id, on]) => Boolean((window as any).__DSH_BROWSER__?.[id]) === on, [name.toLowerCase(), enabled] as const)
 }

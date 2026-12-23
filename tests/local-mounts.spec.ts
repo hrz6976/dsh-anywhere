@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { openPlugins } from './network-plugins.ts'
+import { openPlugins, setExperimentalPlugin } from './plugins.ts'
 import { readFileSync, mkdtempSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { test } from './browser-fixture.ts'
@@ -76,9 +76,9 @@ test('chrome-only: a real local folder can be read without granting writes', asy
   try {
     writeFileSync(join(folder, 'input.txt'), 'disk contents')
     await openPlugins(page)
-    await page.getByRole('switch', { name: '启用 本地文件夹' }).click()
+    await setExperimentalPlugin(page, '本地文件夹', true)
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: '数据', exact: true }).click()
     // Drag a real temporary folder to acquire a read grant in headless Chrome.
     // Only the OS picker is substituted. The browser clones the handle into the Worker.

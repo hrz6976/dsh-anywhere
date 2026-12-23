@@ -1,6 +1,6 @@
 import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
-import { openPlugins, toggleMesh } from './network-plugins.ts'
+import { openPlugins, toggleMesh } from './plugins.ts'
 import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
@@ -39,14 +39,14 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
   test('network settings only offer Wisp with both plugins disabled', async ({ page }) => {
     await openPlugins(page)
     expect(await page.evaluate(() => Boolean((window as any).__DSH_BROWSER__.tailscale))).toBe(false)
-    const panel = page.locator('[data-plugin-panel]')
+    const group = page.locator('[data-mine-group="experimental"]')
+    await expect(group.getByRole('heading', { name: '实验性' })).toBeVisible()
     for (const name of ['Tailscale', 'EasyTier']) {
-      const toggle = panel.getByRole('switch', { name: '启用 ' + name, exact: true })
+      const toggle = group.getByRole('switch', { name: '启用 ' + name, exact: true })
       await expect(toggle).toHaveAttribute('aria-checked', 'false')
-      await expect(panel.getByRole('listitem').filter({ has: page.getByRole('switch', { name: '启用 ' + name }) })).toContainText('实验性')
     }
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: '网络', exact: true }).click()
     await expect(page.getByText('Wisp 代理服务器', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: '组网' })).toHaveCount(0)
@@ -75,7 +75,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const backend = () => page.evaluate(async () => (await (window as any).__DSH_BROWSER__.getPreferences()).networkBackend)
     expect(await backend()).toBe('tailscale')
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: '网络', exact: true }).click()
     await expect(page.getByText(/Tailscale 插件已停用/)).toBeVisible()
     await page.getByRole('button', { name: '改用 Wisp 代理' }).click()
@@ -333,7 +333,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
       }
     })
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: '网络', exact: true }).click()
     const egress = page.getByRole('region', { name: '公网出口' })
     const meshes = page.getByRole('region', { name: '组网' })
@@ -357,7 +357,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     await toggleMesh(page, 'Tailscale', true)
     // Network and host controls have separate settings pages.
     await page.getByRole('button', { name: '账号菜单' }).click()
-    await page.getByText('设置', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await expect(page.getByRole('heading', { name: '通用设置' })).toBeVisible()
     for (const name of ['远程主机', 'Linux 沙箱', '公网出口', '组网']) {
       await expect(page.getByRole('region', { name })).toHaveCount(0)

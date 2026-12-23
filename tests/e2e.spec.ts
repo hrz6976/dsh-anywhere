@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from './browser-fixture.ts'
+import { setExperimentalPlugin } from './plugins.ts'
 import { buildBinaryOnnxModel } from './onnx-fixture.ts'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -205,22 +206,19 @@ test('boot', async ({ page }) => {
 
 test('session recovery respects a disabled plugin after reload', async ({ page }) => {
   await onboard(page, 'chat')
-  const recovery = page.getByRole('switch', { name: /会话续跑/ })
   const plugins = async () => {
     const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
     if (await sidebar.isVisible()) await sidebar.click()
     await page.getByText('插件', { exact: true }).first().click()
-    await page.locator('[data-plugin-group="extensions"]').getByRole('button', { name: '更多' }).click()
+    await page.getByRole('searchbox', { name: '搜索插件名称' }).fill('会话续跑')
   }
   await plugins()
-  await expect(recovery).toBeChecked()
-  await recovery.click()
-  await expect(recovery).not.toBeChecked()
+  await setExperimentalPlugin(page, '会话续跑', false)
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
   await plugins()
-  await expect(recovery).not.toBeChecked()
+  await expect(page.getByRole('switch', { name: '启用 会话续跑' })).not.toBeChecked()
 })
 
 test('PWA installs updates in the background and reloads only on request', async ({ page, context, baseURL }) => {
@@ -2154,21 +2152,17 @@ async function openLocalMounts(page: Page) {
   await send(page, 'Start a session')
   await expect(page.getByText('Mount test ready', { exact: true }).first()).toBeVisible()
   await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
-  const toggle = page.getByRole('switch', { name: /本地文件夹$/ })
-  await expect(toggle).toHaveAttribute('aria-checked', 'false', { timeout: 4000 })
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await setExperimentalPlugin(page, '本地文件夹', true)
   await page.getByRole('treeitem', { name: /^Title/ }).first().click()
   const show = page.locator('[data-session-panel-toggle]')
   await expect(show).toBeVisible({ timeout: 5000 })
   if (await show.getAttribute('aria-expanded') !== 'true') await show.click()
-  return toggle
 }
 
 test('chrome-only: manage shared local folders in the session panel and remount after restart', async ({ page }) => {
   test.setTimeout(120_000)
   await mockModel(page, [[{ type: 'text', text: 'Mount test ready' }]])
-  const toggle = await openLocalMounts(page)
+  await openLocalMounts(page)
   await page.evaluate(() => {
     let index = 0
     Object.assign(window, { showDirectoryPicker: async ({ mode }: { mode: string }) => {
@@ -2239,10 +2233,9 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   expect(await page.evaluate(() => sessionStorage.getItem('requested'))).toBe('readwrite')
   expect((await run('cat /mnt/报告-2026-2/input.txt')).stdout).toBe('second\n')
   await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await setExperimentalPlugin(page, '本地文件夹', false)
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('')
-  await toggle.click()
+  await setExperimentalPlugin(page, '本地文件夹', true)
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
 })
 

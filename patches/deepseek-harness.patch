@@ -1,8 +1,8 @@
 diff --git a/packages/boot/app-boot/src/profile.ts b/packages/boot/app-boot/src/profile.ts
-index 748e5faadd..6839fe1ada 100644
+index 11cc5d711a..5536253e05 100644
 --- a/packages/boot/app-boot/src/profile.ts
 +++ b/packages/boot/app-boot/src/profile.ts
-@@ -841,7 +841,9 @@ export function loadProfile(
+@@ -830,7 +830,9 @@ export function loadProfile(
          `${binName}: profile ${JSON.stringify(name)} does not exist; create it with 'dsh plugin --profile ${name} add <package>'`,
        )
      }
@@ -14,7 +14,7 @@ index 748e5faadd..6839fe1ada 100644
    removeLinkProjections(dir)
    normalizeShippedProfile(name, dir, readProfileManifest(binName, dir))
 diff --git a/packages/boot/plugin-manager/src/index.ts b/packages/boot/plugin-manager/src/index.ts
-index 331ccb0ea1..d319cc0910 100644
+index aae6b074a4..d911ccb9eb 100644
 --- a/packages/boot/plugin-manager/src/index.ts
 +++ b/packages/boot/plugin-manager/src/index.ts
 @@ -668,6 +668,12 @@ export class PluginManager extends TypertRemoteService {
@@ -107,10 +107,10 @@ index 68a2ccd7ee..9be5a2b3ad 100644
      let settled = false
      const settle = (finish: () => void): void => {
 diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
-index 77523c6a58..b8ec7fd88a 100644
+index 6dad874694..e01963e59e 100644
 --- a/packages/bundle/web-app/cordis.patch.yml
 +++ b/packages/bundle/web-app/cordis.patch.yml
-@@ -705,10 +705,17 @@
+@@ -694,10 +694,17 @@
  - id: tool-web
    disabled: true
  
@@ -291,10 +291,10 @@ index d2941356a5..3b0f2d8a3c 100644
        </div>
        {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-index 9ccf870eed..033d0a0e80 100644
+index fc288102db..f83b2c23fb 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-@@ -51,10 +51,13 @@ export const InputBar = memo(function InputBar({
+@@ -42,10 +42,13 @@ export const InputBar = memo(function InputBar({
    toggleCommandMenu, stop, retry, t,
    renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
    useAccess, useMobile, useDocumentPortal,
@@ -309,7 +309,7 @@ index 9ccf870eed..033d0a0e80 100644
    const input = useInput(s => s)
    const notice = useNotices(s => s)
    const busyEnter = useBusyEnter(s => s)
-@@ -532,8 +535,8 @@ export const InputBar = memo(function InputBar({
+@@ -523,8 +526,8 @@ export const InputBar = memo(function InputBar({
                onChange={onPickFiles}
              />
              <div className={css.modes}>
@@ -333,10 +333,10 @@ index 220f017080..34fea29b6e 100644
          {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
            phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
 diff --git a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
-index c83f13be82..7d99ccb009 100644
+index 0b296eea8a..3f884325c0 100644
 --- a/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
 +++ b/packages/client/ui-directory-picker-browse/src/client/DirectoryBrowser.tsx
-@@ -114,6 +114,7 @@ export interface DirectoryBrowserCreate {
+@@ -84,6 +84,7 @@ export interface DirectoryBrowserCreate {
  
  /** Owner-supplied browser props: browse calls, pick semantics, and copy. */
  export interface DirectoryBrowserProps {
@@ -344,7 +344,7 @@ index c83f13be82..7d99ccb009 100644
    /** Dialog visibility (owner-local; closed unmounts nothing but resets on reopen). */
    open: boolean
    /**
-@@ -338,7 +339,7 @@ function LevelColumn({ entries, selectedPath, busy, onPick, showHidden, filterPr
+@@ -308,7 +309,7 @@ function LevelColumn({ entries, selectedPath, busy, onPick, showHidden, filterPr
   * @param props - owner-controlled browser props.
   * @returns the dialog element (null while closed, via Modal).
   */
@@ -353,7 +353,7 @@ index c83f13be82..7d99ccb009 100644
    // Miller state: the listed level, the selected row in it, and the selected
    // folder's own listing (the right column; null while nothing is selected).
    const [parent, setParent] = useState<DirectoryBrowserListing | null>(null)
-@@ -901,7 +902,10 @@ export function DirectoryBrowser({ open, listDirectory, create, onOpen, onClose,
+@@ -871,7 +872,10 @@ export function DirectoryBrowser({ open, listDirectory, create, onOpen, onClose,
          }}
        >
          <div className={css.header}>
@@ -536,10 +536,10 @@ index fdaa605d54..3bb99abe32 100644
    </Modal>
  }
 diff --git a/packages/client/ui-settings-general/src/client/index.ts b/packages/client/ui-settings-general/src/client/index.ts
-index 87d9534913..8f4333878b 100644
+index cef877688f..5077903efd 100644
 --- a/packages/client/ui-settings-general/src/client/index.ts
 +++ b/packages/client/ui-settings-general/src/client/index.ts
-@@ -43,7 +43,7 @@ import { DesktopUpdateSource } from './desktop-update-source.ts'
+@@ -38,7 +38,7 @@ import { DesktopUpdateSource } from './desktop-update-source.ts'
  import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
  import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
  import { SettingsSectionView } from './SettingsSectionView.tsx'
@@ -548,7 +548,7 @@ index 87d9534913..8f4333878b 100644
  import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
  import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
  import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
-@@ -167,11 +167,6 @@ export function apply(ctx: ClientContext): void {
+@@ -162,11 +162,6 @@ export function apply(ctx: ClientContext): void {
      label: () => t('general.group.notifications'),
      children: { 'settings.general.group.notifications.item': { kind: 'list', scope: 'root' } },
    }, NotificationsGroup))
@@ -590,7 +590,7 @@ index bac6013901..768bcc1cf0 100644
        plugins: [config.plugins, sourcePreview(config, (banner) => { sourceLicenses = banner }), pdfWorker, excelWorker],
        define: { ...config.define, __DSH_PDFJS_ASSETS__: pdfAssets() },
 diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
-index 81c3256250..9b09d1749a 100644
+index b22d56dbb7..5d6eb3b909 100644
 --- a/packages/client/ui-sidebar-files/package.json
 +++ b/packages/client/ui-sidebar-files/package.json
 @@ -34,7 +34,8 @@
@@ -681,10 +681,10 @@ index fe18333450..8cfd687626 100644
 +  }
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/FileTree.tsx b/packages/client/ui-sidebar-files/src/client/FileTree.tsx
-index 11dafac7ce..39e5096bfd 100644
+index 361871c211..5c110e2af1 100644
 --- a/packages/client/ui-sidebar-files/src/client/FileTree.tsx
 +++ b/packages/client/ui-sidebar-files/src/client/FileTree.tsx
-@@ -12,7 +12,7 @@ import { memo, useMemo } from 'react'
+@@ -7,7 +7,7 @@ import { memo, useMemo } from 'react'
  import type { ReactNode } from 'react'
  import clsx from 'clsx'
  import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -693,7 +693,7 @@ index 11dafac7ce..39e5096bfd 100644
  import { FileTypeIcon, classifyFileType, IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
  import type {} from './locales.ts'
  import { matchRanges } from './search-tree.ts'
-@@ -102,6 +102,8 @@ export interface FileTreeInput {
+@@ -97,6 +97,8 @@ export interface FileTreeInput {
     * @returns `false` to refuse it.
     */
    readonly canOpen?: ((entry: TreeEntry) => boolean) | undefined
@@ -702,7 +702,7 @@ index 11dafac7ce..39e5096bfd 100644
    /**
     * Context menu handlers for a directory row or an openable file row's main button.
     * @param entry - the caller's entry, or the directory the tree added.
-@@ -196,7 +198,7 @@ function orderOf(level: readonly TreeNode[]): readonly number[] {
+@@ -191,7 +193,7 @@ function orderOf(level: readonly TreeNode[]): readonly number[] {
  interface TreeContext {
    readonly levels: ReadonlyMap<string, readonly TreeNode[]>
    readonly expanded: ReadonlySet<string>
@@ -711,7 +711,7 @@ index 11dafac7ce..39e5096bfd 100644
    readonly t: FactoryComponentPropsOf<'sidebar.files.tree'>['t']
    readonly Accessory: ReturnType<FactoryComponentPropsOf<'sidebar.files.tree'>['useFactorySlot']>
  }
-@@ -220,6 +222,11 @@ function Name({ name, highlight }: { name: string; highlight: string | undefined
+@@ -215,6 +217,11 @@ function Name({ name, highlight }: { name: string; highlight: string | undefined
  function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode {
    const { input, Accessory } = tree
    const { entry, kind } = node
@@ -723,7 +723,7 @@ index 11dafac7ce..39e5096bfd 100644
    const hidden = entry.meta?.hidden === true && css.hidden
    const label = <Name name={entry.name} highlight={input.highlight} />
    if (kind === 'directory') {
-@@ -235,7 +242,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+@@ -230,7 +237,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
              {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
              {label}
            </button>
@@ -732,7 +732,7 @@ index 11dafac7ce..39e5096bfd 100644
          </div>
          {expanded && <ul className={css.level}><Level path={entry.path} tree={tree} /></ul>}
        </li>
-@@ -253,7 +260,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+@@ -248,7 +255,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
              <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
              {label}
            </button>
@@ -741,7 +741,7 @@ index 11dafac7ce..39e5096bfd 100644
          </div>
        </li>
      )
-@@ -267,7 +274,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
+@@ -262,7 +269,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
            {file && <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />}
            {label}
          </span>
@@ -911,10 +911,10 @@ index e5b1577ca6..a68b0c4d67 100644
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index 4a2a932b82..c80aecd662 100644
+index a1575e152e..f2b4780e1e 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-@@ -71,7 +71,7 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
+@@ -46,7 +46,7 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
   * @returns `true` below 768px.
   */
  export function isAutoFullscreen(viewportWidth: number): boolean {
@@ -923,7 +923,7 @@ index 4a2a932b82..c80aecd662 100644
  }
  
  /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
-@@ -403,7 +403,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+@@ -378,7 +378,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   * names the on-screen Session itself; this seat reports only what it renders
   * with: the room its kit measured.
   */
@@ -938,10 +938,10 @@ index 4a2a932b82..c80aecd662 100644
    openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
    active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 diff --git a/packages/client/ui-sidebar-right/src/client/tab-registry.ts b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
-index 5f84f94054..9c639a42cb 100644
+index 1173dcae93..b5e3b231eb 100644
 --- a/packages/client/ui-sidebar-right/src/client/tab-registry.ts
 +++ b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
-@@ -199,7 +199,10 @@ interface Ranked {
+@@ -179,7 +179,10 @@ interface Ranked {
   */
  function pathOf(address: string): string | undefined {
    try {
@@ -989,10 +989,10 @@ index d181230ae8..1143ff89b7 100644
    let sessionId: SessionId
    try {
 diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-index 96c5e49947..3ecfd16ffe 100644
+index af0e4f8dea..d7b73adcc4 100644
 --- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
 +++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
-@@ -31,6 +31,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
+@@ -23,6 +23,7 @@ const VISIBLE_WORKSPACE_ROWS = 6
  
  /** Core flow props: the owner supplies popover control and pick semantics. */
  export interface WorkspacePickFlowProps {
@@ -1000,7 +1000,7 @@ index 96c5e49947..3ecfd16ffe 100644
    /** The standard locale seat, forwarded by whichever slot entry hosts the flow. */
    t: WorkspacePickerProps['t']
    /** Popover visibility (anchor button toggle state, owner-local). */
-@@ -80,6 +81,7 @@ export interface WorkspacePickFlowHandle {
+@@ -72,6 +73,7 @@ export interface WorkspacePickFlowHandle {
   * @returns menu + dialog elements.
   */
  export function WorkspacePickFlow({
@@ -1008,7 +1008,7 @@ index 96c5e49947..3ecfd16ffe 100644
    t,
    open,
    anchorRef,
-@@ -139,15 +141,25 @@ export function WorkspacePickFlow({
+@@ -131,15 +133,25 @@ export function WorkspacePickFlow({
    // The resolved name, not `t`, is the memo dependency: the bound seat keeps
    // its identity across a language switch.
    const defaultWorkspaceName = t('workspace.defaultName')
@@ -1035,7 +1035,7 @@ index 96c5e49947..3ecfd16ffe 100644
    }, [pinAdd, workspaces, defaultWorkspaceName])
    const searchIndex = useMemo(() => open && showSearch
      ? new TextSearchIndex(listed, ({ title, path }) => ({ fuzzy: [title], substring: [path] }))
-@@ -249,8 +261,13 @@ export function WorkspacePickFlow({
+@@ -241,8 +253,13 @@ export function WorkspacePickFlow({
        openDirectoryFlow()
        return
      }
@@ -1050,7 +1050,7 @@ index 96c5e49947..3ecfd16ffe 100644
  
    return (
      <>
-@@ -275,7 +292,13 @@ export function WorkspacePickFlow({
+@@ -267,7 +284,13 @@ export function WorkspacePickFlow({
          anchorRef={anchorRef ?? absentAnchor}
        />
        {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === 'pending' && <div className={css.menuStatus} role="status">{t('picker.loading')}</div>}
@@ -1065,7 +1065,7 @@ index 96c5e49947..3ecfd16ffe 100644
        <Modal
          open={errorOpen}
          onClose={closeModal}
-@@ -310,9 +333,11 @@ type PickerSurfaceProps = Pick<
+@@ -302,9 +325,11 @@ type PickerSurfaceProps = Pick<
  function surfaceFlow(
    { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
    renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
@@ -1077,7 +1077,7 @@ index 96c5e49947..3ecfd16ffe 100644
        t={t}
        open={open}
        anchorRef={anchorRef}
-@@ -335,7 +360,7 @@ function surfaceFlow(
+@@ -327,7 +352,7 @@ function surfaceFlow(
   */
  export function WorkspacePicker(props: WorkspacePickerProps) {
    const { renderSlot } = props
@@ -1087,10 +1087,10 @@ index 96c5e49947..3ecfd16ffe 100644
  
  /**
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
-index c064fb294c..56a0269939 100644
+index e8426fcbf6..7583e23533 100644
 --- a/packages/core/tools/src/json-schema.ts
 +++ b/packages/core/tools/src/json-schema.ts
-@@ -95,7 +95,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+@@ -89,7 +89,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
    try {
      return constructor.name === name
        && constructor.prototype === prototype
@@ -1100,10 +1100,10 @@ index c064fb294c..56a0269939 100644
      return false
    }
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
-index 2ab0fe1f05..ae288ab16e 100644
+index 5e7ab957a9..f7898bab5e 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts
 +++ b/packages/deliverables/workspace-changes/src/index.ts
-@@ -147,6 +147,9 @@ export function apply(ctx: Context, config: Config): void {
+@@ -142,6 +142,9 @@ export function apply(ctx: Context, config: Config): void {
    }
    ctx.on('session/event', (session, event) => {
      if (event.type === 'turn/start') {
@@ -1225,10 +1225,10 @@ index 52bb296d2c..05cf3df5d1 100644
      fireEvent.click(checkbox('Alpha'))
      expect(button('Continue selected (0)').disabled).toBe(true)
 diff --git a/packages/experimental/webworker-packer/src/pack.ts b/packages/experimental/webworker-packer/src/pack.ts
-index da54248946..508b257bf2 100644
+index a143054fb9..dfefe6cd3c 100644
 --- a/packages/experimental/webworker-packer/src/pack.ts
 +++ b/packages/experimental/webworker-packer/src/pack.ts
-@@ -104,12 +104,15 @@ export interface PackOptions {
+@@ -93,12 +93,15 @@ export interface PackOptions {
    readonly workspaces: ReadonlyMap<string, string>
    /** Directory Node-style dependency resolution walks up from for the roster. */
    readonly resolveFrom: string
@@ -1244,7 +1244,7 @@ index da54248946..508b257bf2 100644
    /**
     * Patch rows written to {@link profilePatchPath} for {@link profile}: the editable profile layer the image's app-boot
     * reads after the bundle layers and before the home layer.
-@@ -572,8 +575,15 @@ function materialize(
+@@ -561,8 +564,15 @@ function materialize(
        // minus the workspace exclude table (no sources, no dist: the page
        // serves its own assets).
        const published = Array.isArray(manifest.files) ? publishedFilter(manifest.files) : undefined
@@ -1262,7 +1262,7 @@ index da54248946..508b257bf2 100644
      } else {
        collectTree(directory, files, prefix, relativePath => !excluded(relativePath))
      }
-@@ -722,6 +732,9 @@ export function packVfsImage(options: PackOptions): PackResult {
+@@ -711,6 +721,9 @@ export function packVfsImage(options: PackOptions): PackResult {
      }
      files[`node_modules/${installation.name}/package.json`] = readFileSync(installation.manifest)
    }
@@ -1285,22 +1285,19 @@ index 788120c22d..b0d760d608 100644
 +  type VfsReadOptions, type VfsSeedOptions, type VfsStats, type VfsWriteOptions,
  } from './storage/types.ts'
 diff --git a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
-index ceb97b10e5..d31017b713 100644
+index aa4fdb45d9..29497a0f82 100644
 --- a/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
 +++ b/packages/experimental/webworker-runtime/src/module-system/module-loader.ts
-@@ -6,16 +6,17 @@
-  * package metadata through.
-  *
-  * Resolution is a narrowed Node `require` algorithm: `exports` walk with a
-- * fixed condition order, extension probing, and one cache keyed by resolved
-- * absolute path. Module bodies are wrapped as the image holds them: lowering is
-- * the packer's job, so nothing here parses JavaScript.
-+ * fixed condition order, extension probing, and caches keyed by resolved
-+ * absolute path. The packer lowers image modules. Writable profile modules
-+ * are lowered at first use and expose their import graph for profile HMR.
+@@ -1,6 +1,6 @@
+ /**
+- * Resolves worker imports and createRequire calls through one absolute-path cache. The packer lowers
+- * module bodies before deployment so runtime loading needs no JavaScript parser.
++ * Resolves worker imports and createRequire calls by absolute path. The packer lowers image modules.
++ * Writable profile modules are lowered at first use and expose their import graph for profile HMR.
+  * @see [Use this package](../../README.md#use-this-package)
   * @module @deepseek-ai/dsh-experimental-webworker-runtime/src/module-system/module-loader
   */
- import { createAlsRuntime, type AlsCausality, type AlsRuntime } from '../polyfill/async-context/als-runtime.ts'
+@@ -8,7 +8,8 @@ import { createAlsRuntime, type AlsCausality, type AlsRuntime } from '../polyfil
  import { createCascadedLoader, type CascadedLoader } from '../node/internal_modules/esm-loader.ts'
  import { dirname, fileUrlToPath, isAbsolute, join, pathToFileUrl, resolve as resolvePath } from './posix-path.ts'
  import { WRAPPER_PARAMS } from '../image-layout.ts'
@@ -1310,7 +1307,7 @@ index ceb97b10e5..d31017b713 100644
  
  /** Condition keys honoured in `exports`, in order; `node` is deliberately absent. */
  export const DEFAULT_CONDITIONS = ['browser', 'require', 'import', 'default'] as const
-@@ -55,7 +56,10 @@ export interface WorkerInternalResolution {
+@@ -48,7 +49,10 @@ export interface WorkerInternalResolution {
  }
  
  interface ModuleRecord {
@@ -1322,7 +1319,7 @@ index ceb97b10e5..d31017b713 100644
  }
  
  /** Resolution helpers carried by a Worker-backed CommonJS require. */
-@@ -78,12 +82,16 @@ export interface WorkerRequireResolve {
+@@ -71,12 +75,16 @@ export interface WorkerRequireResolve {
  export interface WorkerRequire {
    (specifier: string): unknown
    readonly resolve: WorkerRequireResolve
@@ -1340,7 +1337,7 @@ index ceb97b10e5..d31017b713 100644
    /** Virtual root whose `node_modules` bare specifiers resolve against. */
    readonly root?: string
    /**
-@@ -113,13 +121,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
+@@ -106,13 +114,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  
  /** Loader for one VFS mount; construct once per worker. */
  export class WorkerModuleLoader {
@@ -1358,7 +1355,7 @@ index ceb97b10e5..d31017b713 100644
    private readonly manifests = new Map<string, PackageManifest>()
    private readonly stack: string[] = []
    private cascaded: CascadedLoader | undefined
-@@ -138,6 +148,7 @@ export class WorkerModuleLoader {
+@@ -131,6 +141,7 @@ export class WorkerModuleLoader {
  
    constructor(options: WorkerModuleLoaderOptions) {
      this.vfs = options.vfs
@@ -1366,7 +1363,7 @@ index ceb97b10e5..d31017b713 100644
      this.root = options.root ?? '/dsh'
      // A Map, not the record itself: a specifier that names an Object prototype
      // member must miss the table the way any other unregistered name does.
-@@ -206,7 +217,7 @@ export class WorkerModuleLoader {
+@@ -199,7 +210,7 @@ export class WorkerModuleLoader {
      }
      if (!isRecord(parsed)) this.fail(`${path} does not hold an object`)
      const manifest = parsed as PackageManifest
@@ -1375,7 +1372,7 @@ index ceb97b10e5..d31017b713 100644
      return manifest
    }
  
-@@ -290,6 +301,14 @@ export class WorkerModuleLoader {
+@@ -283,6 +294,14 @@ export class WorkerModuleLoader {
      return this.staticModules.get(`node:${specifier}`)
    }
  
@@ -1390,7 +1387,7 @@ index ceb97b10e5..d31017b713 100644
    /**
     * Resolve a specifier the way the module that requested it would.
     * @param specifier - Bare name, relative path, absolute path, or file URL.
-@@ -314,9 +333,10 @@ export class WorkerModuleLoader {
+@@ -307,9 +326,10 @@ export class WorkerModuleLoader {
      const segments = specifier.split('/')
      const packageName = specifier.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0] ?? specifier
      const rest = specifier.slice(packageName.length).replace(/^\//, '')
@@ -1404,7 +1401,7 @@ index ceb97b10e5..d31017b713 100644
      }
      const manifest = this.manifestOf(packageDirectory)
      const subpath = rest === '' ? '.' : `./${rest}`
-@@ -343,25 +363,28 @@ export class WorkerModuleLoader {
+@@ -336,25 +356,28 @@ export class WorkerModuleLoader {
    load(resolution: Resolution): unknown {
      if (resolution.kind === 'static') return resolution.factory()
      const path = resolution.path
@@ -1445,7 +1442,7 @@ index ceb97b10e5..d31017b713 100644
          path,
          directory,
          {
-@@ -376,9 +399,10 @@ export class WorkerModuleLoader {
+@@ -369,9 +392,10 @@ export class WorkerModuleLoader {
          },
          this.als,
        )
@@ -1458,7 +1455,7 @@ index ceb97b10e5..d31017b713 100644
        throw reason
      } finally {
        this.stack.pop()
-@@ -386,12 +410,8 @@ export class WorkerModuleLoader {
+@@ -379,12 +403,8 @@ export class WorkerModuleLoader {
    }
  
    /**
@@ -1473,7 +1470,7 @@ index ceb97b10e5..d31017b713 100644
     * @param path - Resolved VFS path.
     * @returns The wrapper factory.
     */
-@@ -414,10 +434,19 @@ export class WorkerModuleLoader {
+@@ -407,10 +427,19 @@ export class WorkerModuleLoader {
    /**
     * Build a `require` bound to a directory.
     * @param fromDirectory - Directory relative specifiers resolve against.
@@ -1495,7 +1492,7 @@ index ceb97b10e5..d31017b713 100644
      const resolve = ((specifier: string): string => {
        const resolution = this.resolve(specifier, fromDirectory)
        if (resolution.kind === 'static') {
-@@ -428,9 +457,9 @@ export class WorkerModuleLoader {
+@@ -421,9 +450,9 @@ export class WorkerModuleLoader {
      resolve.paths = (specifier: string): string[] | null => {
        if (this.staticModule(specifier) !== undefined || specifier.startsWith('node:')) return null
        if (specifier.startsWith('.')) return [resolvePath(fromDirectory, '.')]
@@ -1507,7 +1504,7 @@ index ceb97b10e5..d31017b713 100644
    }
  
    /**
-@@ -447,7 +476,7 @@ export class WorkerModuleLoader {
+@@ -440,7 +469,7 @@ export class WorkerModuleLoader {
     * @returns How many module bodies it has run.
     */
    usage(): { modules: number } {
@@ -2000,10 +1997,10 @@ index 4853b49473..aeaeaaa961 100644
     * Fetch the lazy archive that supplies a registered path.
     * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index a3915f0d40..55f2ac18f0 100644
+index 9c920e7744..2b7bba5efe 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
-@@ -34,6 +34,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
+@@ -15,6 +15,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
  import { TunnelServer, type TunnelPort } from './transport/tunnel.ts'
  import { inflateImage, inflateImageStream } from './storage/image-gzip.ts'
  import { loadVfsImage, loadVfsOverlay, MemoryVfs } from './storage/memory.ts'
@@ -2011,7 +2008,7 @@ index a3915f0d40..55f2ac18f0 100644
  import { setActiveVfs } from './storage/active.ts'
  import { setTextViewer } from './shell/process/xdg-open.ts'
  import { packPackageAssets } from './package-assets.ts'
-@@ -70,6 +71,7 @@ export interface LogExporter {
+@@ -51,6 +52,7 @@ export interface LogExporter {
  export interface HostContext {
    logger: { exporter(exporter: LogExporter): unknown }
    get(service: string): unknown
@@ -2019,7 +2016,7 @@ index a3915f0d40..55f2ac18f0 100644
    provide(name: string, value: unknown): void
    plugin(plugin: unknown, config?: unknown): Promise<unknown>
    fiber: { dispose(): Promise<void> }
-@@ -93,6 +95,8 @@ export interface WorkerHostOptions {
+@@ -74,6 +76,8 @@ export interface WorkerHostOptions {
    readonly requestListener: () => Promise<RequestListener>
    /** Image bytes, or the URL the worker fetches them from. */
    readonly image: Uint8Array | string
@@ -2028,7 +2025,7 @@ index a3915f0d40..55f2ac18f0 100644
    /** Ordered data overlays applied after the base image and before boot. */
    readonly overlays?: readonly (Uint8Array | string)[]
    /** Virtual root; defaults to {@link DEFAULT_ROOT}. */
-@@ -124,6 +128,12 @@ export interface WorkerHostOptions {
+@@ -105,6 +109,12 @@ export interface WorkerHostOptions {
    readonly unaryApiLane?: 'route' | 'direct'
    /** Channel back to the page; defaults to the worker global scope. */
    readonly channel?: TunnelPort
@@ -2041,7 +2038,7 @@ index a3915f0d40..55f2ac18f0 100644
  }
  
  /** The assembled worker host. */
-@@ -138,9 +148,11 @@ export interface WorkerHost {
+@@ -119,9 +129,11 @@ export interface WorkerHost {
    /** Dispose the tree; the tunnel keeps refusing afterwards. */
    stop(): Promise<void>
    /** Filesystem the tree reads, once {@link WorkerHost.start} mounted it. */
@@ -2054,7 +2051,7 @@ index a3915f0d40..55f2ac18f0 100644
  }
  
  function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
-@@ -153,14 +165,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
+@@ -134,14 +146,14 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
    return { postMessage: (message, transfer) => { post(message, transfer) } }
  }
  
@@ -2071,7 +2068,7 @@ index a3915f0d40..55f2ac18f0 100644
  }
  
  /**
-@@ -179,18 +191,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -160,18 +172,19 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
    })
    setTextViewer((path, text) => { tunnel.viewText(path, text) })
  
@@ -2095,7 +2092,7 @@ index a3915f0d40..55f2ac18f0 100644
        ])
        const mounted = loadVfsImage(bytes, root)
        for (const overlay of overlays) loadVfsOverlay(overlay, root, mounted)
-@@ -199,8 +212,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -180,8 +193,26 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        for (const directory of IMAGE_EMPTY_DIRECTORIES) {
          mounted.seedDirectory(join(root, directory.replace(/\/$/, '')))
        }
@@ -2124,7 +2121,7 @@ index a3915f0d40..55f2ac18f0 100644
  
        const manifestPath = options.manifestPath ?? join(root, IMAGE_MANIFEST_PATH)
        const manifest = readImageManifest(mounted, manifestPath)
-@@ -212,7 +243,8 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -193,7 +224,8 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
          staticModules[key] ??= (): unknown => (globalThis as { process?: unknown }).process
        }
        const loader = new WorkerModuleLoader({
@@ -2134,7 +2131,7 @@ index a3915f0d40..55f2ac18f0 100644
          root,
          staticModules,
          ...options.staticModulePrefixes === undefined ? {} : { staticModulePrefixes: options.staticModulePrefixes },
-@@ -236,7 +268,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -217,7 +249,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        // Resolved once the tunnel serves; a failed start never resolves it.
        const started = Promise.withResolvers<void>()
  
@@ -2143,7 +2140,7 @@ index a3915f0d40..55f2ac18f0 100644
        const profileConfig = join(profile.dir, 'cordis.yml')
        const ctx = await appBoot.boot(BIN_NAME, profileConfig, patches, async (hostCtx) => {
          hostCtx.provide('profileContext', profile)
-@@ -293,12 +325,15 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
+@@ -274,12 +306,15 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
        tunnel.fail(new Error('webworker host: the tree was disposed'))
        await context?.fiber.dispose()
      },
@@ -2160,7 +2157,7 @@ index a3915f0d40..55f2ac18f0 100644
    }
  }
  
-@@ -427,15 +462,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+@@ -408,15 +443,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
   */
  function prepareProfile(
    appBoot: AppBootFace,
@@ -2179,7 +2176,7 @@ index a3915f0d40..55f2ac18f0 100644
    const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
    const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
    const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
-@@ -445,7 +481,7 @@ function prepareProfile(
+@@ -426,7 +462,7 @@ function prepareProfile(
    const profile: ProfileContext = {
      name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
      startedBundles: loaded.layers.map(layer => layer.packageName),
@@ -2189,10 +2186,10 @@ index a3915f0d40..55f2ac18f0 100644
    return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded, console.warn), profile, environment }
  }
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index 906ef7b577..3da531f743 100644
+index def2b25838..221ee0ea10 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
 +++ b/packages/extensions/cordis-host-runner/src/guard.ts
-@@ -48,7 +48,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
+@@ -40,7 +40,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
    try {
      return constructor.name === name
        && constructor.prototype === prototype
@@ -2322,13 +2319,13 @@ index d9ad570be2..7c1b058059 100644
        const operation = existing === null ? 'create' : 'update'
        const version = await versionAfter(destination)
 diff --git a/packages/util/official-bundles/src/bundles.ts b/packages/util/official-bundles/src/bundles.ts
-index 27a240e94c..1346de4847 100644
+index ec898c5005..56b047f85a 100644
 --- a/packages/util/official-bundles/src/bundles.ts
 +++ b/packages/util/official-bundles/src/bundles.ts
-@@ -65,6 +65,9 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
+@@ -66,6 +66,9 @@ export const DEFAULT_PROFILE_BUNDLES: readonly string[] = ['@deepseek-ai/dsh-bas
   * [admission](../../../../.agents/notes/implemented/architecture/2026-09-21-experimental-capabilities-as-optional-bundles.md)).
   */
- export const OPTIONAL_BUNDLES: readonly string[] = [
+ export const OPTIONAL_BUNDLES = [
 +  '@dsh-browser/tailscale',
 +  '@dsh-browser/easytier',
 +  '@dsh-browser/local-mounts',
@@ -2336,10 +2333,10 @@ index 27a240e94c..1346de4847 100644
    '@deepseek-ai/dsh-office-frame-forwarding-bundle',
    '@deepseek-ai/dsh-experimental-session-search',
 diff --git a/packages/util/official-bundles/src/plugin-manager.ts b/packages/util/official-bundles/src/plugin-manager.ts
-index eba57e054f..7dde286511 100644
+index 525b170250..60dcab7aa1 100644
 --- a/packages/util/official-bundles/src/plugin-manager.ts
 +++ b/packages/util/official-bundles/src/plugin-manager.ts
-@@ -73,6 +73,9 @@ export const MORE_BUNDLES: readonly string[] = [
+@@ -72,6 +72,9 @@ export const MORE_BUNDLES: readonly string[] = [
  
  /** Official bundles the plugin manager marks with the Experimental badge. */
  export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
@@ -2350,10 +2347,10 @@ index eba57e054f..7dde286511 100644
    '@deepseek-ai/dsh-experimental-terminal-bundle',
    '@deepseek-ai/dsh-experimental-voice-input-bundle',
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 503a21c181..cf8eda80d8 100644
+index 26cbd3048a..30938cbb86 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
-@@ -8028,6 +8028,9 @@ importers:
+@@ -8001,6 +8001,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-renderer':
          specifier: workspace:*
          version: link:../ui-renderer
