@@ -35,14 +35,21 @@ export async function seedDefaultWorkspace(store: OpfsVfs): Promise<void> {
     '- Add an API key in **Settings → Models** to start chatting with DeepSeek.',
     '- In Files, tap … next to a folder or right-click it to upload files or download it as a ZIP.',
     '',
-  ].join('\n'))
+  ].join('\n'), { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+    // Workspace files can survive a missing registry.
+    if (error.code !== 'EEXIST') throw error
+  })
   await store.promises.mkdir(dirname(settings), { recursive: true })
   const id = '00000000-0000-4000-8000-000000000001'
+  const environmentId = '00000000-0000-4000-8000-000000000002'
   const now = new Date().toISOString()
   await store.promises.writeFile(settings, JSON.stringify({
-    unit: { name: 'workspace', version: 2 },
+    unit: { name: 'workspace', version: 3 },
     global: { initialized: true, defaultWorkspaceId: id, workspaceIds: [id], archivedSessionIds: [], pinnedSessionIds: [] },
-    tables: { workspaces: { [id]: { path: DEFAULT_WORKSPACE_DIR, title: 'default', sessionIds: [], createdAt: now, updatedAt: now } } },
+    tables: {
+      workspaces: { [id]: { defaultEnvironmentId: environmentId, title: 'default', sessionIds: [], createdAt: now, updatedAt: now } },
+      environments: { [environmentId]: { resources: [{ kind: 'dir', path: DEFAULT_WORKSPACE_DIR }], createdAt: now, updatedAt: now } },
+    },
   }, null, 2) + '\n')
   await store.flush()
 }

@@ -1,6 +1,6 @@
 import { connect } from 'node:net'
 import { expect, test } from '@playwright/test'
-import { openPlugins, toggleMesh } from './plugins.ts'
+import { experimentalPluginToggle, openPlugins, toggleMesh } from './plugins.ts'
 import { ISOLATION_HEADERS } from '../src/edge/worker.js'
 import { startMockRemoteHost, startLoopbackWispServer } from './ssh-fixture.ts'
 
@@ -42,7 +42,7 @@ test.describe('Browser Host and SSH workspaces (chrome-only)', () => {
     const group = page.locator('[data-mine-group="experimental"]')
     await expect(group.getByRole('heading', { name: '实验性' })).toBeVisible()
     for (const name of ['Tailscale', 'EasyTier']) {
-      const toggle = group.getByRole('switch', { name: '启用 ' + name, exact: true })
+      const toggle = await experimentalPluginToggle(page, name)
       await expect(toggle).toHaveAttribute('aria-checked', 'false')
     }
     await page.getByRole('button', { name: '账号菜单' }).click()

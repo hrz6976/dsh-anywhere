@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from './browser-fixture.ts'
-import { setExperimentalPlugin } from './plugins.ts'
+import { experimentalPluginToggle, setExperimentalPlugin } from './plugins.ts'
 import { buildBinaryOnnxModel } from './onnx-fixture.ts'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -134,7 +134,7 @@ async function selectSshDemo(page: Page, url: string, host: { sshPort: number; f
   }, { url, host })
   await selectStandard(page)
   await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click()
-  const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+  const picker = page.getByRole('dialog', { name: '选择文件夹' })
   await picker.getByLabel('选择主机').selectOption('remote')
   await expect(picker.getByText('src', { exact: true })).toBeVisible()
   await picker.getByRole('button', { name: '打开', exact: true }).click()
@@ -218,7 +218,7 @@ test('session recovery respects a disabled plugin after reload', async ({ page }
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
   await plugins()
-  await expect(page.getByRole('switch', { name: '启用 会话续跑' })).not.toBeChecked()
+  await expect(await experimentalPluginToggle(page, '会话续跑')).not.toBeChecked()
 })
 
 test('PWA installs updates in the background and reloads only on request', async ({ page, context, baseURL }) => {
@@ -637,7 +637,7 @@ test('local workspace asks before downloading missing Linux assets and never boo
   })
   await onboard(page)
   const host = page.getByRole('button', { name: '工作区主机 · 本地 VM' })
-  const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+  const picker = page.getByRole('dialog', { name: '选择文件夹' })
   const prompt = page.getByRole('dialog', { name: '下载本地 VM？' })
   const pick = async () => {
     await host.click()
@@ -676,7 +676,7 @@ test('the directory picker starts at /workspaces', async ({ page }) => {
     await page.getByRole('button', { name: /选择工作区|default/ }).first().click()
     await page.getByRole('menuitem', { name: '添加工作区…' }).click()
   }
-  const dialog = page.getByRole('dialog', { name: '选择工作区目录' })
+  const dialog = page.getByRole('dialog', { name: '选择文件夹' })
   await expect(dialog.getByText('workspaces', { exact: true }).first()).toBeVisible()
   await expect(dialog.getByText('default', { exact: true })).toBeVisible()
 })
@@ -737,7 +737,7 @@ test.describe('Touch Files panel', () => {
     await page.getByText('下载', { exact: true }).tap()
     expect((await file).suggestedFilename()).toBe('demo.docx')
     await word.tap()
-    await expect(page.locator('[data-pdf-text]:visible').first()).toContainText('这是一段中文正文', { timeout: 60_000 })
+    await expect(page.locator('[data-pdf-preview]:visible .textLayer').first()).toContainText('这是一段中文正文', { timeout: 60_000 })
   })
 })
 
@@ -794,6 +794,19 @@ test('chrome-only Office PDF recovers after a worker crash', async ({ page }) =>
   expect(result.exitCode, result.stderr).toBe(0)
   expect(result.stdout).toContain('"backend":"reamkit"')
   expect(result.stdout).toContain('第一条要点')
+})
+
+test('Files opens browser workspace code in the read-only viewer', async ({ page }) => {
+  await onboard(page)
+  await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
+    { path: 'example.ts', bytes: new TextEncoder().encode('export const answer = 42') },
+  ]))
+  await selectDefaultWorkspace(page)
+  await openWorkspaceFiles(page)
+  await page.getByRole('button', { name: 'example.ts', exact: true }).click()
+  const editor = page.locator('[data-code-viewer] .cm-content')
+  await expect(editor).toContainText('export const answer = 42')
+  await expect(editor).toHaveAttribute('contenteditable', 'false')
 })
 
 test('Files panel updates for guest files and symlinks', async ({ page, browserName }) => {
@@ -924,12 +937,43 @@ test('settings', async ({ page, browserName }) => {
   expect(await readText(page, '/workspaces/uploaded/README.md')).toContain('/workspaces/default')
 })
 
+async function defaultWorkspaceFolders(page: Page) {
+  const doc = JSON.parse((await readText(page, '/root/.dsh/storages/workspace.json')) ?? '{}')
+  expect(doc.unit).toEqual({ name: 'workspace', version: 3 })
+  const workspace = doc.tables.workspaces[doc.global.defaultWorkspaceId]
+  return doc.tables.environments[workspace.defaultEnvironmentId].resources
+}
+
 test('defaultWorkspace', async ({ page }) => {
   await onboard(page)
   expect(await readText(page, '/workspaces/default/README.md')).toContain('/workspaces/default')
-  const doc = JSON.parse((await readText(page, '/root/.dsh/storages/workspace.json')) ?? '{}') as { tables: { workspaces: Record<string, { path: string }> } }
-  const paths = Object.values(doc.tables.workspaces).map(w => w.path)
-  expect(paths).toContain('/workspaces/default')
+  expect(await defaultWorkspaceFolders(page)).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
+})
+
+test('chrome-only: a workspace keeps its main folder when adding another browser folder', async ({ page }) => {
+  await onboard(page)
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
+    '/workspaces/notes/hello.txt', new TextEncoder().encode('hello'),
+  ))
+  const row = page.locator('[data-row-key^="workspace:"]').filter({ hasText: 'default' })
+  await row.hover()
+  await row.getByRole('button', { name: '工作区“default”的操作' }).click()
+  await page.getByRole('menuitem', { name: '编辑工作区…' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑工作区' })
+  await dialog.getByRole('button', { name: '添加文件夹' }).click()
+  const picker = page.getByRole('dialog', { name: '选择文件夹' })
+  await picker.getByText('notes', { exact: true }).click()
+  await picker.getByRole('button', { name: '打开', exact: true }).click()
+  await page.getByRole('button', { name: '下载并继续' }).click()
+  await expect(dialog.locator('[data-project-folder]')).toHaveCount(2)
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/workspaces/notes' },
+  ])
 })
 
 test('persistence', async ({ page }) => {
@@ -1291,7 +1335,7 @@ test.describe('chrome-only', () => {
         await expect(environment.locator('[data-session-panel-project]')).toContainText('default')
         await aside.click()
         await expect(page.locator('[data-sidebar-chat]')).toContainText('Inspection complete')
-        await expect(page.getByText('Delegate the inspection', { exact: true })).toBeVisible()
+        await expect(page.locator('[data-message-bubble]').getByText('Delegate the inspection', { exact: true })).toBeVisible()
       }
     } finally {
       server?.close()
@@ -1540,7 +1584,7 @@ test.describe('chrome-only', () => {
         await api.remoteHosts.setSecret('new', { password: 'e2e-ssh-password' })
       }, { port: server.info.sshPort, url: relay.url })
       await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click()
-      const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+      const picker = page.getByRole('dialog', { name: '选择文件夹' })
       await picker.getByLabel('选择主机').selectOption('new')
       const trust = page.locator('#dsh-remote-host-modal')
       await expect(trust).toContainText(server.info.fingerprint)
@@ -1759,7 +1803,7 @@ test.describe('chrome-only', () => {
 
     for (const name of ['demo.docx', 'deck.pptx']) {
       await page.getByRole('button', { name: new RegExp(name.replace('.', '\\.')) }).first().click()
-      await expect(page.locator('[data-pdf-text]:visible').first()).toContainText(
+      await expect(page.locator('[data-pdf-preview]:visible .textLayer').first()).toContainText(
         name === 'demo.docx' ? '这是一段中文正文' : '第一条要点', { timeout: 60_000 },
       )
       await expect(page.getByText('Office 预览不可用')).toHaveCount(0)
@@ -2307,7 +2351,7 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await page.getByText('新会话', { exact: true }).first().click()
   await selectStandard(page)
   await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click({ timeout: 5000 })
-  const picker = page.getByRole('dialog', { name: '选择工作区目录' })
+  const picker = page.getByRole('dialog', { name: '选择文件夹' })
   await picker.getByRole('button', { name: 'second', exact: true }).click({ timeout: 5000 })
   await picker.getByRole('button', { name: '打开', exact: true }).click()
   await choosePermission(page, '工作区内修改')

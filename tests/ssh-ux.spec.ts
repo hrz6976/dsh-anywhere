@@ -131,7 +131,7 @@ test.describe('SSH UX (chrome-only)', () => {
       const input = page.locator('[data-composer-input]')
       await input.fill('keep this draft')
       await button(page, '工作区主机 · 本地 VM').click()
-      const picker = dialog(page, '选择工作区目录')
+      const picker = dialog(page, '选择文件夹')
       await picker.getByLabel('选择主机').selectOption('add')
       const form = dialog(page, '添加远程主机')
       await fillHost(form, remote.info.sshPort, 'Project A')

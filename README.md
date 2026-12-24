@@ -5,7 +5,7 @@
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
 [![Live](https://img.shields.io/badge/Live-web.dpsk.dev-0969da?style=flat-square)](https://web.dpsk.dev/)
-[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.3.0--rc.4-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.4.0--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
 </div>
@@ -27,7 +27,7 @@
 - **PTC and local plugins** — Run TypeScript in PTC mode, or install a local JavaScript plugin from your workspace in creation mode. Saved plugin edits reload automatically.
 - **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally. OpenCV ships in the same on-demand package as NumPy and pandas.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
-- **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Upload or export any workspace as a `.zip` anytime, or use a folder’s menu in the Files panel.
+- **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Check **Settings → Models** to see which model handles auxiliary requests such as session titles and translations.
 - **Offline-Ready PWA** — After the first visit, core assets are cached locally so the app launches quickly even on flaky connections.
 - **Network settings** — Choose one internet exit in **Settings → Network**. Public model APIs can use direct browser requests. Account services and sandbox traffic use the configured exit. If that exit fails, requests that need it fail without switching providers.
 
@@ -168,7 +168,10 @@ If any session in this tab is running or waiting for input, **Reload now** asks 
 Open **Settings → General → Version and updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
 
 ### 4. Import, Export & Manage Workspaces
+Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier versions cannot open the upgraded records. If you plan to switch back to 0.3, try 0.4 in a separate browser profile. ZIP exports contain files only.
+
 - **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
+- **Workspace folders** — Choose **Edit workspace → Add folder** from the workspace menu. New sessions start in the main folder.
 - **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
 - **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
 
@@ -207,6 +210,8 @@ npm run patch:upstream   # apply tracked patches to pinned submodules
   pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries
   pnpm --filter @deepseek-ai/dsh-desktop run bundle
   pnpm exec tsx scripts/compile-referenced-projects.ts client
+  # Account sign-in requires the Harness version in the client bundle.
+  export DSH_CLIENT_VERSION="$(node -p "require('./package.json').version")"
   pnpm exec tsdown --config-loader native --env.DSH_BUILD_FACE client
   pnpm run build:web
 )
@@ -287,7 +292,7 @@ ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
-vendor/deepseek-harness/     git submodule at 9e7a09556 (0.3.0-rc.4, patched via patches/)
+vendor/deepseek-harness/     git submodule at e018ed8b9 (0.4.0-alpha.1, patched via patches/)
 vendor/unkernel/             browser VM host and guest tools at 0f20c07, kernel WASM from unkernel@0.3.0-261211-8c60aa6
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
@@ -327,7 +332,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
   - The tested toolchain was Wasmer CLI 7.6.0, wasixcc 0.4.7 with LLVM `21.1.206` and sysroot `v2026-07-30.1`, Binaryen 134, CMake, Make, Ninja, Perl and Python 3. Use `wasixccenv download-llvm 21.1.206` and `wasixccenv download-sysroot v2026-07-30.1` to install the WASIX toolchain after installing wasixcc.
 - **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~142 MiB). Run `npm run build` after refreshing it.
 - **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
-- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `9e7a09556` (`0.3.0-rc.4`), applied via `npm run patch:upstream`.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `e018ed8b9` (`0.4.0-alpha.1`), applied via `npm run patch:upstream`.
 
 </details>
 

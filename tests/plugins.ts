@@ -15,12 +15,15 @@ export async function openPlugins(page: Page) {
   await expect(page.locator('[data-plugin-panel]')).toBeVisible()
 }
 
-export async function setExperimentalPlugin(page: Page, name: string, enabled: boolean) {
+export async function experimentalPluginToggle(page: Page, name: string) {
   const group = page.locator('[data-mine-group="experimental"]')
-  const toggle = group.getByRole('switch', { name: '启用 ' + name, exact: true })
+  await group.getByRole('button', { name, exact: true }).click()
+  return page.getByRole('switch', { name: '启用 ' + name, exact: true })
+}
+
+export async function setExperimentalPlugin(page: Page, name: string, enabled: boolean) {
+  const toggle = await experimentalPluginToggle(page, name)
   await expect(toggle).toBeChecked({ checked: !enabled })
-  // Desktop shows the switch only while the plugin row is hovered or focused.
-  await group.getByRole('button', { name, exact: true }).hover()
   await toggle.click()
   await expect(toggle).toBeChecked({ checked: enabled })
 }

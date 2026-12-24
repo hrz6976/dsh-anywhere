@@ -2,12 +2,38 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryVfs } from '../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/memory.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, HOST_TMP, OpfsVfs, USER_HOME } from '../../src/worker/opfs-vfs.ts'
+import { seedDefaultWorkspace } from '../../src/worker/workspace-ops.ts'
 import { mountReadOnlyVfs } from '../../src/worker/vm/vfs-9p.ts'
 import { FakeOpfs } from './fixtures/fake-opfs.ts'
 
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('OPFS filesystem', () => {
+  it('seeds a version 3 workspace without replacing files left by an interrupted first boot', async () => {
+    new FakeOpfs().install()
+    const path = '/workspaces/default/README.md'
+    const settings = DSH_HOME + '/storages/workspace.json'
+    const store = await OpfsVfs.open()
+    try {
+      await store.promises.mkdir('/workspaces/default', { recursive: true })
+      await store.promises.writeFile(path, 'keep this')
+      await seedDefaultWorkspace(store)
+      const doc = JSON.parse(await store.promises.readFile(settings, 'utf8') as string)
+      expect(doc.unit).toEqual({ name: 'workspace', version: 3 })
+      const workspace = doc.tables.workspaces[doc.global.defaultWorkspaceId]
+      expect(doc.tables.environments[workspace.defaultEnvironmentId].resources).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
+      workspace.title = 'My project'
+      await store.promises.writeFile(settings, JSON.stringify(doc))
+    } finally { await store.close() }
+
+    const restarted = await OpfsVfs.open()
+    try {
+      await seedDefaultWorkspace(restarted)
+      await expect(restarted.promises.readFile(path, 'utf8')).resolves.toBe('keep this')
+      await expect(restarted.promises.readFile(settings, 'utf8')).resolves.toContain('My project')
+    } finally { await restarted.close() }
+  })
+
   it('keeps file identity through publish, rename and unlink while open', async () => {
     const device = new FakeOpfs()
     device.install()
