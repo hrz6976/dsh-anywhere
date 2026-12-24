@@ -116,6 +116,8 @@ let gpuProbe: Promise<{ available: boolean; adapterInfo?: Record<string, string>
 
 function detectWebGpu(): Promise<{ available: boolean; adapterInfo?: Record<string, string> }> {
   gpuProbe ??= (async () => {
+    // Both ORT builds read GPUDevice.adapterInfo during WebGPU initialization.
+    if (typeof GPUDevice === 'undefined' || !('adapterInfo' in GPUDevice.prototype)) return { available: false }
     const nav = globalThis.navigator as { gpu?: { requestAdapter(): Promise<{ info?: Record<string, string> } | null> } } | undefined
     const adapter = await nav?.gpu?.requestAdapter().catch(() => null)
     if (!adapter) return { available: false }

@@ -20,3 +20,15 @@ it('runs inference with the Asyncify runtime when the exnref probe fails', async
   expect(result.ok, result.error).toBe(true)
   expect(JSON.parse(new TextDecoder().decode(result.outputBytes)).Z.data).toEqual([2, 4, 6])
 })
+
+it('offers only Wasm when WebGPU lacks the device adapter info required by ONNX', async () => {
+  const { runOnnxInWorker } = await import('../../src/worker/modules/onnx/runner.ts')
+  vi.stubGlobal('GPUDevice', class {})
+  vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => ({}) } })
+  try {
+    const { info } = await runOnnxInWorker({ op: 'info' })
+    expect(info?.providers).toEqual(['wasm'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
