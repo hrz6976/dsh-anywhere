@@ -11,7 +11,7 @@ import type { EdgeLaunch, EdgeResponse } from '../src/worker/modules/edge/protoc
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { unzipSync } from 'fflate'
+import { unzipSync, zipSync } from 'fflate'
 import { packTar } from '../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -936,11 +936,56 @@ test('settings', async ({ page, browserName }) => {
     await page.getByText(text, { exact: true }).first().waitFor()
   }
   const zip = await downloadWorkspace(page, '默认')
-  const chooser = page.waitForEvent('filechooser')
-  await page.getByRole('button', { name: '上传', exact: true }).click()
-  await (await chooser).setFiles({ name: 'uploaded.zip', mimeType: 'application/zip', buffer: zip })
+  await uploadArchive(page, 'uploaded.zip', zip)
   await page.getByText('已创建工作区 uploaded').waitFor()
   expect(await readText(page, '/workspaces/uploaded/README.md')).toContain('/workspaces/default')
+})
+
+async function uploadArchive(page: Page, name: string, buffer: Buffer) {
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '上传', exact: true }).click()
+  await (await chooser).setFiles({ name, mimeType: 'application/zip', buffer })
+}
+
+async function workspaceFolders(page: Page, title: string) {
+  const doc = JSON.parse((await readText(page, '/root/.dsh/storages/workspace.json')) ?? '{}')
+  const workspace = Object.values<{ title: string; defaultEnvironmentId: string }>(doc.tables.workspaces)
+    .find(item => item.title === title)
+  return workspace && doc.tables.environments[workspace.defaultEnvironmentId].resources.map((r: { path: string }) => r.path)
+}
+
+test('workspace ZIP imports top-level projects and round-trips all workspaces without overwriting', async ({ page, browserName }) => {
+  test.setTimeout(100_000)
+  await onboard(page, 'chat')
+  if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
+  await openDataSettings(page)
+  await uploadArchive(page, 'projects.zip', Buffer.from(zipSync({
+    'docs/hello.txt': new TextEncoder().encode('hi'), 'empty/': new Uint8Array(),
+  })))
+  await page.getByRole('button', { name: '每个文件夹创建一个工作区' }).click()
+  await page.getByText('已创建工作区 docs、empty').waitFor()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出全部' }).click()
+  const archive = readFileSync(await (await download).path())
+  const entries = unzipSync(archive)
+  expect(Object.keys(entries).sort()).toEqual(['.dsh-workspaces.json', 'default/README.md', 'docs/hello.txt', 'empty/'])
+  await uploadArchive(page, 'projects.zip', archive)
+  await page.getByText(/已创建工作区 .*默认-2/).waitFor()
+  await uploadArchive(page, 'shared.zip', Buffer.from(zipSync({
+    'main/': new Uint8Array(),
+    '.dsh-workspaces.json': new TextEncoder().encode(JSON.stringify([
+      { title: 'A', folders: ['main'] }, { title: 'B', folders: ['main'] },
+    ])),
+  })))
+  await page.getByText('已创建工作区 A、B').waitFor()
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  for (const name of ['A', 'B']) expect(await workspaceFolders(page, name)).toEqual(['/workspaces/shared/main'])
+  expect(await workspaceFolders(page, 'empty-2')).toEqual(['/workspaces/projects-2/empty'])
+  expect(await workspaceFolders(page, 'docs')).toEqual(['/workspaces/projects/docs'])
+  expect(await workspaceFolders(page, 'docs-2')).toEqual(['/workspaces/projects-2/docs'])
+  expect(await readText(page, '/workspaces/projects-2/docs/hello.txt')).toBe('hi')
+  expect(await workspaceFolders(page, '默认-2')).toEqual(['/workspaces/projects-2/default'])
 })
 
 async function defaultWorkspaceFolders(page: Page) {
@@ -984,11 +1029,14 @@ test('chrome-only: a workspace keeps its main folder and exports both folders in
     { kind: 'dir', path: '/workspaces/notes' },
   ])
   await openDataSettings(page)
-  const entries = unzipSync(await downloadWorkspace(page, '默认'))
-  expect(Object.keys(entries).sort()).toEqual(['default/README.md', 'default/hello.txt', 'notes/hello.txt'])
+  const zip = await downloadWorkspace(page, '默认')
+  const entries = unzipSync(zip)
+  expect(Object.keys(entries).sort()).toEqual(['.dsh-workspaces.json', 'default/README.md', 'default/hello.txt', 'notes/hello.txt'])
   for (const folder of ['default', 'notes']) {
     expect(new TextDecoder().decode(entries[`${folder}/hello.txt`])).toBe(folder)
   }
+  await uploadArchive(page, 'copy.zip', zip)
+  await expect.poll(() => workspaceFolders(page, '默认-2')).toEqual(['/workspaces/copy/default', '/workspaces/copy/notes'])
 })
 
 test('persistence', async ({ page }) => {

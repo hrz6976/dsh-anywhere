@@ -15,7 +15,7 @@ import { trackBoot } from './boot-progress.ts'
 import { CHAT_ONLY_KEY, EXNREF_HINT_KEY, checkBrowser } from './browser-compatibility.ts'
 import { resetScrollAfterKeyboard } from './ios-keyboard.ts'
 import { runSandboxedJs } from './sandbox-eval.ts'
-import { buildWorkspaceZip, filesToWorkspaceEntries } from './workspace-zip.ts'
+import { buildWorkspaceArchive, buildWorkspaceZip, filesToWorkspaceEntries, readWorkspaceArchive, type WorkspaceGroup } from './workspace-zip.ts'
 import { sshWorkspaces } from './ssh.ts'
 import { RemoteHostStore } from '../remote/host-store.ts'
 import type { RemoteHostConfig, RemoteHostSecret } from '../remote/types.ts'
@@ -147,6 +147,10 @@ async function startBrowser() {
     },
     storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),
     exportWorkspaceZip: (...dirs: string[]) => buildWorkspaceZip(dirs, api.exportDirectory),
+    exportWorkspaces: (groups: WorkspaceGroup[]) => buildWorkspaceArchive(groups, api.exportDirectory),
+    readWorkspaceArchive,
+    importWorkspaceFolder: ({ files, name }: Awaited<ReturnType<typeof readWorkspaceArchive>>) =>
+      ctrl.call<string>('importWorkspaceFolder', { files, name }),
     importIntoWorkspace: async (files: readonly File[], dir?: string) => await api.importFiles(await filesToWorkspaceEntries(files), dir),
     deliverCallback: (href: string) => deliverCallback(ctrl, href),
   }

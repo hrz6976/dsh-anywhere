@@ -244,6 +244,10 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return await ops.readFile((req.payload as { path: string }).path)
     case 'exportDirectory':
       return { files: await ops.exportDirectory((req.payload as { dir?: string } | undefined)?.dir) }
+    case 'importWorkspaceFolder': {
+      const { files, name } = req.payload as { files: Parameters<typeof ops.importFiles>[0]; name: string }
+      return await ops.importWorkspaceFolder(files, name)
+    }
     case 'importFiles': {
       const { files, dir } = req.payload as { files: Parameters<typeof ops.importFiles>[0]; dir?: string }
       return await ops.importFiles(files, dir)

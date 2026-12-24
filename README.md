@@ -182,7 +182,8 @@ Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier ver
 
 - **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
 - **Workspace folders** — Choose **Edit workspace → Add folder** from the workspace menu. New sessions start in the main folder.
-- **Import / Export ZIP** — In **Settings → Data → Workspaces and storage**, select **Export** to download all browser folders in the current workspace as one ZIP. A single folder’s contents go directly into the archive. With multiple folders, each gets its own top-level directory. Uploading a ZIP creates one new workspace folder containing the extracted files.
+- In **Settings → Data → Workspaces and storage**, use **Export** for the current workspace or **Export all** for every workspace with browser folders. A single-folder export is a plain ZIP. Multi-folder and all-workspace exports include `.dsh-workspaces.json` to preserve workspace names, folder order and shared folders.
+- **Upload workspace** creates fresh copies without replacing existing workspaces. For an ordinary ZIP with several top-level folders, choose one workspace per folder, a single workspace with multiple folders, or one project directory. ZIPs containing files at the top level open as one project.
 - **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
 
 #### Local folders

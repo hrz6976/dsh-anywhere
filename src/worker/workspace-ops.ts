@@ -89,13 +89,31 @@ export function createWorkspaceOps(store: OpfsVfs) {
       return files
     },
 
+    async importWorkspaceFolder(files: readonly WorkspaceFile[], name: string) {
+      const base = !name || name === '.' || name === '..' ? 'workspace' : name.replace(/[/\\\0]/g, '_')
+      const taken = new Set<string>(store.readdirSync(WORKSPACES))
+      let folder = base
+      for (let n = 2; taken.has(folder); n++) folder = `${base}-${n}`
+      const root = WORKSPACES + '/' + folder
+      store.mkdirSync(root)
+      try {
+        const { skipped } = await this.importFiles(files, root)
+        if (skipped) throw new Error('Invalid workspace ZIP')
+        return root
+      } catch (error) {
+        store.rmSync(root, { recursive: true, force: true })
+        throw error
+      }
+    },
+
     async importFiles(files: readonly WorkspaceFile[], dir?: string) {
       const root = persistedDir(dir)
       let imported = 0
       for (const file of files) {
         const relative = safeRelativePath(file.path)
         if (relative === null) continue
-        await writeSharedFile(store.promises, root + '/' + relative, file.bytes, { mode: 0o644, mkdirp: true })
+        if (file.path.endsWith('/')) store.mkdirSync(root + '/' + relative, { recursive: true })
+        else await writeSharedFile(store.promises, root + '/' + relative, file.bytes, { mode: 0o644, mkdirp: true })
         imported++
       }
       await store.flush()

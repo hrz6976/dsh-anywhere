@@ -19,6 +19,7 @@ import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { ConnectInstance } from './instances.tsx'
 import { feedback, hapticsEnabled, hasNative, setHaptics } from './native.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { WorkspaceGroup, readWorkspaceArchive } from '../../../src/page/workspace-zip.ts'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -43,7 +44,11 @@ interface HostPreferencesStatus {
   effectiveWispUrl: string
   defaultWispUrl: string
 }
+type WorkspaceArchive = Awaited<ReturnType<typeof readWorkspaceArchive>>
 interface BrowserApi {
+  readWorkspaceArchive: typeof readWorkspaceArchive
+  importWorkspaceFolder(archive: WorkspaceArchive): Promise<string>
+  exportWorkspaces(groups: WorkspaceGroup[]): Promise<{ blob: Blob; files: number }>
   updates: AppUpdates
   getPreferences(): Promise<HostPreferencesStatus>
   setPreferences(patch: { networkBackend?: NetworkBackendKind; wispUrl?: string | null }): Promise<HostPreferencesStatus>
@@ -58,7 +63,7 @@ interface BrowserApi {
     credentialScope(hostId: string): Promise<'browser' | 'tab' | null>
   }
   resetStorage(): Promise<unknown>
-  readFile(path: string): Promise<Uint8Array | null>
+  flush(): Promise<unknown>
   exportWorkspaceZip(...dirs: string[]): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
@@ -74,9 +79,9 @@ const T = zh
   ? {
       reset: '浏览器数据', resetDesc: '工作区、会话、设置与密钥都保存在此浏览器中', resetBtn: '清空',
       usage: (size: string) => `已用 ${size}`, notPersisted: '空间不足时可能被浏览器清理',
-      import: '上传工作区', importDesc: '把 ZIP 压缩包解压为新的工作区。也可在文件面板中轻点文件夹旁的「…」或右键点击文件夹，上传文件到该目录。', importBtn: '上传',
+      import: '上传工作区', importDesc: '从 ZIP 创建一个或多个工作区，保留原有工作区。', importBtn: '上传',
       imported: (name: string) => `已创建工作区 ${name}`,
-      export: '导出工作区', exportDesc: (name: string) => `将「${name}」中保存在浏览器里的所有文件夹下载为一个 ZIP 文件，不含挂载的本地文件夹。`, exportBtn: '导出', noWorkspace: '请先打开保存在浏览器中的工作区。',
+      export: '导出工作区', exportDesc: (name: string) => `将「${name}」或全部工作区的浏览器文件夹下载为 ZIP。不含挂载目录和会话。`, exportBtn: '导出', noWorkspace: '请先打开保存在浏览器中的工作区。',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copied: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
@@ -119,9 +124,9 @@ const T = zh
   : {
       reset: 'Browser data', resetDesc: 'Workspaces, sessions, settings and keys are stored in this browser', resetBtn: 'Clear',
       usage: (size: string) => `${size} used`, notPersisted: 'may be evicted when storage runs low',
-      import: 'Upload workspace', importDesc: 'Unpack a ZIP archive into a new workspace. In Files, you can also tap … next to a folder or right-click it to upload files.', importBtn: 'Upload',
+      import: 'Upload workspace', importDesc: 'Create one or more workspaces from a ZIP. Existing workspaces are kept.', importBtn: 'Upload',
       imported: (name: string) => `Created workspace ${name}`,
-      export: 'Export workspace', exportDesc: (name: string) => `Download all browser folders in “${name}” as one ZIP. Mounted folders are excluded.`, exportBtn: 'Export', noWorkspace: 'Open a browser workspace to export its files.',
+      export: 'Export workspace', exportDesc: (name: string) => `Download browser folders in “${name}” or all workspaces as a ZIP. Excludes mounts and sessions.`, exportBtn: 'Export', noWorkspace: 'Open a browser workspace to export its files.',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copied: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
@@ -193,37 +198,78 @@ function pickFiles(options: { accept?: string; multiple?: boolean } = { multiple
   })
 }
 
-/** Unpack a ZIP into a fresh `/workspaces/<name>` and register it as an upstream Workspace. */
-async function uploadWorkspace(zip: File): Promise<WorkspaceView> {
-  const base = zip.name.replace(/\.zip$/i, '').replace(/[/\\\0]/g, '_').trim() || 'workspace'
-  const taken = async (name: string): Promise<boolean> =>
-    workspaceSnapshot().items.some(w => w.title === name)
-    // `readFile` resolves null only for a missing path; a directory rejects.
-    || await api()!.readFile(`/workspaces/${name}`).then(bytes => bytes !== null, () => true)
-  let name = base
-  for (let n = 2; await taken(name); n++) name = `${base}-${String(n)}`
-  await api()!.importIntoWorkspace([zip], `/workspaces/${name}`)
-  return await workspaces.create({ path: `/workspaces/${name}` })
+/** Each ZIP gets a new directory. Only the workspace controller registers its folders. */
+async function importArchive(archive: WorkspaceArchive, groups?: WorkspaceGroup[]) {
+  const { items: existing } = workspaceSnapshot()
+  const taken = new Set(existing.map(w => w.title))
+  const root = await api()!.importWorkspaceFolder(archive)
+  const created: WorkspaceView[] = []
+  const names: string[] = []
+  // New registrations appear at the top of the sidebar.
+  const items = groups ? [...groups].reverse() : [{ title: root.split('/').at(-1)!, folders: [''] }]
+  try {
+    for (const group of items) {
+      const resources = group.folders.map(folder => ({ kind: 'dir' as const, path: folder ? root + '/' + folder : root }))
+      // create() reuses a workspace by main path. Register at the fresh parent first
+      // so workspaces that share a main folder still get distinct identities.
+      const workspace = await workspaces.create({ path: root })
+      if (existing.some(w => w.workspaceId === workspace.workspaceId) || created.some(w => w.workspaceId === workspace.workspaceId)) {
+        throw new Error('Workspace path is already registered')
+      }
+      created.push(workspace)
+      if (groups) await workspaces.updateEnvironment(workspace.defaultEnvironmentId, resources)
+      let title = group.title
+      for (let n = 2; taken.has(title); n++) title = group.title + '-' + n
+      if (workspace.title !== title) await workspaces.rename(workspace.workspaceId, title)
+      taken.add(title)
+      names.unshift(title)
+    }
+  } catch (error) {
+    await Promise.allSettled(created.map(w => workspaces.delete(w.workspaceId)))
+    throw error
+  }
+  await api()!.flush()
+  window.dispatchEvent(new Event(STORAGE_CHANGED))
+  void feedback('success')
+  return T.imported(names.join(zh ? '、' : ', '))
 }
 
 function ImportRow() {
   const { message, busy, run } = useAction()
+  const [pending, setPending] = useState<WorkspaceArchive>()
+  const choose = (groups?: WorkspaceGroup[]) => {
+    if (!pending) return
+    setPending(undefined)
+    run(() => importArchive(pending, groups))
+  }
   return (
     <Row heading={T.import} description={T.importDesc} message={message}>
       <Button variant="outline" disabled={busy} onClick={() => {
-        void pickFiles({ accept: '.zip,application/zip' }).then(([zip]) => {
-          if (zip === undefined) return
-          run(async () => {
-            const workspace = await uploadWorkspace(zip).catch(error => {
-              void feedback('error')
-              throw error
-            })
-            window.dispatchEvent(new Event(STORAGE_CHANGED))
-            void feedback('success')
-            return T.imported(workspace.title)
-          })
+        run(async () => {
+          const [zip] = await pickFiles({ accept: '.zip,application/zip' })
+          if (!zip) return
+          try {
+            const archive = await api()!.readWorkspaceArchive(zip)
+            if (!archive.groups && archive.roots.length > 1) return setPending(archive)
+            return await importArchive(archive, archive.groups)
+          } catch (error) {
+            void feedback('error')
+            throw error
+          }
         })
       }}>{busy ? T.working : T.importBtn}</Button>
+      {pending && <Modal open onClose={() => setPending(undefined)} title={T.import} closeLabel={T.close}
+        description={zh ? '此 ZIP 包含多个顶层文件夹。请选择导入方式。' : 'How should the top-level folders in this ZIP be imported?'}>
+        <div style={{ display: 'grid', gap: 8 }}>
+          <Button variant="primary" onClick={() => choose(pending.roots.map(title => ({ title, folders: [title] })))}>
+            {zh ? '每个文件夹创建一个工作区' : 'One workspace per folder'}
+          </Button>
+          <Button variant="outline" onClick={() => choose([{ title: pending.name || 'workspace', folders: pending.roots }])}>
+            {zh ? '将多个文件夹加入同一工作区' : 'One workspace with multiple folders'}
+          </Button>
+          <Button variant="outline" onClick={() => choose()}>{zh ? '保留为单个项目目录' : 'Keep as one project folder'}</Button>
+        </div>
+      </Modal>}
     </Row>
   )
 }
@@ -244,15 +290,25 @@ function ExportRow({ useSessions }: { useSessions: UseSessions }) {
   const { items } = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot)
   const environments = useSyncExternalStore(workspaces.environments.subscribe, workspaces.environments.getSnapshot)
   const workspace = items.find(w => sessionId !== undefined && w.sessionIds.includes(sessionId))
-  const environment = environments.find(e => e.environmentId === workspace?.defaultEnvironmentId)
-  const dirs = environment?.resources.map(resource => resource.path).filter(inBrowserStorage) ?? []
+  const foldersFor = (w: WorkspaceView) => environments.find(e => e.environmentId === w.defaultEnvironmentId)
+    ?.resources.map(resource => resource.path).filter(dir =>
+      inBrowserStorage(dir) && dir !== '/root' && !/^\/root\/\.dsh(?:\/|$)/.test(dir)) ?? []
+  const dirs = workspace ? foldersFor(workspace) : []
+  const all = items.map(w => ({ title: w.title, folders: foldersFor(w) })).filter(group => group.folders.length)
   const available = workspace && dirs.length > 0
   return (
     <Row heading={T.export} description={available ? T.exportDesc(workspace.title) : T.noWorkspace} message={message}>
       <Button variant="outline" disabled={busy || !available} onClick={() => {
         if (!available) return
-        run(async () => { downloadBlob((await api()!.exportWorkspaceZip(...dirs)).blob, `${workspace.title}.zip`) })
+        run(async () => {
+          const { blob } = dirs.length === 1 ? await api()!.exportWorkspaceZip(dirs[0])
+            : await api()!.exportWorkspaces([{ title: workspace.title, folders: dirs }])
+          downloadBlob(blob, workspace.title + '.zip')
+        })
       }}>{busy ? T.working : T.exportBtn}</Button>
+      <Button variant="outline" disabled={busy || !all.length} onClick={() => {
+        run(async () => { downloadBlob((await api()!.exportWorkspaces(all)).blob, 'workspaces.zip') })
+      }}>{zh ? '导出全部' : 'Export all'}</Button>
     </Row>
   )
 }
