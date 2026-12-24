@@ -224,7 +224,7 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
     case 'vmStatus':
       return await getVmStatus()
     case 'vmExec': {
-      const { file, args, cwd, env, syncAfter } = req.payload as {
+      const { file, args, cwd, env, syncAfter = true } = req.payload as {
         file: string
         args?: string[]
         cwd?: string

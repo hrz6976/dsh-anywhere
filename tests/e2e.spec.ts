@@ -553,7 +553,7 @@ test('guest writes and symlinks survive reload and ZIP skips the links', async (
       'ln -s /tmp/does-not-exist broken-link',
       'test "$(readlink working-link)" = vm-reload.txt',
       'ls -l working-link | grep -q "working-link -> vm-reload.txt"',
-    ].join('\n')], { cwd: '/workspaces/default', syncAfter: true },
+    ].join('\n')], { cwd: '/workspaces/default' },
   ))
   expect(result.exitCode, result.stderr).toBe(0)
   await page.reload()
