@@ -185,10 +185,15 @@ index 614387cfd7..a9801474ea 100644
    return parsed.hostname === '' ? undefined : parsed.hostname.toLowerCase()
  }
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index 51cd5ef180..7969e7b435 100644
+index 51cd5ef180..4a9bc540d3 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
-@@ -117,6 +117,7 @@ interface WorkspaceNavigation {
+@@ -113,10 +113,12 @@ function hostPathBridge(): HostPathBridge | undefined {
+ }
+ 
+ interface WorkspaceNavigation {
++  readonly openingWorkspace: ConversationInjected['hooks']['openingWorkspace']
+   openSession(sessionId: SessionId): void
    openWorkspace(
      workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
      beforeOpen: (sessionId: SessionId) => void,
@@ -196,7 +201,7 @@ index 51cd5ef180..7969e7b435 100644
    ): Promise<void>
  }
  
-@@ -334,7 +335,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
+@@ -334,7 +336,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
    })
  
    const shellInjected: ConversationShellInjected = {
@@ -205,8 +210,16 @@ index 51cd5ef180..7969e7b435 100644
    }
  
    const registerConversationRoot = () => slots.register({
+@@ -374,6 +376,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
+     },
+     inject: (sessionId: SessionId | undefined): ConversationInjected => ({
+       hooks: {
++        openingWorkspace: workspaceNavigation.openingWorkspace,
+         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
+         workspaceMark,
+       },
 diff --git a/packages/client/ui-conversation/src/client/contract/slots.ts b/packages/client/ui-conversation/src/client/contract/slots.ts
-index fed813ee47..61ff631135 100644
+index fed813ee47..654058d204 100644
 --- a/packages/client/ui-conversation/src/client/contract/slots.ts
 +++ b/packages/client/ui-conversation/src/client/contract/slots.ts
 @@ -528,7 +528,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
@@ -218,11 +231,20 @@ index fed813ee47..61ff631135 100644
  
  /** Business callbacks injected into the main Conversation shell. */
  export interface ConversationShellInjected {
+@@ -546,6 +546,8 @@ export interface ConversationInjected {
+   hooks: {
+     /** Session-addressed composer block source, or the stable absent source. */
+     composerBlock: ObservableSnapshot<ComposerBlock | undefined>
++    /** True while a new main Session is being prepared. */
++    openingWorkspace: ObservableSnapshot<boolean>
+     /** True while a mark is registered for the New Session workspace control. */
+     workspaceMark: ObservableSnapshot<boolean>
+   }
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
-index 8ddbba8688..30665d727f 100644
+index 8ddbba8688..032af6e860 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
-@@ -32,6 +32,9 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -32,10 +32,14 @@ export function ConversationContent(props: ConversationContentProps) {
    const pendingInteraction = useSessionStatus(snapshot =>
      sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction)
    const inputState = useInput(s => s)
@@ -232,7 +254,12 @@ index 8ddbba8688..30665d727f 100644
    const cwd = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.cwd)
    const workspaces = useWorkspaces(s => s)
    // A plugin this package cannot import (ui-model-selection) says this session cannot
-@@ -117,6 +120,7 @@ export function ConversationContent(props: ConversationContentProps) {
+   // send; its reason is already localized by whoever raised it.
++  const openingWorkspace = props.useOpeningWorkspace(value => value)
+   const composerBlock = useComposerBlock(block => block)
+   const marked = useWorkspaceMark(registered => registered)
+ 
+@@ -117,6 +121,7 @@ export function ConversationContent(props: ConversationContentProps) {
    const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
    const heroWorkspaceRow = (
      <div className={css.heroWorkspaceRow}>
@@ -240,7 +267,7 @@ index 8ddbba8688..30665d727f 100644
        <WorkspaceChip
          buttonRef={pickerAnchor}
          label={chipTitle}
-@@ -134,15 +138,17 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -134,15 +139,17 @@ export function ConversationContent(props: ConversationContentProps) {
          selectedId: pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
          onPick: (workspaceId) => {
            setPickerOpen(false)
@@ -260,7 +287,7 @@ index 8ddbba8688..30665d727f 100644
      </div>
    )
  
-@@ -151,7 +157,7 @@ export function ConversationContent(props: ConversationContentProps) {
+@@ -151,7 +158,7 @@ export function ConversationContent(props: ConversationContentProps) {
    // blank session whose workspace vanished (deleted from the sidebar). The
    // bar is ONE session-maybe slot rendered unconditionally — inert is a prop,
    // not a different tree, so the textarea DOM survives the transition.
@@ -269,6 +296,15 @@ index 8ddbba8688..30665d727f 100644
    // A raised block is the same inert posture with the blocker's own reason:
    // one disabled textarea, never a second tree. The no-workspace state wins
    // when both hold — picking a workspace is the earlier prerequisite.
+@@ -159,7 +166,7 @@ export function ConversationContent(props: ConversationContentProps) {
+   const inputBar = renderSlot('conversation.composer.bar', {
+     variant: hero ? 'hero' : 'composer',
+     occurrence: props.variant,
+-    ...(inert
++    ...(openingWorkspace && props.variant === 'main' ? { disabled: true } : inert
+       ? {
+         disabled: true,
+         placeholder: t('placeholder.workspace'),
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
 index d2941356a5..3b0f2d8a3c 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
@@ -320,6 +356,59 @@ index ffe986d257..7aa8ec69cc 100644
              </div>
              {input === undefined || sessionId === undefined
                ? null
+diff --git a/packages/client/ui-conversation/tests/skeleton.client.spec.tsx b/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
+index 4796759fef..304cce793f 100644
+--- a/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
++++ b/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
+@@ -145,6 +145,7 @@ function mount(
+     /** Insert a first-level subagent between the root and selected child. */
+     nestedSubagent?: boolean
+     /** A composer block another plugin raised for this session. */
++    openingWorkspace?: boolean
+     composerBlock?: { reason: string }
+     /** What a registered mark of the workspace control renders; absent while no mark is registered. */
+     workspaceMark?: ReactNode
+@@ -389,6 +390,7 @@ function mount(
+       useWorkspaces: bindSnapshotSelector(workspaces),
+       ...allowAllAccess,
+       useProjection: (() => undefined),
++      useOpeningWorkspace: select => select(options.openingWorkspace === true),
+       useComposerBlock: select => select(options.composerBlock),
+       useWorkspaceMark: select => select('workspaceMark' in options),
+       useInput,
+@@ -511,6 +513,14 @@ describe('ConversationRoot resident composer', () => {
+     expect(dispatchCount()).toBe(before)
+   })
+ 
++  it('prevents sending to the previous Session while opening a new one', () => {
++    const b = mount(sessionSnapshotOf(), undefined, undefined, { openingWorkspace: true })
++    const box = b.view.getByRole('textbox')
++    expect(box.getAttribute('contenteditable')).not.toBe('true')
++    fireEvent.keyDown(box, { key: 'Enter' })
++    expect(b.sink).not.toHaveBeenCalled()
++  })
++
+   it('renders the composer inert with the blocker\u2019s own reason', () => {
+     const b = mount(sessionSnapshotOf(), undefined, undefined, {
+       composerBlock: { reason: 'select a model first' },
+@@ -662,7 +672,7 @@ describe('ConversationRoot resident composer', () => {
+     const owner = b.pickerOwner() as { open: boolean; onPick(id: WorkspaceId): void }
+     expect(owner.open).toBe(true)
+     act(() => { owner.onPick(wid('second')) })
+-    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
++    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft, undefined)
+     expect(b.view.getByText('Selected Folder')).toBeTruthy()
+   })
+ 
+@@ -966,7 +976,7 @@ describe('ConversationRoot resident composer', () => {
+     fireEvent.click(b.view.getByRole('button', { name: '选择工作区' }))
+     const owner = b.pickerOwner() as { onPick(id: WorkspaceId): void }
+     await act(async () => { owner.onPick(wid('second')); await Promise.resolve() })
+-    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
++    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft, undefined)
+     expect(b.view.queryByText('Selected Folder')).toBeNull()
+     expect(b.view.getByText('one')).toBeTruthy()
+   })
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
 index 02b66e5c5e..79cf9bc276 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
@@ -1087,6 +1176,70 @@ index 0292dfa617..1a26d90822 100644
  }
  
  /**
+diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
+index 4a13fecee4..353dd4f856 100644
+--- a/packages/client/ui-workspace/src/client/navigation.ts
++++ b/packages/client/ui-workspace/src/client/navigation.ts
+@@ -40,6 +40,8 @@ export interface StartSessionOptions extends DraftInitializationOptions {
+ 
+ /** Workspace archive and directory operations consumed by Client UI domains. */
+ export interface UiWorkspace {
++  /** The previous main composer must not accept input during a Session switch. */
++  readonly openingWorkspace: ObservableSnapshot<boolean>
+   /**
+    * Select a Session and show its Conversation as one UI navigation action.
+    * @param target - known Session identity or durable direct-parent subagent address to display.
+@@ -184,6 +186,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     readonly attempt: Promise<SessionId>
+   }>()
+   private readonly lifetime = new AbortController()
++  readonly openingWorkspace = createSnapshotStore(false)
+   private readonly selection = createSnapshotStore<MainSelection>(
+     {}, { persist: { name: 'dsh.sessions.current' } },
+   )
+@@ -367,6 +370,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+   ): Promise<void> {
+     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
++    const unlock = () => { this.openingWorkspace.set(false) }
++    navigation.addEventListener('abort', unlock, { once: true })
++    this.openingWorkspace.set(true)
+     let sessionId: SessionId
+     try {
+       sessionId = await this.connectBlank(workspaceId, reuse)
+@@ -375,6 +381,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+       // directly and stays console-only.
+       if (!navigation.aborted) this.notify({ kind: 'createFailed', message: creationFailureMessage(error) })
+       throw error
++    } finally {
++      navigation.removeEventListener('abort', unlock)
++      if (!navigation.aborted) unlock()
+     }
+     if (navigation.aborted) return
+     this.replaceMain(sessionId, navigation, 'reveal', beforeOpen)
+diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
+index 929fdffe89..e05f2a0718 100644
+--- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
++++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
+@@ -584,8 +584,10 @@ describe('UiWorkspaceService', () => {
+     const prepareB = vi.fn()
+     const openingA = b.uiWorkspace.openWorkspace(wid('a'), prepareA)
+     const openingB = b.uiWorkspace.openWorkspace(wid('b'), prepareB)
++    expect(b.uiWorkspace.openingWorkspace.getSnapshot()).toBe(true)
+     second.resolve(sid('newer'))
+     await openingB
++    expect(b.uiWorkspace.openingWorkspace.getSnapshot()).toBe(false)
+     first.resolve(sid('older'))
+     await openingA
+     expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('newer'), { source: 'mainView', facets: { conversation: true } })
+@@ -601,6 +603,7 @@ describe('UiWorkspaceService', () => {
+       const opening = b.uiWorkspace.openWorkspace(wid('a'))
+       if (panel) b.layout.selectPanel('other-panel' as MainPanelId)
+       else b.uiWorkspace.openSession(sid('chosen'))
++      expect(b.uiWorkspace.openingWorkspace.getSnapshot()).toBe(false)
+       created.resolve(sid('late'))
+       await opening
+       expect(b.sessions.retain.mock.calls.map(args => args[0])).toEqual(panel ? [] : [sid('chosen')])
 diff --git a/packages/core/tools/src/json-schema.ts b/packages/core/tools/src/json-schema.ts
 index a18ae7635f..fd7ea23499 100644
 --- a/packages/core/tools/src/json-schema.ts
