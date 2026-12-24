@@ -37,7 +37,15 @@
 
 DSH Anywhere checks browser storage (OPFS) and **WebAssembly JSPI** before opening setup. Use HTTPS or localhost.
 
-Choose **Chat only** to chat without changing browser flags. This works on Chrome 116, 125, 126 and 132. The site remembers your choice and checks capabilities silently on each visit. The local Linux sandbox and EasyTier become available once JSPI is enabled.
+**Chrome support starts at 116 for Chat and 126 for the local Linux sandbox.** Chrome [shipped JSPI in version 137](https://developer.chrome.com/release-notes/137#webassembly).
+
+| Chrome | Chat | Linux, EasyTier and tools that use the sandbox |
+| --- | --- | --- |
+| 116–125 | Choose **Chat only** | Requires a newer browser |
+| 126–136 | Choose **Chat only** or enable JSPI | Enable JSPI as described below |
+| 137 and later | Ready by default | Ready by default |
+
+The site remembers your Chat only choice and checks capabilities silently on each visit.
 
 These browser versions support JSPI by default.
 
@@ -333,7 +341,8 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **Edge.js prebuild** — Normal builds use `prebuilds/edge.webc.gz` (~27 MiB). `npm run prebuilds:edge` rebuilds the QuickJS guest from Edge.js commit `f3170cc` with legacy WebAssembly exceptions so Chromium 126 can run it with JSPI alone. It verifies the guest with exception references disabled and packages it with the assets from `wasmer/edgejs-quickjs@0.2.5`, `wasmer/bash@1.0.25` and `wasmer/coreutils@1.0.19`.
   - The tested toolchain was Wasmer CLI 7.6.0, wasixcc 0.4.7 with LLVM `21.1.206` and sysroot `v2026-07-30.1`, Binaryen 134, CMake, Make, Ninja, Perl and Python 3. Use `wasixccenv download-llvm 21.1.206` and `wasixccenv download-sysroot v2026-07-30.1` to install the WASIX toolchain after installing wasixcc.
 - **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~142 MiB). Run `npm run build` after refreshing it.
-- **CI (`.github/workflows/ci.yml`)**: pushes to `main` and PRs run typecheck, unit/Cloudflare tests, and Chrome + WebKit E2E tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
+- **CI (`.github/workflows/ci.yml`)** runs type checking, unit and Cloudflare tests, and Chrome and WebKit end-to-end tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
+- **Chrome compatibility** runs on pinned Chrome for Testing builds in CI. Chrome 116 covers Chat, history, model selection and workspace export. Chrome 126 with JSPI and unmodified Chrome 137 exercise Linux, OPFS persistence, multi-folder export, code previews, Node.js, Office, FFmpeg and ONNX. To reproduce locally, build the app, download the matching [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) binary, then run `DSH_TEST_CHROME=126 CHROME_EXECUTABLE=/path/to/chrome npm test -- --project chrome --workers=1`. Use `116`, `126` or `137` with the corresponding executable. Playwright enables JSPI only for 126 and checks the actual browser version and API availability.
 - **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `e018ed8b9` (`0.4.0-alpha.1`), applied via `npm run patch:upstream`.
 
 </details>

@@ -51,6 +51,7 @@ interface BrowserApiWindow {
 
 async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url = '/'): Promise<void> {
   await page.goto(url)
+  if (process.env.DSH_TEST_CHROME === '116') await page.locator('#chat-only').click()
   await finishOnboarding(page)
   if (preset === 'standard') await selectStandard(page)
 }
@@ -543,7 +544,7 @@ test('both Python venv modes and a local pip install work in the shared workspac
   expect(result.exitCode, result.stderr).toBe(0)
 })
 
-test('guest writes and symlinks survive reload and ZIP skips the links', async ({ page }) => {
+test('guest writes and symlinks survive reload and ZIP skips the links', { tag: '@sandbox' }, async ({ page }) => {
   test.setTimeout(120_000)
   await onboard(page)
   const result = await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec(
@@ -753,7 +754,7 @@ test('chrome-only Office PDF recovers after a worker crash', async ({ page }) =>
   expect(result.stdout).toContain('第一条要点')
 })
 
-test('Files opens browser workspace code in the read-only viewer', async ({ page }) => {
+test('Files opens browser workspace code in the read-only viewer', { tag: '@sandbox' }, async ({ page }) => {
   await onboard(page)
   await page.evaluate(() => (globalThis as unknown as BrowserApiWindow).__DSH_BROWSER__.importFiles([
     { path: 'example.ts', bytes: new TextEncoder().encode('export const answer = 42') },
@@ -913,7 +914,7 @@ test('defaultWorkspace', async ({ page }) => {
   expect(await defaultWorkspaceFolders(page)).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
 })
 
-test('chrome-only: a workspace keeps its main folder and exports both folders in one click', async ({ page }) => {
+test('chrome-only: a workspace keeps its main folder and exports both folders in one click', { tag: '@sandbox' }, async ({ page }) => {
   await onboard(page)
   await page.evaluate(async () => {
     const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
@@ -1147,7 +1148,7 @@ test.describe('chrome-only', () => {
     await expect(page.getByText('finished after cancel', { exact: true }).first()).toBeVisible()
   })
 
-  test('Chat only works without JSPI and remembers the choice on reload', async ({ context, page }) => {
+  test('Chat only works without JSPI and remembers the choice on reload', { tag: '@chat-only' }, async ({ context, page }) => {
     // Modern CI browsers have JSPI. Leave older engines with no JSPI untouched.
     await page.addInitScript(() => {
       if (!('promising' in WebAssembly)) return
@@ -1204,7 +1205,7 @@ test.describe('chrome-only', () => {
     expect(optional).toEqual([])
   })
 
-  test('Chat uses the selected model and generates a title with the auxiliary model', async ({ page }) => {
+  test('Chat uses the selected model and generates a title with the auxiliary model', { tag: '@models' }, async ({ page }) => {
     await mockModel(page, [[{ type: 'text', text: 'model-answer' }]])
     await onboard(page, 'chat')
     await page.getByRole('button', { name: /选择模型，当前/ }).click()
@@ -2082,7 +2083,7 @@ PY`,
     await page.getByText(/[0-9a-f]{7} .*first/).waitFor({ timeout: 15_000 })
   })
 
-  test('Edge.js PTC retains TypeScript state, writes to the workspace and respects a read-only session', async ({ page }) => {
+  test('Edge.js PTC retains TypeScript state, writes to the workspace and respects a read-only session', { tag: '@sandbox' }, async ({ page }) => {
     test.setTimeout(100_000)
     const archive = Promise.withResolvers<void>()
     await page.context().route(/\/edge\.[a-f0-9]+\.webc\.gz/, async route => {
@@ -2361,7 +2362,7 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   expect(Object.keys(entries)).toEqual(['own.txt'])
 })
 
-test('chrome-only: local mount conversions use Host grants for Office, FFmpeg and ONNX', async ({ page }) => {
+test('chrome-only: local mount conversions use Host grants for Office, FFmpeg and ONNX', { tag: '@sandbox' }, async ({ page }) => {
   test.setTimeout(180_000)
   const command = [
     'set -e',

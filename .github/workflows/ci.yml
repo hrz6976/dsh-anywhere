@@ -144,6 +144,12 @@ jobs:
       matrix:
         include:
           - project: chrome
+            version: '116.0.5845.96'
+          - project: chrome
+            version: '126.0.6478.182'
+          - project: chrome
+            version: '137.0.7151.119'
+          - project: chrome
             shard: 1
             shards: 4
           - project: chrome
@@ -180,21 +186,33 @@ jobs:
           path: dist
       - run: node scripts/link-dist-assets.mjs
 
-      - if: matrix.project == 'chrome'
+      - if: matrix.project == 'chrome' && !matrix.version
         uses: actions/setup-go@v5
         with:
           go-version-file: go/remote-core/go.mod
           cache-dependency-path: go/remote-core/go.sum
 
       - name: Ensure Chrome
-        if: matrix.project == 'chrome'
+        if: matrix.project == 'chrome' && !matrix.version
         run: command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
 
-      - run: npx playwright test --project ${{ matrix.project }} --shard=${{ matrix.shard }}/${{ matrix.shards }}
+      - name: Test pinned Chrome for Testing
+        if: matrix.version
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          curl -fsSL --retry 3 "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-linux64.zip" -o "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          export CHROME_EXECUTABLE="$RUNNER_TEMP/chrome-linux64/chrome"
+          export DSH_TEST_CHROME="${VERSION%%.*}"
+          npx playwright test --project chrome --workers=1
+
+      - if: matrix.shard
+        run: npx playwright test --project ${{ matrix.project }} --shard=${{ matrix.shard }}/${{ matrix.shards }}
       - if: failure()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          name: playwright-report-${{ matrix.project }}-${{ matrix.version || matrix.shard }}
           path: |
             playwright-report
             test-results

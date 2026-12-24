@@ -4,6 +4,10 @@ import { defineConfig, devices } from '@playwright/test'
 const PORT = Number(process.env.E2E_PORT ?? 4319)
 const LAN_IP = Object.values(networkInterfaces()).flat().find(i => i?.family === 'IPv4' && !i.internal)?.address
 const CI = process.env.CI !== undefined
+const chrome = process.env.DSH_TEST_CHROME
+if (chrome && (!['116', '126', '137'].includes(chrome) || !process.env.CHROME_EXECUTABLE)) {
+  throw new Error('Set DSH_TEST_CHROME to 116, 126 or 137 and CHROME_EXECUTABLE to the matching Chrome binary')
+}
 
 export default defineConfig({
   testDir: './tests',
@@ -31,13 +35,19 @@ export default defineConfig({
     {
       // Every test owns a persistent Chromium profile, so OPFS is isolated and tests run in parallel.
       name: 'chrome',
+      grep: chrome ? (chrome === '116' ? /@chat-only|@models/ : /@models|@sandbox/) : undefined,
       fullyParallel: true,
       use: {
         browserName: 'chromium',
         channel: process.env.CHROME_CHANNEL ?? 'chrome',
         viewport: { width: 1280, height: 800 },
         launchOptions: {
-          args: LAN_IP === undefined ? [] : [`--unsafely-treat-insecure-origin-as-secure=http://${LAN_IP}:${String(PORT)}`],
+          executablePath: chrome ? process.env.CHROME_EXECUTABLE : undefined,
+          args: [
+            ...(LAN_IP ? [`--unsafely-treat-insecure-origin-as-secure=http://${LAN_IP}:${String(PORT)}`] : []),
+            ...(chrome ? ['--headless=new'] : []),
+            ...(chrome === '126' ? ['--js-flags=--experimental-wasm-jspi'] : []),
+          ],
         },
       },
     },

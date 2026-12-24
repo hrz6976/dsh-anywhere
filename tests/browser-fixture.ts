@@ -19,6 +19,15 @@ export const test = base.extend<{ context: BrowserContext; page: Page }>({
       ...(hasTouch !== undefined ? { hasTouch } : {}),
     })
     try {
+      if (browserName === 'chromium' && process.env.DSH_TEST_CHROME) {
+        const major = process.env.DSH_TEST_CHROME
+        expect(context.browser()?.version().split('.')[0]).toBe(major)
+        const page = context.pages()[0]
+        expect(await page.evaluate(() => 'promising' in WebAssembly && 'Suspending' in WebAssembly)).toBe(major !== '116')
+        if (major === '126') {
+          await page.addLocatorHandler(page.locator('#exnref-hint'), hint => hint.locator('button.dismiss').click())
+        }
+      }
       await use(context)
     } finally {
       await context.close()
