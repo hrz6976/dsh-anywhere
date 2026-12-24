@@ -209,10 +209,13 @@ test('bundled connectors show their saved switch while missing connectors offer 
   await openConnector('飞书')
   await expect(feishu).toBeChecked()
   await expect(page.getByRole('button', { name: '安装 飞书' })).toHaveCount(0)
+  const preview = page.locator('[data-plugin-preview] [aria-busy="false"] img')
+  await expect(preview).toBeVisible()
   await feishu.click()
   await expect(feishu).not.toBeChecked()
   await openConnector('钉钉')
   await expect(page.getByRole('button', { name: '安装 钉钉' })).toBeVisible()
+  await expect(preview).toBeVisible()
 })
 
 test('PWA applies updates on launch and preserves an active session during manual checks', async ({ page, context, baseURL }) => {

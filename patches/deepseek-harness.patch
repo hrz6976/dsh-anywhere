@@ -590,6 +590,43 @@ index 5f1409985e..38ac6f7b18 100644
        { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
          run: () => copy(absolutePath ?? resolveWorkspacePath(listedWorkingDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
      ]
+diff --git a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx b/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
+index 42e752f5e7..75426d39ee 100644
+--- a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
++++ b/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
+@@ -52,7 +52,25 @@ export function BundleFeaturePreview({ image, title, t }: {
+   const loading = !failed && !(settled?.status === 'ready' && settled.source === source)
++  // Only fetch() reaches the in-browser Host. An img request goes to the static site.
++  const workerImage = '__DSH_BROWSER__' in globalThis && source.includes('/api/plugin-manager/detail-file?')
+   const observeImage = useCallback((element: HTMLImageElement | null) => {
+-    if (element !== null && element.complete) {
++    if (element === null) return
++    if (workerImage) {
++      const controller = new AbortController()
++      const { signal } = controller
++      void fetch(source, { signal }).then(async response => {
++        if (!response.ok) throw new Error(response.statusText)
++        const blob = await response.blob()
++        if (!signal.aborted) element.src = URL.createObjectURL(blob)
++      }).catch(() => {
++        if (!signal.aborted) setSettled({ source, status: 'failed' })
++      })
++      return () => {
++        controller.abort()
++        if (element.src) URL.revokeObjectURL(element.src)
++      }
++    }
++    if (element.complete) {
+       setSettled({ source, status: element.naturalWidth > 0 ? 'ready' : 'failed' })
+     }
+-  }, [source])
++  }, [source, workerImage])
+   const alt = image.alt || t('unifiedPreviewFor', { name: title })
+@@ -73,3 +91,3 @@ export function BundleFeaturePreview({ image, title, t }: {
+               ref={observeImage}
+-              src={source}
++              src={workerImage ? undefined : source}
+               width={640}
 diff --git a/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx b/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx
 index 4abaf53fb0..3324ce99bf 100644
 --- a/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx
