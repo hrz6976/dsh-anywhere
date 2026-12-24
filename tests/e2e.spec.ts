@@ -163,21 +163,56 @@ test('boot', async ({ page }) => {
   expect(wheelRequests).toEqual([])
 })
 
+async function openPluginList(page: Page) {
+  const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
+  if (await sidebar.isVisible()) await sidebar.click()
+  await page.getByText('插件', { exact: true }).first().click()
+}
+
 test('session recovery respects a disabled plugin after reload', async ({ page }) => {
   await onboard(page, 'chat')
-  const plugins = async () => {
-    const sidebar = page.getByRole('button', { name: '打开侧边栏' }).last()
-    if (await sidebar.isVisible()) await sidebar.click()
-    await page.getByText('插件', { exact: true }).first().click()
-    await page.getByRole('searchbox', { name: '搜索插件名称' }).fill('会话续跑')
-  }
-  await plugins()
+  const search = page.getByRole('searchbox', { name: '搜索插件名称' })
+  await openPluginList(page)
+  await search.fill('会话续跑')
   await setExperimentalPlugin(page, '会话续跑', false)
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
-  await plugins()
+  await openPluginList(page)
+  await search.fill('会话续跑')
   await expect(await experimentalPluginToggle(page, '会话续跑')).not.toBeChecked()
+})
+
+test('bundled connectors show their saved switch while missing connectors offer installation', async ({ page }) => {
+  test.setTimeout(100_000)
+  await onboard(page, 'chat')
+  await openPluginList(page)
+  const search = page.getByRole('searchbox', { name: '搜索插件名称' })
+  await search.fill('连接器')
+  await setExperimentalPlugin(page, '连接器', true)
+  const openConnector = async (name: string) => {
+    const back = page.getByRole('button', { name: '返回插件列表', exact: true })
+    if (await back.isVisible()) await back.click()
+    await search.fill(name)
+    await page.locator('[data-mine-group="connectors"]').getByRole('button', { name, exact: true }).click()
+  }
+  await openConnector('飞书')
+  const feishu = page.getByRole('switch', { name: '启用 飞书', exact: true })
+  await expect(feishu).toBeVisible()
+  await expect(feishu).not.toBeChecked()
+  await feishu.click()
+  await expect(feishu).toBeChecked()
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.flush())
+  await page.reload()
+  await page.locator('[data-composer-input]').waitFor()
+  await openPluginList(page)
+  await openConnector('飞书')
+  await expect(feishu).toBeChecked()
+  await expect(page.getByRole('button', { name: '安装 飞书' })).toHaveCount(0)
+  await feishu.click()
+  await expect(feishu).not.toBeChecked()
+  await openConnector('钉钉')
+  await expect(page.getByRole('button', { name: '安装 钉钉' })).toBeVisible()
 })
 
 test('PWA applies updates on launch and preserves an active session during manual checks', async ({ page, context, baseURL }) => {

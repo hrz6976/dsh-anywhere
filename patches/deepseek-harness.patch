@@ -590,6 +590,27 @@ index 5f1409985e..38ac6f7b18 100644
        { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
          run: () => copy(absolutePath ?? resolveWorkspacePath(listedWorkingDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
      ]
+diff --git a/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx b/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx
+index 4abaf53fb0..3324ce99bf 100644
+--- a/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx
++++ b/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx
+@@ -1759,9 +1759,13 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
+   const desktop = 'dshDesktop' in globalThis
+-  const listed = useMemo(() => state.packages.filter(pkg =>
+-    listedInPlugins({ ...pkg, enabled: pkg.enabled || rowsRunning(pkg) }, desktop)), [state.packages, desktop])
+-  const listedByName = useMemo(() => new Map(listed.map(pkg => [pkg.name, pkg])), [listed])
+   const ownedBySections = useMemo(
+     () => new Set(sections.flatMap(section => section.snapshot.ownedPackages ?? [])),
+     [sections],
+   )
++  const listed = useMemo(() => state.packages.filter(pkg => listedInPlugins({
++    ...pkg,
++    enabled: pkg.enabled || rowsRunning(pkg),
++    // A section can own a bundled connector even when the profile has no dependency on it.
++    installed: pkg.installed || (pkg.availability === 'installation' && ownedBySections.has(pkg.name)),
++  }, desktop)), [state.packages, desktop, ownedBySections])
++  const listedByName = useMemo(() => new Map(listed.map(pkg => [pkg.name, pkg])), [listed])
+   const mine = useMemo(() => listed.filter(pkg => !pkg.official), [listed])
 diff --git a/packages/client/ui-session-panel/src/client/ProjectRow.tsx b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
 index 727ee8bf47..802e46d3fa 100644
 --- a/packages/client/ui-session-panel/src/client/ProjectRow.tsx
