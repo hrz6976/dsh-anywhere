@@ -62,7 +62,18 @@ const boot = globalThis as { __DSH_BOOT_READY__?: PromiseWithResolvers<void> }
 boot.__DSH_BOOT_READY__ ??= Promise.withResolvers<void>()
 
 // Wait for a working sandbox or an explicit choice to continue with Chat.
-if (await checkBrowser()) {
+async function startBrowser() {
+  if (!await checkBrowser()) return
+  const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, () => save())
+  const controlled = !!navigator.serviceWorker?.controller
+  if (controlled) {
+    document.querySelector<HTMLElement>('#boot-progress [role=status]')!.textContent =
+      /^zh\b/i.test(navigator.language) ? '正在检查更新' : 'Checking for updates'
+    if (await updates.start()) {
+      location.reload()
+      return
+    }
+  }
   if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false)
   suppressIosBlankPopup()
   resetScrollAfterKeyboard()
@@ -79,11 +90,8 @@ if (await checkBrowser()) {
   const localMounts = createLocalMounts(ctrl)
   const networks = createMeshPlugins(new URL(import.meta.url), api)
   const save = () => Promise.all([api.flush(), networks.flush()])
-  const updates = createAppUpdates(new URL(import.meta.url).searchParams.get('v')!, save)
-  // Existing clients can check immediately. Avoid a second cold VFS download during first boot.
-  const controlled = !!navigator.serviceWorker?.controller
-  if (controlled) updates.start()
-  const progress = trackBoot(ctrl, worker, () => { if (!controlled) updates.start() })
+  // Avoid downloading the VFS twice on first installation.
+  const progress = trackBoot(ctrl, worker, () => { if (!controlled) void updates.start() })
 
   ctrl.onEvent(event => {
     if (event.event !== 'storage-error') return
@@ -175,3 +183,5 @@ if (await checkBrowser()) {
   }
   listenForBroadcastCallbacks(ctrl)
 }
+
+await startBrowser()

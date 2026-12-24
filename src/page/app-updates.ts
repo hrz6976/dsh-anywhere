@@ -41,13 +41,15 @@ export function createAppUpdates(build: string, flush: () => Promise<unknown>) {
     try {
       // A failed first installation leaves a registration with no worker to update.
       if (!registration?.active && !registration?.waiting) {
-        registration = await workers.register('./sw.js', { scope: './', updateViaCache: 'none' })
+        registration = !registration && workers.controller ? await workers.getRegistration() : undefined
+        registration ??= await workers.register('./sw.js', { scope: './', updateViaCache: 'none' })
         registration.addEventListener('updatefound', observeInstall)
         observeInstall()
       }
       if (!registration.installing && registration.active) await registration.update()
       if (!state.available && !registration.installing && !registration.waiting && state.phase === 'checking') {
-        publish({ phase: registration.active ? 'current' : 'failed' })
+        if (registration.active && workers.controller) identify()
+        else publish({ phase: 'failed' })
       }
     } catch {
       if (!state.available) publish({ phase: 'failed' })
@@ -56,13 +58,14 @@ export function createAppUpdates(build: string, flush: () => Promise<unknown>) {
     }
   }
 
-  function start() {
-    if (!workers) return
+  /** Return true only when a new shell is ready before we open the workspace. */
+  async function start(): Promise<boolean> {
+    if (!workers) return false
     workers.addEventListener('message', event => {
       const data = event.data
       if (event.source !== workers.controller || data?.type !== 'dsh:build' || typeof data.build !== 'string') return
       if (data.build === build) {
-        if (state.available || (state.phase === 'installing' && !registration?.installing)) {
+        if (!registration?.installing && !registration?.waiting) {
           publish({ phase: 'current', available: null })
         }
       } else if (data.build !== state.available) {
@@ -70,17 +73,26 @@ export function createAppUpdates(build: string, flush: () => Promise<unknown>) {
       }
     })
     workers.addEventListener('controllerchange', identify)
-    const resume = () => {
-      if (document.visibilityState !== 'visible') return
-      identify()
+    if (!workers.controller) {
       void check()
+      return false
     }
-    window.addEventListener('online', resume)
-    window.addEventListener('pageshow', e => { if (e.persisted) resume() })
-    document.addEventListener('visibilitychange', resume)
-    setInterval(resume, 15 * 60_000)
-    identify()
-    void check()
+
+    // A slow network must not lock the user out of the installed offline app.
+    // Once the workspace opens, late installs use the normal save/reload prompt.
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        listeners.delete(onChange)
+        resolve(state.phase === 'ready')
+      }
+      const onChange = () => {
+        if (state.phase === 'ready' || state.phase === 'current' || state.phase === 'failed') finish()
+      }
+      const timer = window.setTimeout(finish, 5000)
+      listeners.add(onChange)
+      void check()
+    })
   }
 
   async function reload() {

@@ -30,6 +30,7 @@ const LAN_BASE = LAN_IP === undefined ? undefined : `http://${LAN_IP}:${String(P
 
 interface BrowserApiWindow {
   __DSH_BROWSER__: {
+    updates: { check(): Promise<void> }
     setPreferences(prefs: { wispUrl: string }): Promise<unknown>
     remoteHosts: ReturnType<typeof import('../src/page/ssh.ts').sshWorkspaces> & {
       save(host: import('../src/remote/types.ts').RemoteHostConfig): Promise<unknown>
@@ -179,7 +180,7 @@ test('session recovery respects a disabled plugin after reload', async ({ page }
   await expect(await experimentalPluginToggle(page, '会话续跑')).not.toBeChecked()
 })
 
-test('PWA installs updates in the background and reloads only on request', async ({ page, context, baseURL }) => {
+test('PWA applies updates on launch and preserves an active session during manual checks', async ({ page, context, baseURL }) => {
   test.setTimeout(100_000)
   // Publish successive builds on a private origin without rewriting dist under parallel tests.
   let build = '111111111111'
@@ -214,7 +215,7 @@ test('PWA installs updates in the background and reloads only on request', async
     await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
       '/workspaces/default/keep.txt', new TextEncoder().encode('saved')))
     build = '222222222222'
-    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await page.evaluate(async () => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.updates.check())
     await expect(page.locator('[data-composer-seat]').locator(notice)).toBeVisible()
     await expect(notice).toHaveCount(1)
     await expect(notice).toContainText('重载会断开终端连接')
@@ -265,12 +266,15 @@ test('PWA installs updates in the background and reloads only on request', async
     // A cached launch must catch a controller change even if the new worker wins the boot race.
     build = '555555555555'
     await page.reload()
-    await input.waitFor()
-    await expect(notice).toBeVisible()
-    await notice.getByRole('button', { name: '立即重载' }).click()
     await expect.poll(version).toContain('555555555555')
     await input.waitFor()
     await expect(notice).toHaveCount(0)
+    expect(await readText(page, '/workspaces/default/keep.txt')).toBe('saved')
+    broken = true
+    build = '666666666666'
+    await page.reload()
+    await input.waitFor()
+    expect(await version()).toContain('555555555555')
   } finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))

@@ -167,7 +167,9 @@ Wait for the virtual IPv4 address, then run `ping -c 3 <other-device-ip>` in the
 - **Chrome / Edge**: Click the **Install** icon in the address bar.
 - **iOS / iPadOS Safari**: Tap **Share → Add to Home Screen**.
 
-The browser tab and installed app check for updates on launch, when you return to the app or reconnect, and every 15 minutes while visible. Updates download in the background. A notice appears in the sidebar or, when it’s closed, above the message box. If Linux is downloading, the notice waits until the download finishes.
+The web app checks for updates when you open or reload the page, including when the installed app starts. It downloads a new version automatically and opens it before loading your workspace. Switching tabs or reconnecting does not trigger another check.
+
+If the check or installation takes more than five seconds, the cached version opens so you can start working. If an update finishes later or another tab installs one, a notice appears in the sidebar or above the message box. If Linux is downloading, the notice waits until the download finishes.
 
 Choose **Reload now** to save local state and load the update, or **Later** to keep working until the next reload or launch.
 
