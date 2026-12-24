@@ -172,7 +172,7 @@ Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier ver
 
 - **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
 - **Workspace folders** — Choose **Edit workspace → Add folder** from the workspace menu. New sessions start in the main folder.
-- **Import / Export ZIP** — Open **Settings → Data → Workspaces and storage** to upload a `.zip` as a new workspace or export any workspace as a `.zip`.
+- **Import / Export ZIP** — In **Settings → Data → Workspaces and storage**, select **Export** to download all browser folders in the current workspace as one ZIP. A single folder’s contents go directly into the archive. With multiple folders, each gets its own top-level directory. Uploading a ZIP creates one new workspace folder containing the extracted files.
 - **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
 
 #### Local folders
@@ -180,6 +180,8 @@ Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier ver
 In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental**. Open the **Session panel** or **Settings → Data** and select **+** beside **Local folders**. Each folder requests read and write access. Changes affect files on your computer directly.
 
 All local workspaces share the paths listed under `/mnt`. **Workspace write** and **Full access** let the agent write to all mounted folders. **Read-only** sessions cannot write. Use Bash, the agent's file tools, Office, FFmpeg or ONNX. SSH and Edge.js have no access to these mounts.
+
+The agent receives the available mount paths on each local turn. Mounting or ejecting a folder leaves the saved workspace folder list unchanged. Workspace ZIPs exclude mounted folders.
 
 The eject icon beside a folder removes the mapping and leaves your files in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
 

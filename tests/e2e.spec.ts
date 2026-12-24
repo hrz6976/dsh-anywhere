@@ -11,6 +11,7 @@ import type { EdgeLaunch, EdgeResponse } from '../src/worker/modules/edge/protoc
 import { createServer, get } from 'node:http'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
+import { unzipSync } from 'fflate'
 import { packTar } from '../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/tar.ts'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -39,7 +40,7 @@ interface BrowserApiWindow {
     flush(): Promise<unknown>
     vmExec(file: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; syncAfter?: boolean }): Promise<{ exitCode: number | null; stdout: string; stderr: string }>
     writeFile(path: string, bytes: Uint8Array): Promise<unknown>
-    exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
+    exportWorkspaceZip(...dirs: string[]): Promise<{ blob: Blob; files: number }>
     importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number }>
     storageStatus(): Promise<{ backend: 'opfs' }>
     resetStorage(): Promise<unknown>
@@ -76,7 +77,7 @@ async function selectDefaultWorkspace(page: Page): Promise<void> {
   const chooser = page.getByRole('button', { name: '选择工作区', exact: true })
   if (await chooser.isVisible() && (await chooser.innerText()).includes('选择工作区')) {
     if (await chooser.getAttribute('aria-expanded') !== 'true') await chooser.click()
-    await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+    await page.getByRole('menuitem', { name: '默认', exact: true }).click()
   }
 }
 
@@ -607,7 +608,7 @@ test('local workspace asks before downloading missing Linux assets and never boo
   await picker.getByRole('button', { name: '取消', exact: true }).click()
   expect(assets).toEqual([])
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+  await page.getByRole('menuitem', { name: '默认', exact: true }).click()
   await prompt.getByRole('button', { name: '下载并继续' }).click()
   await expect(page.getByRole('dialog', { name: /下载本地 VM|正在准备本地 Linux/ })).toBeHidden()
   await expect(picker).toBeHidden()
@@ -629,7 +630,7 @@ test('the directory picker starts at /workspaces', async ({ page }) => {
   if (await add.isVisible()) {
     await add.click()
   } else {
-    await page.getByRole('button', { name: /选择工作区|default/ }).first().click()
+    await page.getByRole('button', { name: /选择工作区|默认/ }).first().click()
     await page.getByRole('menuitem', { name: '添加工作区…' }).click()
   }
   const dialog = page.getByRole('dialog', { name: '选择文件夹' })
@@ -837,6 +838,21 @@ test('Agent preset settings persist the new task default independently of a one-
   await expect(preset('chat')).toHaveAttribute('aria-pressed', 'true')
 })
 
+async function openDataSettings(page: Page) {
+  await page.getByText('更多').last().click()
+  await page.getByText('设置', { exact: true }).click()
+  await page.getByRole('button', { name: '数据', exact: true }).click()
+}
+
+async function downloadWorkspace(page: Page, name: string) {
+  const [result] = await Promise.all([
+    page.waitForEvent('download', { timeout: 10_000 }),
+    page.getByRole('button', { name: '导出', exact: true }).click(),
+  ])
+  expect(result.suggestedFilename()).toBe(`${name}.zip`)
+  return readFileSync(await result.path())
+}
+
 test('settings', async ({ page, browserName }) => {
   test.setTimeout(120_000)
   await onboard(page)
@@ -876,19 +892,10 @@ test('settings', async ({ page, browserName }) => {
   for (const text of ['上传工作区', '导出工作区', '浏览器数据']) {
     await page.getByText(text, { exact: true }).first().waitFor()
   }
-  const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: '导出', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'default' }).click()
-  expect((await download).suggestedFilename()).toBe('default.zip')
-
-  const zip = await page.evaluate(async () => {
-    const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
-    const { blob } = await api.exportWorkspaceZip('/workspaces/default')
-    return Array.from(new Uint8Array(await blob.arrayBuffer()))
-  })
+  const zip = await downloadWorkspace(page, '默认')
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: '上传', exact: true }).click()
-  await (await chooser).setFiles({ name: 'uploaded.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
+  await (await chooser).setFiles({ name: 'uploaded.zip', mimeType: 'application/zip', buffer: zip })
   await page.getByText('已创建工作区 uploaded').waitFor()
   expect(await readText(page, '/workspaces/uploaded/README.md')).toContain('/workspaces/default')
 })
@@ -906,14 +913,17 @@ test('defaultWorkspace', async ({ page }) => {
   expect(await defaultWorkspaceFolders(page)).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
 })
 
-test('chrome-only: a workspace keeps its main folder when adding another browser folder', async ({ page }) => {
+test('chrome-only: a workspace keeps its main folder and exports both folders in one click', async ({ page }) => {
   await onboard(page)
-  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
-    '/workspaces/notes/hello.txt', new TextEncoder().encode('hello'),
-  ))
-  const row = page.locator('[data-row-key^="workspace:"]').filter({ hasText: 'default' })
+  await page.evaluate(async () => {
+    const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
+    for (const folder of ['default', 'notes', 'unrelated']) {
+      await api.writeFile(`/workspaces/${folder}/hello.txt`, new TextEncoder().encode(folder))
+    }
+  })
+  const row = page.locator('[data-row-key^="workspace:"]').filter({ hasText: '默认' })
   await row.hover()
-  await row.getByRole('button', { name: '工作区“default”的操作' }).click()
+  await row.getByRole('button', { name: '工作区“默认”的操作' }).click()
   await page.getByRole('menuitem', { name: '编辑工作区…' }).click()
   const dialog = page.getByRole('dialog', { name: '编辑工作区' })
   await dialog.getByRole('button', { name: '添加文件夹' }).click()
@@ -930,6 +940,12 @@ test('chrome-only: a workspace keeps its main folder when adding another browser
     { kind: 'dir', path: '/workspaces/default' },
     { kind: 'dir', path: '/workspaces/notes' },
   ])
+  await openDataSettings(page)
+  const entries = unzipSync(await downloadWorkspace(page, '默认'))
+  expect(Object.keys(entries).sort()).toEqual(['default/README.md', 'default/hello.txt', 'notes/hello.txt'])
+  for (const folder of ['default', 'notes']) {
+    expect(new TextDecoder().decode(entries[`${folder}/hello.txt`])).toBe(folder)
+  }
 })
 
 test('persistence', async ({ page }) => {
@@ -1065,7 +1081,7 @@ test.describe('chrome-only', () => {
     await onboard(page)
     const chooser = page.getByRole('button', { name: '选择工作区', exact: true })
     await chooser.click()
-    await page.getByRole('menuitem', { name: 'default', exact: true }).click()
+    await page.getByRole('menuitem', { name: '默认', exact: true }).click()
     await page.getByRole('button', { name: '下载并继续' }).click()
     const meter = page.getByRole('progressbar', { name: '正在准备本地 Linux' })
     const dialog = page.getByRole('dialog').filter({ has: meter })
@@ -1157,6 +1173,8 @@ test.describe('chrome-only', () => {
     await expect(dialog).toHaveCount(0)
     await send(page, 'chat-question-2')
     await expect(page.getByText('chat-answer-2', { exact: true }).first()).toBeVisible()
+    await openDataSettings(page)
+    expect(Object.keys(unzipSync(await downloadWorkspace(page, '默认')))).toContain('README.md')
     const vm = await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmStatus())
     expect(vm.running).toBe(false)
     expect(assets).toEqual([])
@@ -2298,6 +2316,7 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   const request = page.waitForRequest(r => r.url().includes('/messages') && !!r.postData()?.includes('Use the local folder'))
   await send(page, 'Use the local folder')
   expect((await request).postData()).toContain('/mnt/tools')
+  expect(await defaultWorkspaceFolders(page)).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
   await expect.poll(() => results.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   expect(results.filter(r => r.error)).toEqual([])
   expect(results.find(r => r.id === 'read')?.text).toContain('from Host')
@@ -2334,6 +2353,12 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await send(page, 'Check full access')
   await expect(page.getByText('Full access done', { exact: true }).first()).toBeVisible()
   expect(results.find(r => r.id === 'full')?.text).toContain('shared\nfull')
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
+    '/workspaces/second/own.txt', new TextEncoder().encode('second'),
+  ))
+  await openDataSettings(page)
+  const entries = unzipSync(await downloadWorkspace(page, 'second'))
+  expect(Object.keys(entries)).toEqual(['own.txt'])
 })
 
 test('chrome-only: local mount conversions use Host grants for Office, FFmpeg and ONNX', async ({ page }) => {

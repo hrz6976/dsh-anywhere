@@ -138,10 +138,7 @@ if (await checkBrowser()) {
       return await api.resetStorage()
     },
     storageStatus: async () => ({ ...await api.storageStatus(), persisted: await persisted() }),
-    exportWorkspaceZip: async (dir?: string) => {
-      const { files } = await api.exportDirectory(dir)
-      return { blob: new Blob([buildWorkspaceZip(files) as Uint8Array<ArrayBuffer>], { type: 'application/zip' }), files: files.length }
-    },
+    exportWorkspaceZip: (...dirs: string[]) => buildWorkspaceZip(dirs, api.exportDirectory),
     importIntoWorkspace: async (files: readonly File[], dir?: string) => await api.importFiles(await filesToWorkspaceEntries(files), dir),
     deliverCallback: (href: string) => deliverCallback(ctrl, href),
   }

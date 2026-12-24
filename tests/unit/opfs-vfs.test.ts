@@ -9,8 +9,12 @@ import { FakeOpfs } from './fixtures/fake-opfs.ts'
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('OPFS filesystem', () => {
-  it('seeds a version 3 workspace without replacing files left by an interrupted first boot', async () => {
+  it.each([
+    ['zh-CN', '默认'],
+    ['en-US', 'default'],
+  ])('seeds the %s workspace title once and preserves files after an interrupted first boot', async (language, title) => {
     new FakeOpfs().install()
+    Object.assign(navigator, { language })
     const path = '/workspaces/default/README.md'
     const settings = DSH_HOME + '/storages/workspace.json'
     const store = await OpfsVfs.open()
@@ -21,11 +25,13 @@ describe('OPFS filesystem', () => {
       const doc = JSON.parse(await store.promises.readFile(settings, 'utf8') as string)
       expect(doc.unit).toEqual({ name: 'workspace', version: 3 })
       const workspace = doc.tables.workspaces[doc.global.defaultWorkspaceId]
+      expect(workspace.title).toBe(title)
       expect(doc.tables.environments[workspace.defaultEnvironmentId].resources).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
       workspace.title = 'My project'
       await store.promises.writeFile(settings, JSON.stringify(doc))
     } finally { await store.close() }
 
+    Object.assign(navigator, { language: language === 'zh-CN' ? 'en-US' : 'zh-CN' })
     const restarted = await OpfsVfs.open()
     try {
       await seedDefaultWorkspace(restarted)

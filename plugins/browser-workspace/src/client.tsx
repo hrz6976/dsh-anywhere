@@ -22,8 +22,10 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { AppUpdates } from '../../../src/page/app-updates.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { IWorkspaces, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { UseSessions } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconInfoOutlineRegular, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Menu, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, useClipboardCopy, IconTerminalOutlineRegular, IconWindowOutlineRegular, IconDownloadOutlineRegular, IconRefreshOutlineRegular, IconGlobeOutlineMedium, IconInfoOutlineRegular, IconDatabaseOutlineMedium, IconTerminalOutlineMedium, IconUploadOutlineRegular, Input, Modal, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createContext, useContext, useCallback, type ComponentType, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 interface StorageStatus { backend: 'opfs'; usage: { files: number; directories: number; bytes: number } | null; persisted: boolean | null }
@@ -57,16 +59,10 @@ interface BrowserApi {
   }
   resetStorage(): Promise<unknown>
   readFile(path: string): Promise<Uint8Array | null>
-  exportWorkspaceZip(dir?: string): Promise<{ blob: Blob; files: number }>
+  exportWorkspaceZip(...dirs: string[]): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
   onEvent(listener: (event: ControlEvent) => void): () => void
-}
-/** The slice of upstream's `ctx.workspaces` (`@deepseek-ai/dsh-api-workspace-controller`) used here. */
-interface WorkspaceView { workspaceId: string; path: string; title: string }
-interface Workspaces {
-  list: { getSnapshot(): { items: readonly WorkspaceView[] }; subscribe(listener: () => void): () => void }
-  create(input: { path: string }): Promise<WorkspaceView>
 }
 
 const api = (): BrowserApi | undefined => (globalThis as { __DSH_BROWSER__?: BrowserApi }).__DSH_BROWSER__
@@ -80,7 +76,7 @@ const T = zh
       usage: (size: string) => `已用 ${size}`, notPersisted: '空间不足时可能被浏览器清理',
       import: '上传工作区', importDesc: '把 ZIP 压缩包解压为新的工作区。也可在文件面板中轻点文件夹旁的「…」或右键点击文件夹，上传文件到该目录。', importBtn: '上传',
       imported: (name: string) => `已创建工作区 ${name}`,
-      export: '导出工作区', exportDesc: '把一个工作区下载为 ZIP。也可在文件面板中轻点文件夹旁的「…」或右键点击文件夹，下载该目录。', exportBtn: '导出', noWorkspaces: '没有可导出的工作区',
+      export: '导出工作区', exportDesc: (name: string) => `将「${name}」中保存在浏览器里的所有文件夹下载为一个 ZIP 文件，不含挂载的本地文件夹。`, exportBtn: '导出', noWorkspace: '请先打开保存在浏览器中的工作区。',
       resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copied: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
@@ -125,7 +121,7 @@ const T = zh
       usage: (size: string) => `${size} used`, notPersisted: 'may be evicted when storage runs low',
       import: 'Upload workspace', importDesc: 'Unpack a ZIP archive into a new workspace. In Files, you can also tap … next to a folder or right-click it to upload files.', importBtn: 'Upload',
       imported: (name: string) => `Created workspace ${name}`,
-      export: 'Export workspace', exportDesc: 'Download a workspace as a ZIP archive. In Files, you can also tap … next to a folder or right-click it.', exportBtn: 'Export', noWorkspaces: 'No workspaces to export',
+      export: 'Export workspace', exportDesc: (name: string) => `Download all browser folders in “${name}” as one ZIP. Mounted folders are excluded.`, exportBtn: 'Export', noWorkspace: 'Open a browser workspace to export its files.',
       resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copied: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
@@ -171,7 +167,7 @@ const formatBytes = (n: number): string => n < 1024 ? `${String(n)} B` : n < 104
 const STORAGE_CHANGED = 'dsh-browser:storage-changed'
 
 /** Set in `apply`; rows only render after the plugin is applied. */
-let workspaces: Workspaces
+let workspaces: IWorkspaces
 const subscribeWorkspaces = (listener: () => void): () => void => workspaces.list.subscribe(listener)
 const workspaceSnapshot = () => workspaces.list.getSnapshot()
 
@@ -232,25 +228,31 @@ function ImportRow() {
   )
 }
 
-function ExportRow() {
-  const [open, setOpen] = useState(false)
+function ExportRow({ useSessions }: { useSessions: UseSessions }) {
   const { message, busy, run } = useAction()
-  const items = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot).items.filter(w => inBrowserStorage(w.path))
+  const sessionId = useSessions(({ byId }) => {
+    // Match the sidebar selection even when viewing a child session.
+    let session = Object.values(byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+    const seen = new Set<SessionId>()
+    while (session?.origin === 'subagent' || session?.origin === 'side') {
+      if (!session.parentId || seen.has(session.id)) return
+      seen.add(session.id)
+      session = byId[session.parentId]
+    }
+    return session?.id
+  })
+  const { items } = useSyncExternalStore(subscribeWorkspaces, workspaceSnapshot)
+  const environments = useSyncExternalStore(workspaces.environments.subscribe, workspaces.environments.getSnapshot)
+  const workspace = items.find(w => sessionId !== undefined && w.sessionIds.includes(sessionId))
+  const environment = environments.find(e => e.environmentId === workspace?.defaultEnvironmentId)
+  const dirs = environment?.resources.map(resource => resource.path) ?? []
+  const available = workspace && dirs.length > 0 && dirs.every(inBrowserStorage)
   return (
-    <Row heading={T.export} description={T.exportDesc} message={message}>
-      <Menu open={open} onClose={() => { setOpen(false) }} portal align="end"
-        items={items.length > 0
-          ? items.map(w => ({ id: w.workspaceId, label: w.title }))
-          : [{ id: '', label: T.noWorkspaces, disabled: true }]}
-        onSelect={(id) => {
-          setOpen(false)
-          const workspace = items.find(w => w.workspaceId === id)
-          if (workspace === undefined) return
-          run(async () => { downloadBlob((await api()!.exportWorkspaceZip(workspace.path)).blob, `${workspace.title}.zip`) })
-        }}
-        anchor={<Button variant="outline" disabled={busy} aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(!open) }}>
-          {busy ? T.working : T.exportBtn}
-        </Button>} />
+    <Row heading={T.export} description={available ? T.exportDesc(workspace.title) : T.noWorkspace} message={message}>
+      <Button variant="outline" disabled={busy || !available} onClick={() => {
+        if (!available) return
+        run(async () => { downloadBlob((await api()!.exportWorkspaceZip(...dirs)).blob, `${workspace.title}.zip`) })
+      }}>{busy ? T.working : T.exportBtn}</Button>
     </Row>
   )
 }
@@ -280,10 +282,6 @@ function BrowserDataRow({ last }: { last?: boolean }) {
         </>} />
     </Row>
   )
-}
-
-function DataRows() {
-  return <><ImportRow /><ExportRow /><BrowserDataRow last /></>
 }
 
 // ── Network → Internet egress ──────────────────────────────────────────
@@ -1015,7 +1013,10 @@ function HostsSection() {
 
 const dataItems = 'settings.general.group.data.item'
 
-function DataSection({ renderSlot }: { renderSlot(name: typeof dataItems, props: object): ReactNode }) {
+function DataSection({ renderSlot, useSessions }: {
+  renderSlot(name: typeof dataItems, props: object): ReactNode
+  useSessions: UseSessions
+}) {
   return (
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.data}</h2>
@@ -1025,7 +1026,11 @@ function DataSection({ renderSlot }: { renderSlot(name: typeof dataItems, props:
         }`}</style>
         {renderSlot(dataItems, {})}
       </Group>
-      <Group id="storage" label={T.storageGroup}><DataRows /></Group>
+      <Group id="storage" label={T.storageGroup}>
+        <ImportRow />
+        <ExportRow useSessions={useSessions} />
+        <BrowserDataRow last />
+      </Group>
     </div>
   )
 }
@@ -1440,7 +1445,7 @@ export function apply(ctx: Context): void {
 
   injectServices(['contextMenus', 'sessions', 'workspaces'], (localCtx) => {
     const { contextMenus, sessions } = localCtx as unknown as { contextMenus: ContextMenus; sessions: Sessions }
-    workspaces = (localCtx as unknown as { workspaces: Workspaces }).workspaces
+    workspaces = (localCtx as unknown as { workspaces: IWorkspaces }).workspaces
     const effect = (localCtx as unknown as { effect(fn: () => () => void, label: string): void }).effect.bind(localCtx)
     effect(() => contextMenus.register({
       id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
