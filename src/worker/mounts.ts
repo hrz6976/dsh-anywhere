@@ -1,4 +1,5 @@
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr } from 'unkernel/web'
+import type { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 
 export interface LocalMount {
   id: string
@@ -48,8 +49,15 @@ function attr(file?: File): FsAttr {
 export class LocalMounts implements Fs {
   private mounts = new Map<string, LocalMount>()
   private mutations = new Map<LocalMount, Promise<unknown>>()
+  private image?: MemoryVfs
   revision = 0
   onDenied?: (mount: LocalMount) => void
+
+  // Harness checks workspace roots with realpathSync and statSync. Mirror only empty directories.
+  mirrorRoots(image: MemoryVfs) {
+    this.image = image
+    for (const path of this.list()) image.seedDirectory(path)
+  }
 
   set(records: LocalMount[]) {
     const next = new Map<string, LocalMount>()
@@ -58,6 +66,10 @@ export class LocalMounts implements Fs {
       const current = this.mounts.get(m.alias)
       next.set(m.alias, current?.id === m.id ? current : m)
     }
+    for (const alias of this.mounts.keys()) {
+      if (!next.has(alias)) this.image?.rmSync('/mnt/' + alias, { recursive: true })
+    }
+    for (const alias of next.keys()) this.image?.seedDirectory('/mnt/' + alias)
     this.mounts = next
     this.revision++
   }

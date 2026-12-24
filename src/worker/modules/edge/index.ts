@@ -1,5 +1,5 @@
 import { IOS_APP, resolveDistrosUrl, type DistroManifest } from '../../../shared/protocol.ts'
-import { DSH_HOME, WORKSPACES, type OpfsVfs } from '../../opfs-vfs.ts'
+import { DSH_HOME, WORKSPACES, volume, type OpfsVfs } from '../../opfs-vfs.ts'
 import { reportAsset } from '../../vm/assets.ts'
 import { attachGuestNetwork } from '../../vm/network-host.ts'
 import { edgeMounts, EdgeStorage } from './storage.ts'
@@ -164,7 +164,7 @@ export function spawnEdge(command: EdgeLaunch['command'], args: string[], cwd: s
 }
 
 export function spawnPtc(args: string[], cwd: string, roots: Grant[]) {
-  return spawnEdge('ptc', args, cwd, {}, roots)
+  return spawnEdge('ptc', args, cwd, {}, roots.filter(({ path }) => volume(path)))
 }
 
 export const edgeKernel = {

@@ -245,8 +245,8 @@ function ExportRow({ useSessions }: { useSessions: UseSessions }) {
   const environments = useSyncExternalStore(workspaces.environments.subscribe, workspaces.environments.getSnapshot)
   const workspace = items.find(w => sessionId !== undefined && w.sessionIds.includes(sessionId))
   const environment = environments.find(e => e.environmentId === workspace?.defaultEnvironmentId)
-  const dirs = environment?.resources.map(resource => resource.path) ?? []
-  const available = workspace && dirs.length > 0 && dirs.every(inBrowserStorage)
+  const dirs = environment?.resources.map(resource => resource.path).filter(inBrowserStorage) ?? []
+  const available = workspace && dirs.length > 0
   return (
     <Row heading={T.export} description={available ? T.exportDesc(workspace.title) : T.noWorkspace} message={message}>
       <Button variant="outline" disabled={busy || !available} onClick={() => {

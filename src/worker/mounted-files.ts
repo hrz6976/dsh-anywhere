@@ -23,7 +23,7 @@ type Path = Parameters<typeof fs.promises.stat>[0]
 const local = (path: Path) => typeof path === 'string' ? mountedPath(path) : undefined
 
 // Only the asynchronous calls used by the Harness file tools reach user folders.
-// The synchronous image exposes the empty /mnt directory used by sandbox policy.
+// The synchronous image exposes only the mount directories used by sandbox policy.
 export const mountOperations = {
   async stat(path: Path, options?: VfsStatOptions) {
     const p = local(path)

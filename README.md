@@ -187,13 +187,13 @@ Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier ver
 
 #### Local folders
 
-In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental**. Open the **Session panel** or **Settings → Data** and select **+** beside **Local folders**. Each folder requests read and write access. Changes affect files on your computer directly.
+In a browser with a directory picker, enable **Local folders** under **Plugins → Experimental**. Select **+** beside **Local folders** in the **Session panel** to mount a folder and add it to the current workspace’s environment. To mount a folder without adding it to a workspace, use **Settings → Data**. Each folder requests read and write access. Changes affect files on your computer directly.
 
 All local workspaces share the paths listed under `/mnt`. **Workspace write** and **Full access** let the agent write to all mounted folders. **Read-only** sessions cannot write. Use Bash, the agent's file tools, Office, FFmpeg or ONNX. SSH and Edge.js have no access to these mounts.
 
-The agent receives the available mount paths on each local turn. Mounting or ejecting a folder leaves the saved workspace folder list unchanged. Workspace ZIPs exclude mounted folders.
+The agent receives the available mount paths on each local turn. Workspace ZIPs exclude mounted folders.
 
-The eject icon beside a folder removes the mapping and leaves your files in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
+The eject icon beside a folder removes the mapping and its entries from workspace environments. Your files stay in place. Disabling the plugin disconnects all folders and remembers them for next time. If the browser asks for permission again, choose **Restore access** and retry the failed operation.
 
 Use a workspace for tools that need POSIX rename, links, permission changes or frequent large writes. Browser mounts commit each Linux write separately. Avoid editing the same file in another application while a command is writing it.
 

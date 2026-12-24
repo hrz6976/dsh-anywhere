@@ -4,7 +4,7 @@ import { MemoryVfs } from '#dsh-runtime/storage/memory.ts'
 import { setVmAssetReporter } from '../../src/worker/vm/assets.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
 import { DSH_HOME, DSH_ROOT, OpfsVfs } from '../../src/worker/opfs-vfs.ts'
-import { configureEdge, edgeKernel } from '../../src/worker/modules/edge/index.ts'
+import { configureEdge, edgeKernel, spawnPtc } from '../../src/worker/modules/edge/index.ts'
 import { prepareProfilePnpm, restoreProfilePlugins, watchProfilePlugins } from '../../src/worker/modules/edge/plugins.ts'
 import { FakeOpfs } from './fixtures/fake-opfs.ts'
 
@@ -78,6 +78,18 @@ function mockEdge() {
   const exit = (worker: Worker, code = 0) => worker.onmessage!(new MessageEvent('message', { data: { type: 'exit', code } }))
   return { workers, lookup, exit }
 }
+
+it('keeps local folders in the workspace environment out of PTC mounts', async () => {
+  const { workers } = mockEdge()
+  const roots = [project, '/mnt', '/mnt/docs', '/tmp'].map(path => ({ path, writable: true }))
+  const proc = spawnPtc([], project, roots)
+  try {
+    expect(workers[0].postMessage).toHaveBeenCalledWith(expect.objectContaining({ mounts: ['/workspaces', '/tmp'] }))
+  } finally {
+    proc.kill('SIGKILL')
+    await proc.ended
+  }
+})
 
 describe('Edge profile plugins', () => {
   it('clears pending Edge.js download progress when the worker is killed', async () => {

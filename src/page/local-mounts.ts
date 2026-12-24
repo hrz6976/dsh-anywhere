@@ -105,15 +105,27 @@ export function createLocalMounts(ctrl: ControlClient) {
       })
       return stop
     },
-    add: () => run(async current => {
+    add: (onMount?: (path: string) => Promise<void>) => run(async current => {
       const handle = await (window as unknown as { showDirectoryPicker(o: typeof access): Promise<Directory> })
         .showDirectoryPicker(access)
       if (!current()) return
-      for (const m of state.folders) if (await handle.isSameEntry(m.handle)) return
-      const alias = aliasFor(handle.name, state.folders)
-      await save([...state.folders, { handle, alias, id: crypto.randomUUID() }], current)
+      let alias: string | undefined
+      for (const folder of state.folders) {
+        if (await handle.isSameEntry(folder.handle)) {
+          alias = folder.alias
+          break
+        }
+      }
+      if (!alias) {
+        alias = aliasFor(handle.name, state.folders)
+        await save([...state.folders, { handle, alias, id: crypto.randomUUID() }], current)
+      }
+      if (current()) await onMount?.('/mnt/' + alias)
     }),
-    remove: (id: string) => run(current => save(state.folders.filter(m => m.id !== id), current)),
+    remove: (folder: LocalMount, onUnmount: (path: string) => Promise<void>) => run(async current => {
+      await save(state.folders.filter(m => m.id !== folder.id), current)
+      if (current()) await onUnmount('/mnt/' + folder.alias)
+    }),
     dismiss() {
       cooldown = Date.now() + 15_000
       update({ prompt: undefined })

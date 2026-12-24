@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryVfs } from '../../vendor/deepseek-harness/packages/experimental/webworker-runtime/src/storage/memory.ts'
 import { createCompositeVfs } from '../../src/worker/composite-vfs.ts'
+import { LocalMounts } from '../../src/worker/mounts.ts'
 import { DSH_HOME, DSH_ROOT, HOST_TMP, OpfsVfs, USER_HOME } from '../../src/worker/opfs-vfs.ts'
 import { seedDefaultWorkspace } from '../../src/worker/workspace-ops.ts'
 import { mountReadOnlyVfs } from '../../src/worker/vm/vfs-9p.ts'
@@ -148,6 +149,25 @@ describe('OPFS filesystem', () => {
       await expect(restarted.promises.readFile('/workspaces/item', 'utf8')).resolves.toBe('workspace')
       await expect(restarted.promises.readFile(USER_HOME + '/.gitconfig', 'utf8')).resolves.toBe('[user]\nname = test\n')
     } finally { await restarted.close() }
+  })
+
+  it('exposes only active mount roots to synchronous workspace directory checks', async () => {
+    new FakeOpfs().install()
+    const disk = await OpfsVfs.open()
+    try {
+      const image = new MemoryVfs()
+      const vfs = createCompositeVfs(image, disk)
+      const mounts = new LocalMounts()
+      mounts.mirrorRoots(image)
+      mounts.set([{ alias: 'docs', id: '1', handle: {} as FileSystemDirectoryHandle }])
+      expect(vfs.realpathSync('/mnt/docs')).toBe('/mnt/docs')
+      expect(vfs.statSync('/mnt/docs').isDirectory()).toBe(true)
+      expect(vfs.readdirSync('/mnt/docs')).toEqual([])
+      expect(() => vfs.writeFileSync('/mnt/docs/test', 'text')).toThrow(expect.objectContaining({ code: 'EROFS' }))
+      mounts.set([])
+      expect(vfs.existsSync('/mnt/docs')).toBe(false)
+      expect(vfs.readdirSync('/mnt')).toEqual([])
+    } finally { await disk.close() }
   })
 
   it('serves the runtime image read-only over 9p including deferred lazy files', async () => {

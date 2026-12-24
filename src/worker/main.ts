@@ -325,6 +325,7 @@ function startHost(image: string, overlays: string[]): void {
         reportBoot('restore')
         setVmImage(imageVfs)
         const vfs = createCompositeVfs(imageVfs, disk)
+        localMounts.mirrorRoots(imageVfs)
         ;(globalThis as { process?: { cwd: () => string } }).process!.cwd = () => DEFAULT_WORKSPACE_DIR
         reportBoot('host')
         return vfs

@@ -2239,6 +2239,15 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   await add.click({ timeout: 6000 })
   await expect(section.getByText('报告 (2026)', { exact: true })).toBeVisible()
   await expect(section).not.toContainText('/mnt/')
+  await add.click() // Selecting the second folder again must not duplicate it.
+  await expect(add).toBeEnabled()
+  await expect(section.getByRole('alert')).toHaveCount(0)
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/mnt/报告-2026' },
+    { kind: 'dir', path: '/mnt/报告-2026-2' },
+  ])
+  await expect(page.locator('[data-session-panel-project] [data-folder-badge="count"]')).toHaveText('+2')
   const remove = section.getByRole('button', { name: '卸载 报告 2026', exact: true })
   await expect(remove).toHaveText('')
   await expect(remove.locator('svg')).toBeVisible()
@@ -2275,6 +2284,10 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   await page.reload()
   await page.locator('[data-composer-input]').waitFor()
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/mnt/报告-2026-2' },
+  ])
   expect(await page.evaluate(() => sessionStorage.getItem('queried'))).toBe('readwrite')
   expect(await page.evaluate(() => sessionStorage.getItem('requested'))).toBeNull()
   const show = page.locator('[data-session-panel-toggle]')
@@ -2289,6 +2302,18 @@ test('chrome-only: manage shared local folders in the session panel and remount 
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('')
   await setExperimentalPlugin(page, '本地文件夹', true)
   await expect.poll(async () => (await run('ls /mnt')).stdout.trim()).toBe('报告-2026-2')
+  await page.getByRole('treeitem', { name: /^Title/ }).first().click()
+  await openDataSettings(page)
+  expect(Object.keys(unzipSync(await downloadWorkspace(page, '默认')))).toEqual(['README.md'])
+  await page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: async () => (await navigator.storage.getDirectory()).getDirectoryHandle('shared', { create: true }) })
+  })
+  await page.getByRole('button', { name: '添加本地文件夹' }).click()
+  await expect(page.getByRole('button', { name: '卸载 shared' })).toBeEnabled()
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/mnt/报告-2026-2' },
+  ])
 })
 
 test('chrome-only: local mount tools share writes with sandboxed Bash and respect read-only sessions', async ({ page }) => {
@@ -2321,7 +2346,10 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   const request = page.waitForRequest(r => r.url().includes('/messages') && !!r.postData()?.includes('Use the local folder'))
   await send(page, 'Use the local folder')
   expect((await request).postData()).toContain('/mnt/tools')
-  expect(await defaultWorkspaceFolders(page)).toEqual([{ kind: 'dir', path: '/workspaces/default' }])
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/mnt/tools' },
+  ])
   await expect.poll(() => results.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   expect(results.filter(r => r.error)).toEqual([])
   expect(results.find(r => r.id === 'read')?.text).toContain('from Host')
@@ -2358,6 +2386,20 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await send(page, 'Check full access')
   await expect(page.getByText('Full access done', { exact: true }).first()).toBeVisible()
   expect(results.find(r => r.id === 'full')?.text).toContain('shared\nfull')
+  const show = page.locator('[data-session-panel-toggle]')
+  if (await show.getAttribute('aria-expanded') !== 'true') await show.click()
+  const project = page.locator('[data-session-panel-project]')
+  await expect(project).toContainText('second')
+  await expect(project.locator('[data-folder-badge]')).toHaveCount(0)
+  await page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: async () => (await navigator.storage.getDirectory()).getDirectoryHandle('extra', { create: true }) })
+  })
+  await page.getByRole('button', { name: '添加本地文件夹' }).click()
+  await expect(project.locator('[data-folder-badge="count"]')).toHaveText('+1')
+  expect(await defaultWorkspaceFolders(page)).toEqual([
+    { kind: 'dir', path: '/workspaces/default' },
+    { kind: 'dir', path: '/mnt/tools' },
+  ])
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
     '/workspaces/second/own.txt', new TextEncoder().encode('second'),
   ))
