@@ -218,3 +218,5 @@ export const OAUTH_CALLBACK_CHANNEL = 'dsh-browser-oauth-callback'
 export function isLoopbackHttpOrigin(origin: string): boolean {
   return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):[0-9]+$/i.test(origin)
 }
+
+export const BACKUP_ENTRY = 'dsh-backup-v1.enc'

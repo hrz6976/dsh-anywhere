@@ -57,13 +57,13 @@ async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url
   if (preset === 'standard') await selectStandard(page)
 }
 
-async function finishOnboarding(page: Page): Promise<void> {
+async function finishOnboarding(page: Page, key = 'sk-test-0000000000000000'): Promise<void> {
   const preview = page.getByRole('button', { name: '继续', exact: true })
   const addKey = page.getByRole('button', { name: '添加 API Key' })
   await preview.or(addKey).first().waitFor({ timeout: 60_000 })
   if (await preview.isVisible()) await preview.click()
   await addKey.click()
-  await page.getByPlaceholder('输入 API 密钥').fill('sk-test-0000000000000000')
+  await page.getByPlaceholder('输入 API 密钥').fill(key)
   await page.getByRole('button', { name: '保存并继续' }).click()
   await page.locator('[data-composer-input]').waitFor()
 }
@@ -986,6 +986,67 @@ test('workspace ZIP imports top-level projects and round-trips all workspaces wi
   expect(await workspaceFolders(page, 'docs-2')).toEqual(['/workspaces/projects-2/docs'])
   expect(await readText(page, '/workspaces/projects-2/docs/hello.txt')).toBe('hi')
   expect(await workspaceFolders(page, '默认-2')).toEqual(['/workspaces/projects-2/default'])
+})
+
+test('encrypted DSH backup restores the profile only after password confirmation', async ({ page, browserName }) => {
+  test.setTimeout(130_000)
+  const password = 'disposable backup password'
+  const openStorage = async () => {
+    if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
+    await openDataSettings(page)
+  }
+  const marker = '/workspaces/default/backup-marker.txt'
+  if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'saved response' }]])
+  await onboard(page, 'chat')
+  if (browserName === 'chromium') {
+    await send(page, 'saved question')
+    await expect(page.getByText('saved response', { exact: true }).first()).toBeVisible()
+    await expect(page.getByRole('treeitem', { name: /^Title/ })).toBeVisible()
+  }
+  await page.evaluate(path => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.writeFile(
+    path, new TextEncoder().encode('saved file'),
+  ), marker)
+  await openStorage()
+  await page.getByRole('button', { name: '备份', exact: true }).click()
+  const backup = page.getByRole('dialog', { name: '备份 DSH 数据' })
+  await backup.getByLabel('备份密码').fill(password)
+  const save = backup.getByRole('button', { name: '下载加密备份' })
+  await expect(save).toBeDisabled()
+  await backup.getByLabel('确认密码').fill(password)
+  const download = page.waitForEvent('download')
+  await save.click()
+  const file = await download
+  const buffer = readFileSync(await file.path())
+  expect(Object.keys(unzipSync(buffer))).toEqual(['dsh-backup-v1.enc'])
+  await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.resetStorage())
+  await page.reload()
+  await finishOnboarding(page, 'sk-test-1111111111111111')
+  await openStorage()
+  if (browserName === 'chromium') {
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: '恢复', exact: true }).click()
+    await (await chooser).setFiles({ name: file.suggestedFilename(), mimeType: 'application/zip', buffer })
+  } else await uploadArchive(page, file.suggestedFilename(), buffer)
+  const restore = page.getByRole('dialog', { name: '恢复 DSH 数据' })
+  const replace = restore.getByRole('button', { name: '替换并重新加载' })
+  await restore.getByLabel('备份密码').fill('wrong password')
+  await replace.click()
+  await expect(restore.getByRole('alert')).toContainText('密码错误')
+  expect(await readText(page, marker)).toBeNull()
+  const hasKey = (key: string) => page.evaluate(async text => {
+    const bytes = await (window as unknown as BrowserApiWindow).__DSH_BROWSER__.readFile('/root/.dsh/.credentials.yaml')
+    return bytes !== null && new TextDecoder().decode(bytes).includes(text)
+  }, key)
+  expect(await hasKey('sk-test-1111111111111111')).toBe(true)
+  await restore.getByLabel('备份密码').fill(password)
+  await Promise.all([page.waitForEvent('domcontentloaded'), replace.click()])
+  await page.locator('[data-composer-input]').waitFor()
+  expect(await readText(page, marker)).toBe('saved file')
+  expect(await hasKey('sk-test-0000000000000000')).toBe(true)
+  if (browserName === 'chromium') {
+    await page.getByRole('treeitem', { name: /^Title/ }).click()
+    await expect(page.getByText('saved response', { exact: true }).first()).toBeVisible()
+  }
 })
 
 async function defaultWorkspaceFolders(page: Page) {

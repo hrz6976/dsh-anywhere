@@ -11,6 +11,7 @@ import { isSshWorkspace, sshRoot } from '../shared/ssh-workspace.ts'
  */
 import '../shared/polyfills.ts'
 import { configureEdge } from './modules/edge/index.ts'
+import { createBackup, restoreBackup } from './state-backup.ts'
 import { restoreProfilePlugins, watchProfilePlugins } from './modules/edge/plugins.ts'
 import { localMounts, type LocalMount } from './mounts.ts'
 import { attachSshTools } from './ssh-tool.ts'
@@ -168,6 +169,13 @@ async function handleControl(req: ControlRequest): Promise<unknown> {
       return { flushed: true, backend: disk.backend }
     case 'storageStatus':
       return { backend: disk.backend, usage: disk.usage() }
+    case 'createBackup':
+      await syncLinuxVmIfRunning()
+      return await createBackup(disk, (req.payload as { password: string }).password)
+    case 'restoreBackup': {
+      const { archive, password } = req.payload as { archive: Blob; password: string }
+      return await restoreBackup(disk, archive, password)
+    }
     case 'setLocalMounts':
       localMounts.set(req.payload as LocalMount[])
       return

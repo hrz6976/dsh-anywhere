@@ -178,13 +178,21 @@ If any session in this tab is running or waiting for input, **Reload now** asks 
 Open **Settings → General → Version and updates** to see the current build, check again, or load a deferred update. If an update fails to install, the previous offline app stays available.
 
 ### 4. Import, Export & Manage Workspaces
-Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier versions cannot open the upgraded records. If you plan to switch back to 0.3, try 0.4 in a separate browser profile. ZIP exports contain files only.
+Harness 0.4 upgrades saved workspaces and schedules on first launch. Earlier versions cannot open the upgraded records. If you plan to switch back to 0.3, try 0.4 in a separate browser profile.
 
 - **Chat data** — Open **Settings → Data → Data management** to control Session Log uploads or import DeepSeek chats.
 - **Workspace folders** — Choose **Edit workspace → Add folder** from the workspace menu. New sessions start in the main folder.
 - In **Settings → Data → Workspaces and storage**, use **Export** for the current workspace or **Export all** for every workspace with browser folders. A single-folder export is a plain ZIP. Multi-folder and all-workspace exports include `.dsh-workspaces.json` to preserve workspace names, folder order and shared folders.
 - **Upload workspace** creates fresh copies without replacing existing workspaces. For an ordinary ZIP with several top-level folders, choose one workspace per folder, a single workspace with multiple folders, or one project directory. ZIPs containing files at the top level open as one project.
 - **Per-Folder Transfer**: In **Files**, tap **…** next to a folder or right-click it to upload files directly into it or download it as a `.zip`.
+
+#### Back up or restore DSH data
+
+Choose **Settings → Data → Workspaces and storage → Back up**. Finish active tasks first. Use a unique password of at least 12 characters and keep it somewhere safe. The app cannot recover it. Workspace exports are ordinary ZIP files and may contain private project files. Use **Back up** to encrypt both filenames and contents.
+
+The backup ZIP contains the persistent browser filesystem under `/workspaces` and `/root`, including the DSH profile, conversations, attachments, settings, installed plugins and saved DSH credentials. Mounted files and permissions, SSH host records, private network identities, browser preferences outside these folders and the Linux system disk stay on the device. Reconnect those resources as needed.
+
+Choose **Restore** and select your backup ZIP. Enter its password and confirm **Replace and reload**. This replaces the local DSH profile and files and interrupts active tasks. Back up the current profile first. Only restore your own trusted backups because they can contain executable plugins and scheduled tasks. Large backups need enough memory for the archive and space for a second copy of the files during restore.
 
 #### Local folders
 

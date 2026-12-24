@@ -64,6 +64,8 @@ interface BrowserApi {
   }
   resetStorage(): Promise<unknown>
   flush(): Promise<unknown>
+  createBackup(password: string): Promise<Blob>
+  restoreBackup(archive: Blob, password: string): Promise<void>
   exportWorkspaceZip(...dirs: string[]): Promise<{ blob: Blob; files: number }>
   importIntoWorkspace(files: readonly File[], dir?: string): Promise<{ imported: number; skipped: number }>
   deliverCallback(href: string): Promise<void>
@@ -82,7 +84,7 @@ const T = zh
       import: '上传工作区', importDesc: '从 ZIP 创建一个或多个工作区，保留原有工作区。', importBtn: '上传',
       imported: (name: string) => `已创建工作区 ${name}`,
       export: '导出工作区', exportDesc: (name: string) => `将「${name}」或全部工作区的浏览器文件夹下载为 ZIP。不含挂载目录和会话。`, exportBtn: '导出', noWorkspace: '请先打开保存在浏览器中的工作区。',
-      resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先导出工作区。', cancel: '取消', confirmReset: '清空并重新加载',
+      resetTitle: '清空浏览器数据？', resetBody: '此操作无法撤销。建议先备份 DSH 数据。', cancel: '取消', confirmReset: '清空并重新加载',
       finishTitle: '完成 DeepSeek 登录', finishBody: '点击下方“打开 DeepSeek 登录页”（或复制链接到 Safari 打开）并完成授权；跳转到一个无法打开的 127.0.0.1:… 页面后，复制地址栏链接粘贴到下面（有无 http:// 均可）。',
       openSignIn: '打开 DeepSeek 登录页', copySignIn: '复制登录链接', copied: '已复制', pasteCallback: '粘贴', preparingSignIn: '正在准备登录链接…',
       finish: '完成登录', close: '关闭', working: '处理中…',
@@ -127,7 +129,7 @@ const T = zh
       import: 'Upload workspace', importDesc: 'Create one or more workspaces from a ZIP. Existing workspaces are kept.', importBtn: 'Upload',
       imported: (name: string) => `Created workspace ${name}`,
       export: 'Export workspace', exportDesc: (name: string) => `Download browser folders in “${name}” or all workspaces as a ZIP. Excludes mounts and sessions.`, exportBtn: 'Export', noWorkspace: 'Open a browser workspace to export its files.',
-      resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Consider exporting the workspace first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
+      resetTitle: 'Clear browser data?', resetBody: 'This cannot be undone. Back up your DSH data first.', cancel: 'Cancel', confirmReset: 'Clear and reload',
       finishTitle: 'Finish DeepSeek sign-in', finishBody: 'Tap “Open DeepSeek sign-in” (or copy the link into Safari) and approve; when it lands on an unreachable 127.0.0.1:… page, copy the address bar URL and paste it below (with or without http://).',
       openSignIn: 'Open DeepSeek sign-in', copySignIn: 'Copy sign-in link', copied: 'Copied', pasteCallback: 'Paste', preparingSignIn: 'Preparing sign-in link…',
       finish: 'Finish sign-in', close: 'Close', working: 'Working…',
@@ -234,7 +236,7 @@ async function importArchive(archive: WorkspaceArchive, groups?: WorkspaceGroup[
   return T.imported(names.join(zh ? '、' : ', '))
 }
 
-function ImportRow() {
+function ImportRow({ restore }: { restore(file: File): void }) {
   const { message, busy, run } = useAction()
   const [pending, setPending] = useState<WorkspaceArchive>()
   const choose = (groups?: WorkspaceGroup[]) => {
@@ -250,6 +252,7 @@ function ImportRow() {
           if (!zip) return
           try {
             const archive = await api()!.readWorkspaceArchive(zip)
+            if (archive.backup) return restore(zip)
             if (!archive.groups && archive.roots.length > 1) return setPending(archive)
             return await importArchive(archive, archive.groups)
           } catch (error) {
@@ -311,6 +314,52 @@ function ExportRow({ useSessions }: { useSessions: UseSessions }) {
       }}>{zh ? '导出全部' : 'Export all'}</Button>
     </Row>
   )
+}
+
+function BackupDialog({ backup, close }: { backup: File | 'create'; close(): void }) {
+  const [password, setPassword] = useState('')
+  const [repeat, setRepeat] = useState('')
+  const { message, busy, run } = useAction()
+  const create = backup === 'create'
+  const passwordLabel = zh ? '备份密码' : 'Backup password'
+  const mismatch = create && repeat.length > 0 && password !== repeat
+  const submit = () => run(async () => {
+    if (backup === 'create') {
+      const blob = await api()!.createBackup(password)
+      downloadBlob(blob, 'dsh-backup-' + new Date().toISOString().slice(0, 10) + '.zip')
+      close()
+    } else {
+      await api()!.restoreBackup(backup, password)
+      location.reload()
+    }
+  })
+  const explanation = create
+    ? zh ? '备份包含已保存的密钥和会话。请使用至少 12 个字符的独立密码并妥善保管。忘记密码将无法恢复。'
+      : 'This backup includes saved keys and conversations. Choose a unique password of at least 12 characters. You’ll need it to restore the backup.'
+    : zh ? '仅恢复自己创建的备份。此操作将替换此浏览器中的工作区、会话、设置、插件和 DSH 凭据，结束当前任务并重新加载。建议先备份当前数据。'
+      : 'Only restore a backup you created. This replaces browser workspaces, sessions, settings, plugins and DSH credentials, interrupts active tasks and reloads the app. Back up your current data first.'
+  return <Modal open title={create ? (zh ? '备份 DSH 数据' : 'Back up DSH data') : (zh ? '恢复 DSH 数据' : 'Restore DSH data')}
+    tone={create ? undefined : 'warning'} description={explanation} closeLabel={T.close} onClose={() => { if (!busy) close() }}
+    footer={<>
+      <Button variant="outline" disabled={busy} onClick={close}>{T.cancel}</Button>
+      <Button variant="primary" disabled={busy || !password || (create && (password.length < 12 || password !== repeat))} onClick={submit}>
+        {busy ? T.working : create ? (zh ? '下载加密备份' : 'Download encrypted backup') : (zh ? '替换并重新加载' : 'Replace and reload')}
+      </Button>
+    </>}>
+    <div style={{ display: 'grid', gap: 12 }}>
+      {!create && <div style={{ ...desc, overflowWrap: 'anywhere' }}>{backup.name}</div>}
+      <label style={field}>{passwordLabel}
+        <Input data-modal-autofocus type="password" autoComplete={create ? 'new-password' : 'off'}
+          value={password} onChange={e => setPassword(e.currentTarget.value)} disabled={busy} />
+      </label>
+      {create && <label style={field}>{zh ? '确认密码' : 'Confirm password'}
+        <Input type="password" autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.currentTarget.value)} disabled={busy} />
+      </label>}
+      {mismatch && <div style={note(true)}>{zh ? '两次密码不一致' : 'Passwords do not match'}</div>}
+      {message && <div role="alert" style={note(true)}>{zh && message.text === 'Incorrect password or damaged backup'
+        ? '密码错误或备份已损坏' : message.text}</div>}
+    </div>
+  </Modal>
 }
 
 function BrowserDataRow({ last }: { last?: boolean }) {
@@ -1073,6 +1122,7 @@ function DataSection({ renderSlot, useSessions }: {
   renderSlot(name: typeof dataItems, props: object): ReactNode
   useSessions: UseSessions
 }) {
+  const [backup, setBackup] = useState<File | 'create'>()
   return (
     <div style={pageStyle}>
       <h2 style={pageTitle}>{T.data}</h2>
@@ -1083,8 +1133,17 @@ function DataSection({ renderSlot, useSessions }: {
         {renderSlot(dataItems, {})}
       </Group>
       <Group id="storage" label={T.storageGroup}>
-        <ImportRow />
+        <ImportRow restore={setBackup} />
         <ExportRow useSessions={useSessions} />
+        <Row heading={zh ? 'DSH 数据备份' : 'DSH backup'}
+          description={zh ? '加密保存浏览器工作区、会话、设置与 DSH 凭据。不含挂载的本地文件夹、SSH 主机或 Linux 系统。'
+            : 'Encrypt browser workspaces, sessions, settings and DSH credentials. Excludes mounted folders, SSH hosts and the Linux system.'}>
+          <Button variant="outline" onClick={() => setBackup('create')}>{zh ? '备份' : 'Back up'}</Button>
+          <Button variant="outline" onClick={() => {
+            void pickFiles({ accept: '.zip,application/zip' }).then(([file]) => setBackup(file))
+          }}>{zh ? '恢复' : 'Restore'}</Button>
+        </Row>
+        {backup && <BackupDialog backup={backup} close={() => setBackup(undefined)} />}
         <BrowserDataRow last />
       </Group>
     </div>

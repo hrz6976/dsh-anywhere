@@ -59,6 +59,8 @@ export function createBrowserApi(ctrl: ControlClient) {
     flush: () => ctrl.call<{ flushed: boolean; backend: string }>('flush'),
     storageStatus: () => ctrl.call<StorageStatus>('storageStatus'),
     resetStorage: () => ctrl.call<{ reset: boolean; backend: string }>('resetStorage'),
+    createBackup: (password: string) => ctrl.call<Blob>('createBackup', { password }),
+    restoreBackup: (archive: Blob, password: string) => ctrl.call<void>('restoreBackup', { archive, password }),
     writeFile: (path: string, bytes: Uint8Array, mode?: number) => ctrl.call<{ path: string; size: number }>('writeFile', { path, bytes, mode }),
     readFile: (path: string) => ctrl.call<Uint8Array | null>('readFile', { path }),
     /** Files under `dir` (default `/workspaces/default`), paths relative to it. */

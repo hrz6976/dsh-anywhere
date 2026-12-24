@@ -72,7 +72,7 @@ interface LinkNode extends Metadata {
 }
 
 type Node = Directory | FileNode | LinkNode
-type SavedNode = Metadata & { paths: string[]; size?: number; target?: string }
+export type SavedNode = Metadata & { paths: string[]; size?: number; target?: string }
 interface Manifest {
   sequence: number
   nodes: SavedNode[]
@@ -865,6 +865,59 @@ export class OpfsVfs implements Vfs {
     this.timer = setTimeout(() => { this.timer = undefined; void this.flush().catch(this.onError) }, delay)
   }
 
+  private async writeStoredFile(dir: FileSystemDirectoryHandle, name: string, bytes: Uint8Array): Promise<void> {
+    const handle = await openSyncHandle(await dir.getFileHandle(name, { create: true }))
+    try {
+      handle.truncate(0)
+      this.writeAll(handle, 0, bytes)
+      handle.flush()
+    } finally { handle.close() }
+  }
+
+  private async writeManifest(manifest: Manifest): Promise<void> {
+    const data = JSON.stringify(manifest)
+    const bytes = encoder.encode(JSON.stringify({ hash: checksum(encoder.encode(data)), data }))
+    await this.writeStoredFile(this.root, SLOTS[manifest.sequence % 2], bytes)
+  }
+
+  async exportSnapshot() {
+    await this.flush()
+    const revision = this.revision
+    const nodes = this.snapshot()
+    const files: Record<string, Uint8Array> = {}
+    for (const node of nodes) {
+      if (node.size !== undefined) files[node.ino] = await this.promises.readFile(node.paths[0]) as Uint8Array
+    }
+    if (revision !== this.revision) throw new Error('Files changed during backup. Wait for active tasks to finish and try again.')
+    return { nodes, files }
+  }
+
+  /** Write fresh blobs, then publish the next manifest in one step. The caller reloads on success. */
+  async replaceSnapshot(snapshot: SavedNode[], files: Record<string, Uint8Array>): Promise<void> {
+    const nodes: SavedNode[] = []
+    try {
+      for (const entry of snapshot) {
+        const node = { ...entry, ino: this.nextIno++ }
+        nodes.push(node)
+        if (entry.size !== undefined) await this.writeStoredFile(this.blobs, String(node.ino), files[entry.ino])
+      }
+      await this.flush()
+      if (this.disposed || this.flushing) fail('EBUSY', STORE)
+      // Prevent an unload flush of the old in-memory tree from overwriting the restored one.
+      this.disposed = true
+      try {
+        await this.writeManifest({ sequence: this.sequence + 1, nodes })
+      } catch (error) {
+        this.disposed = false
+        this.schedule()
+        throw error
+      }
+    } catch (error) {
+      for (const node of nodes) if (node.size !== undefined) await remove(this.blobs, String(node.ino))
+      throw error
+    }
+  }
+
   private async commit(): Promise<void> {
     while (this.committed !== this.revision || this.changed.size) {
       for (const node of this.changed) {
@@ -883,14 +936,7 @@ export class OpfsVfs implements Vfs {
       const revision = this.revision
       const manifest = { sequence: this.sequence + 1, nodes: this.snapshot() }
       const slot = manifest.sequence % 2
-      const data = JSON.stringify(manifest)
-      const bytes = encoder.encode(JSON.stringify({ hash: checksum(encoder.encode(data)), data }))
-      const handle = await openSyncHandle(await this.root.getFileHandle(SLOTS[slot], { create: true }))
-      try {
-        handle.truncate(0)
-        this.writeAll(handle, 0, bytes)
-        handle.flush()
-      } finally { handle.close() }
+      await this.writeManifest(manifest)
       this.saved[slot] = new Set(manifest.nodes.filter(node => node.size !== undefined).map(node => node.ino))
       this.sequence = manifest.sequence
       this.committed = revision

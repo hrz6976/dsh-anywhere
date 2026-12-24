@@ -1,6 +1,6 @@
 /** ZIP packing for workspace import/export (page side; the Worker only moves raw files). */
 import { unzipSync, zipSync } from 'fflate'
-import type { WorkspaceFile } from '../shared/protocol.ts'
+import { BACKUP_ENTRY, type WorkspaceFile } from '../shared/protocol.ts'
 
 const MANIFEST = '.dsh-workspaces.json'
 export interface WorkspaceGroup {
@@ -73,7 +73,7 @@ export async function readWorkspaceArchive(zip: File) {
     ) || new Set(value.flatMap(group => group.folders)).size !== roots.length) throw new Error('Invalid workspace ZIP')
     groups = value
   }
-  return { name, files, roots, groups }
+  return { name, files, roots, groups, backup: files.length === 1 && files[0].path === BACKUP_ENTRY }
 }
 
 export function extractZipEntries(zipBytes: Uint8Array): WorkspaceFile[] {
