@@ -1576,10 +1576,10 @@ index 32ebdbfbe6..43e2be06c7 100644
      },
    }
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-index 60230e2651..e5fe14fa7d 100644
+index 60230e2651..84f60794a2 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
 +++ b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/events.ts
-@@ -150,7 +150,26 @@ export const __esModule = true
+@@ -150,7 +150,33 @@ export const __esModule = true
   * statics (`once`, `on`, `getEventListeners`, `errorMonitor`) that no worker
   * caller registers through.
   */
@@ -1604,10 +1604,17 @@ index 60230e2651..e5fe14fa7d 100644
 +    signal?.addEventListener('abort', aborted, { once: true })
 +  })
 +}
++
++/** Register a one-shot cancellation callback for a disposable lookup. */
++export function addAbortListener(signal: AbortSignal, listener: (event: Event) => void): Disposable {
++  if (signal.aborted) queueMicrotask(() => listener(new Event('abort')))
++  else signal.addEventListener('abort', listener, { once: true })
++  return { [Symbol.dispose]() { signal.removeEventListener('abort', listener) } }
++}
  
  /** CommonJS default export: the members `require()` hands a caller of this module. */
 -export default { EventEmitter } satisfies NodeFace
-+export default { EventEmitter, once } satisfies NodeFace
++export default { EventEmitter, once, addAbortListener } satisfies NodeFace
 diff --git a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts b/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts
 index 1bf8ed270b..3218959590 100644
 --- a/packages/experimental/webworker-runtime/src/node/builtin_modules/implemented/fs.ts

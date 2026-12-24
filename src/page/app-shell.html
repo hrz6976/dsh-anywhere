@@ -11,4 +11,8 @@
   @media (max-width:767px) { body:has([data-shortcut-modal=settings][aria-modal=true]) #status-edge { background-color:var(--dsw-alias-bg-layer-2) } }
   /* The shell never scrolls the document by touch: no rubber band exposing the page edge, no grey tap flash. */
   html { overscroll-behavior:none; -webkit-tap-highlight-color:transparent }
+  /* Before CSS position-area, the fixed model menu opens below the viewport. */
+  @supports not (position-area: top span-left) {
+    body [data-model-menu] { inset:0; margin:auto }
+  }
 </style>

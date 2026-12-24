@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from './browser-fixture.ts'
+import { mockModel } from './mock-model.ts'
 import { experimentalPluginToggle, setExperimentalPlugin } from './plugins.ts'
 import { buildBinaryOnnxModel } from './onnx-fixture.ts'
 
@@ -45,51 +46,6 @@ interface BrowserApiWindow {
     readFile(path: string): Promise<Uint8Array | null>
     importFiles(files: Array<{ path: string; bytes: Uint8Array }>): Promise<{ imported: number; skipped: number }>
   }
-}
-
-interface ToolResult { id: string; error: boolean; text: string }
-
-// ── scripted Anthropic Messages SSE mock ─────────────────────────────────────
-type MockBlock =
-  | { type: 'text'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-
-function sse(blocks: MockBlock[], n: number): string {
-  const ev = (type: string, data: Record<string, unknown>) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`
-  let body = ev('message_start', { message: { id: `m${String(n)}`, type: 'message', role: 'assistant', model: 'deepseek-v4-flash', content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 0 } } })
-  blocks.forEach((b, index) => {
-    const start = b.type === 'text' ? { type: 'text', text: '' } : { type: 'tool_use', id: b.id, name: b.name, input: {} }
-    body += ev('content_block_start', { index, content_block: start })
-    body += ev('content_block_delta', { index, delta: b.type === 'text' ? { type: 'text_delta', text: b.text } : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } })
-    body += ev('content_block_stop', { index })
-  })
-  body += ev('message_delta', { delta: { stop_reason: blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 4 } })
-  return body + ev('message_stop', {})
-}
-
-async function mockModel(page: Page, script: MockBlock[][], tools?: string[][]): Promise<ToolResult[]> {
-  const toolResults: ToolResult[] = []
-  let n = 0
-  await page.route('https://api.deepseek.com/**', async (route) => {
-    const url = route.request().url()
-    if (url.endsWith('/models')) return route.fulfill({ json: { object: 'list', data: [{ id: 'deepseek-v4-flash', object: 'model', owned_by: 'deepseek' }] } })
-    if (!url.includes('/messages')) return route.fulfill({ json: {} })
-    const req = JSON.parse(route.request().postData() ?? '{}') as {
-      tools?: { name: string }[]
-      messages?: Array<{ content?: Array<{ type: string; tool_use_id?: string; is_error?: boolean; content?: Array<{ text: string }> }> }>
-    }
-    if (!req.tools?.length) return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse([{ type: 'text', text: 'Title' }], 0) })
-    tools?.push(req.tools.map(tool => tool.name))
-    for (const part of req.messages?.at(-1)?.content ?? []) {
-      if (part.type === 'tool_result') {
-        toolResults.push({ id: part.tool_use_id ?? '', error: part.is_error === true, text: part.content?.map(c => c.text).join('') ?? '' })
-      }
-    }
-    const step = script[Math.min(n, script.length - 1)]!
-    n += 1
-    return route.fulfill({ headers: { 'content-type': 'text/event-stream' }, body: sse(step, n) })
-  })
-  return toolResults
 }
 
 async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url = '/'): Promise<void> {
@@ -1228,6 +1184,22 @@ test.describe('chrome-only', () => {
     await expect(linux).toContainText('按需下载')
     await expect(linux.getByRole('switch')).toHaveCount(0)
     expect(optional).toEqual([])
+  })
+
+  test('Chat uses the selected model and generates a title with the auxiliary model', async ({ page }) => {
+    await mockModel(page, [[{ type: 'text', text: 'model-answer' }]])
+    await onboard(page, 'chat')
+    await page.getByRole('button', { name: /选择模型，当前/ }).click()
+    await page.getByRole('menuitem', { name: /^模型 / }).click()
+    await page.getByText('deepseek-v4-pro', { exact: true }).click()
+    await page.keyboard.press('Escape')
+    const main = page.waitForRequest(req => req.url().includes('/messages') && req.postDataJSON()?.tools?.length > 0)
+    const title = page.waitForRequest(req => req.url().includes('/messages') && !req.postDataJSON()?.tools?.length)
+    await send(page, 'Check selected model')
+    await expect(page.getByText('model-answer', { exact: true }).first()).toBeVisible()
+    expect((await main).postDataJSON().model).toBe('deepseek-v4-pro')
+    expect((await title).postDataJSON().model).toBe('deepseek-flash')
+    await expect(page.getByRole('treeitem', { name: /^Title/ }).first()).toBeVisible()
   })
 
   test('a started Chat has no Agent task shortcut and a new session still offers Standard', async ({ page }) => {
