@@ -107,10 +107,10 @@ index 68a2ccd7ee..9be5a2b3ad 100644
      let settled = false
      const settle = (finish: () => void): void => {
 diff --git a/packages/bundle/web-app/cordis.patch.yml b/packages/bundle/web-app/cordis.patch.yml
-index d39ec79d9e..de695ce109 100644
+index 799d1fb21f..29e7b1e1d4 100644
 --- a/packages/bundle/web-app/cordis.patch.yml
 +++ b/packages/bundle/web-app/cordis.patch.yml
-@@ -699,10 +699,17 @@
+@@ -707,10 +707,17 @@
  - id: tool-web
    disabled: true
  
@@ -185,10 +185,10 @@ index 614387cfd7..a9801474ea 100644
    return parsed.hostname === '' ? undefined : parsed.hostname.toLowerCase()
  }
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index 51cd5ef180..4a9bc540d3 100644
+index 51bd13862d..14080ede1e 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
-@@ -113,10 +113,12 @@ function hostPathBridge(): HostPathBridge | undefined {
+@@ -114,10 +114,12 @@ function hostPathBridge(): HostPathBridge | undefined {
  }
  
  interface WorkspaceNavigation {
@@ -201,7 +201,7 @@ index 51cd5ef180..4a9bc540d3 100644
    ): Promise<void>
  }
  
-@@ -334,7 +336,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
+@@ -323,7 +325,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
    })
  
    const shellInjected: ConversationShellInjected = {
@@ -210,7 +210,7 @@ index 51cd5ef180..4a9bc540d3 100644
    }
  
    const registerConversationRoot = () => slots.register({
-@@ -374,6 +376,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
+@@ -363,6 +365,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
      },
      inject: (sessionId: SessionId | undefined): ConversationInjected => ({
        hooks: {
@@ -219,10 +219,10 @@ index 51cd5ef180..4a9bc540d3 100644
          workspaceMark,
        },
 diff --git a/packages/client/ui-conversation/src/client/contract/slots.ts b/packages/client/ui-conversation/src/client/contract/slots.ts
-index fed813ee47..654058d204 100644
+index 40258300d9..ff2f9067fb 100644
 --- a/packages/client/ui-conversation/src/client/contract/slots.ts
 +++ b/packages/client/ui-conversation/src/client/contract/slots.ts
-@@ -528,7 +528,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
+@@ -540,7 +540,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
   * Session shown before, and calls `adopt` with it in the same step. A pick the owner no longer wants resolves
   * without calling `adopt`; a pick that failed rejects, and the owner reports the failure.
   */
@@ -231,7 +231,7 @@ index fed813ee47..654058d204 100644
  
  /** Business callbacks injected into the main Conversation shell. */
  export interface ConversationShellInjected {
-@@ -546,6 +546,8 @@ export interface ConversationInjected {
+@@ -558,6 +558,8 @@ export interface ConversationInjected {
    hooks: {
      /** Session-addressed composer block source, or the stable absent source. */
      composerBlock: ObservableSnapshot<ComposerBlock | undefined>
@@ -327,7 +327,7 @@ index d2941356a5..3b0f2d8a3c 100644
        </div>
        {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
-index ffe986d257..7aa8ec69cc 100644
+index bea761a6e3..cbfa9c4ce0 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 @@ -42,10 +42,13 @@ export const InputBar = memo(function InputBar({
@@ -345,7 +345,7 @@ index ffe986d257..7aa8ec69cc 100644
    const input = useInput(s => s)
    const notice = useNotices(s => s)
    const busyEnter = useBusyEnter(s => s)
-@@ -530,8 +533,8 @@ export const InputBar = memo(function InputBar({
+@@ -534,8 +537,8 @@ export const InputBar = memo(function InputBar({
                onChange={onPickFiles}
              />
              <div className={css.modes}>
@@ -410,10 +410,10 @@ index 4796759fef..304cce793f 100644
      expect(b.view.getByText('one')).toBeTruthy()
    })
 diff --git a/packages/client/ui-deliverables/src/client/Deliverables.tsx b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-index 02b66e5c5e..79cf9bc276 100644
+index ef38f7caba..0ec4d437bc 100644
 --- a/packages/client/ui-deliverables/src/client/Deliverables.tsx
 +++ b/packages/client/ui-deliverables/src/client/Deliverables.tsx
-@@ -130,7 +130,6 @@ export function Deliverables({
+@@ -136,7 +136,6 @@ export function Deliverables({
          <span>{t('presented.hostError')}</span>
          <Button size="sm" onClick={retryPresentedHost}>{t('presented.retry')}</Button>
        </div>}
@@ -540,10 +540,10 @@ index 6e99e6f910..c074e06cdd 100644
   * LG breakpoint); a manual toggle below it re-expands over the squeezed center
   * (stores.ts narrowExpanded). */
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 5f1409985e..38ac6f7b18 100644
+index 42e0dd8af6..1e1358fb99 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
 +++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-@@ -81,12 +81,13 @@ export function registerContextMenus(
+@@ -91,12 +91,13 @@ export function registerContextMenus(
        await directories.load()
        signal.throwIfAborted()
        const manager = directories.apps.getSnapshot()?.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
@@ -560,36 +560,26 @@ index 5f1409985e..38ac6f7b18 100644
      },
    }), 'open-in-app: Workspace context menu')
    ctx.effect(() => ctx.contextMenus.register({
-@@ -97,8 +98,8 @@ export function registerContextMenus(
-       const absolutePath = resolveWorkspacePath(cwd, path)
+@@ -107,8 +108,8 @@ export function registerContextMenus(
+       const absolutePath = requestedPath(sessionId, hostId, path)
        signal.throwIfAborted()
        return [
--        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: paths.desktop.getSnapshot() !== true,
--          run: () => open(absolutePath, 'reveal') },
-+        ...paths.desktop.getSnapshot() === true ? [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
-+          run: () => open(absolutePath, 'reveal') }] : [],
+-        ...isLocal ? [{
+-          id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: paths.desktop.getSnapshot() !== true,
++        ...isLocal && paths.desktop.getSnapshot() === true ? [{
++          id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
+           run: () => open(absolutePath, 'reveal'),
+         }] : [],
          { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
-       ]
-     },
-@@ -123,11 +124,13 @@ export function registerContextMenus(
-     return [
+@@ -136,7 +137,7 @@ export function registerContextMenus(
        { id: 'sidebar', icon: { key: 'open-in-app.sidebar' }, label: t('menu.openInSidebar'), disabled: !available, run: openIn('sidebar') },
        { id: 'float', icon: { key: 'open-in-app.float' }, label: t('menu.openInFloat'), disabled: !available, run: openIn('float') },
--      { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
--        ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
--      { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
--        icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
--        disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
-+      ...paths.desktop.getSnapshot() === true ? [
-+        { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
-+          ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
-+        { id: 'open', label: application ? t('open.title', { app: application.name }) : t('menu.defaultApp'),
-+          icon: { key: 'open-in-app.application', ...application?.icon ? { src: application.icon } : {} },
-+          disabled: openApplication === undefined, ...openApplication === undefined ? {} : { run: openApplication } },
-+      ] : [],
-       { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
-         run: () => copy(absolutePath ?? resolveWorkspacePath(listedWorkingDirectory(ctx.sessions.list.getSnapshot(), sessionId), path)) },
      ]
+-    if (isLocal) {
++    if (isLocal && paths.desktop.getSnapshot() === true) {
+       items.push(
+         { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
+           ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
 diff --git a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx b/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
 index 42e752f5e7..75426d39ee 100644
 --- a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
@@ -684,7 +674,7 @@ index fdaa605d54..3bb99abe32 100644
    </Modal>
  }
 diff --git a/packages/client/ui-settings-general/src/client/index.ts b/packages/client/ui-settings-general/src/client/index.ts
-index 86a389ff94..398932384c 100644
+index 94f7854aa7..1b6fec0701 100644
 --- a/packages/client/ui-settings-general/src/client/index.ts
 +++ b/packages/client/ui-settings-general/src/client/index.ts
 @@ -38,7 +38,7 @@ import { DesktopUpdateSource } from './desktop-update-source.ts'
@@ -696,7 +686,7 @@ index 86a389ff94..398932384c 100644
  import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
  import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
  import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
-@@ -162,11 +162,6 @@ export function apply(ctx: ClientContext): void {
+@@ -181,11 +181,6 @@ export function apply(ctx: ClientContext): void {
      label: () => t('general.group.notifications'),
      children: { 'settings.general.group.notifications.item': { kind: 'list', scope: 'root' } },
    }, NotificationsGroup))
@@ -738,7 +728,7 @@ index 8f1491dd56..779dfe288b 100644
        plugins: [config.plugins, pdfWorker, excelWorker],
        define: { ...config.define, __DSH_PDFJS_ASSETS__: pdfAssets() },
 diff --git a/packages/client/ui-sidebar-files/package.json b/packages/client/ui-sidebar-files/package.json
-index 72bdb2f002..29b811b2e1 100644
+index 9f132f0284..78d1b744ee 100644
 --- a/packages/client/ui-sidebar-files/package.json
 +++ b/packages/client/ui-sidebar-files/package.json
 @@ -34,7 +34,8 @@
@@ -760,7 +750,7 @@ index 72bdb2f002..29b811b2e1 100644
      "@deepseek-ai/dsh-client-ui-sidebar-right": "workspace:*",
      "@deepseek-ai/dsh-client-ui-slots": "workspace:*",
 diff --git a/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx b/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
-index a066a7876d..e8a341f7d1 100644
+index 23dc15e19a..047ae1768a 100644
 --- a/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
 +++ b/packages/client/ui-sidebar-files/src/client/FileNavigator.tsx
 @@ -12,6 +12,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
@@ -771,7 +761,7 @@ index a066a7876d..e8a341f7d1 100644
  import type { FileTreeInput, TreeEntry } from './FileTree.tsx'
  import type { FactoryComponentPropsOf, RenderFactorySlot, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
  import {
-@@ -271,10 +272,11 @@ function markedPathOf(
+@@ -274,10 +275,11 @@ function markedPathOf(
  export function FileNavigator({
    useTabInfo, page, onOpen, sessionId, useSession, useProjection, useStore, actions, useRowWidth, useCanOpen, useSearchPreferences,
    attach, placeBeside, hold, toggle, scrolled, bodyDrawn, currentDrawn, navigatorDrawn,
@@ -782,24 +772,24 @@ index a066a7876d..e8a341f7d1 100644
    const { getTriggerProps } = useContextMenu()
 +  const touch = useMediaQuery('(any-pointer: coarse)')
    const paneId = panel.id
-   // The tree is rooted at the directory the Session works in; the face searches again when it changes.
-   const cwd = resolveWorkingDirectory(useProjection('workingDirectory'), useSession(s => s.cwd))
-@@ -374,17 +376,19 @@ export function FileNavigator({
-   // not on every measure of the row or render of the host.
+   // The tree is rooted at the active execution host's directory, or the local working directory.
+   const execHost = useProjection('workingDirectoryHost') ?? undefined
+@@ -382,17 +384,19 @@ export function FileNavigator({
    const view = useMemo(() => {
      if (tree === undefined) return undefined
+     const hostField = tree.hostId === undefined ? {} : { hostId: tree.hostId }
 +    const target = (entry: TreeEntry, kind: 'file' | 'directory'): ContextMenuTarget => kind === 'directory'
-+      ? { kind, value: { sessionId, path: entry.path } }
-+      : { kind, value: { sessionId, path: entry.path, paneId } }
++      ? { kind, value: { sessionId, path: entry.path, ...hostField } }
++      : { kind, value: { sessionId, path: entry.path, paneId, ...hostField } }
      return {
        root: treeRootOf(tree.root),
        expanded: tree.expanded,
        onToggle: (entry: TreeEntry) => { toggle(paneId, parentOf(tree, entry.path), entry.path, tree.expanded) },
-       onOpen: (entry: TreeEntry) => { onOpen(fileAddressFor(sessionId, tree.root, entry.path)) },
-       canOpen: (entry: TreeEntry) => canOpen(fileAddressFor(sessionId, tree.root, entry.path)),
+       onOpen: (entry: TreeEntry) => { onOpen(fileAddressFor(sessionId, tree.root, entry.path, tree.hostId)) },
+       canOpen: (entry: TreeEntry) => canOpen(fileAddressFor(sessionId, tree.root, entry.path, tree.hostId)),
 -      rowTriggerProps: (entry: TreeEntry, kind: 'file' | 'directory') => getTriggerProps(kind === 'directory'
--        ? { kind, value: { sessionId, path: entry.path } }
--        : { kind, value: { sessionId, path: entry.path, paneId } }),
+-        ? { kind, value: { sessionId, path: entry.path, ...hostField } }
+-        : { kind, value: { sessionId, path: entry.path, paneId, ...hostField } }),
 +      rowTriggerProps: (entry: TreeEntry, kind: 'file' | 'directory') => getTriggerProps(target(entry, kind)),
 +      rowMenuTarget: touch ? target : undefined,
      }
@@ -921,10 +911,10 @@ index ea117f10a4..57b0e3a09b 100644
  .header:has(
    > .externalActions > [data-slot] > [data-slot-item] > *,
 diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-index c7c0f68510..9170c4d454 100644
+index 199046cfe9..11580e43b6 100644
 --- a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
 +++ b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-@@ -40,8 +40,9 @@ export type FilesBodyProps =
+@@ -41,8 +41,9 @@ export type FilesBodyProps =
  export function FilesBody(props: FilesBodyProps): ReactNode {
    const {
      useTabInfo, sessionId, useSession, useProjection, useStore, actions, refresh, focus, placeBeside, reveal,
@@ -935,32 +925,32 @@ index c7c0f68510..9170c4d454 100644
    const { tab, panel } = useTabInfo()
    const { getTriggerProps } = useContextMenu()
    const onOpen = useCallback((address: string): void => {
-@@ -75,13 +76,14 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+@@ -80,13 +81,14 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
        </div>
      )
    }
-+  const directory = { kind: 'directory', value: { sessionId, path: cwd } } as const
++  const directory = { kind: 'directory', value: { sessionId, path: cwd, ...(hostId === undefined ? {} : { hostId }) } } as const
    const automatic = autoRefresh ?? true
    const navigator = renderFactorySlot('sidebar.files.navigator', { useTabInfo, page: true, onOpen })
    return (
      <div className={css.page} data-files-page>
        <div className={css.header}>
          <PathLabel path={cwd} className={css.path} data-files-path
--          {...getTriggerProps({ kind: 'directory', value: { sessionId, path: cwd } })} />
+-          {...getTriggerProps({ kind: 'directory', value: { sessionId, path: cwd, ...(hostId === undefined ? {} : { hostId }) } })} />
 +          {...getTriggerProps(directory)} />
          <span hidden>
            <button type="button" className={css.tool} aria-label={t('autoRefresh')}
              aria-pressed={automatic} disabled={autoRefresh === undefined} data-files-auto-refresh
-@@ -119,6 +121,7 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+@@ -124,6 +126,7 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
              <IconSearchOutlineRegular />
            </button>
          </Tooltip>
 +        {touch && renderFactorySlot('contextMenu.button', { target: directory, label: t('entry.actions', { name: cwd }), size: 'sm' })}
          <div className={css.externalActions}>
-           {renderSlot('sidebar.right.tab.files.actions', { absolutePath: cwd })}
+           {renderSlot('sidebar.right.tab.files.actions', { absolutePath: cwd, ...(hostId === undefined ? {} : { hostId }) })}
          </div>
 diff --git a/packages/client/ui-sidebar-files/src/client/index.ts b/packages/client/ui-sidebar-files/src/client/index.ts
-index e9f3af2e92..50d8634676 100644
+index dbdf95a68d..1001adfafa 100644
 --- a/packages/client/ui-sidebar-files/src/client/index.ts
 +++ b/packages/client/ui-sidebar-files/src/client/index.ts
 @@ -1,4 +1,5 @@
@@ -969,7 +959,7 @@ index e9f3af2e92..50d8634676 100644
  /**
   * Browser half: register `files` as a right-Sidebar tab type, and the
   * workspace navigator beside every file preview. The navigator, the page body,
-@@ -75,7 +76,7 @@ const NS = 'sidebarFiles'
+@@ -77,7 +78,7 @@ const NS = 'sidebarFiles'
   * Required browser services: the tab registry, the keyed seat, the Remote
   * carrier and its namespace, and copy.
   */
@@ -1059,7 +1049,7 @@ index 6e20623524..9c74d327c6 100644
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index a1575e152e..f2b4780e1e 100644
+index d577607a38..a1b4c7b52a 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -46,7 +46,7 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
@@ -1071,7 +1061,7 @@ index a1575e152e..f2b4780e1e 100644
  }
  
  /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
-@@ -378,7 +378,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+@@ -382,7 +382,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   * names the on-screen Session itself; this seat reports only what it renders
   * with: the room its kit measured.
   */
@@ -1083,10 +1073,10 @@ index a1575e152e..f2b4780e1e 100644
 +
 +function LocalRightbar({
    sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom,
-   openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
+   openTab, closeTab, dropOutside, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
    active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 diff --git a/packages/client/ui-sidebar-right/src/client/tab-registry.ts b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
-index 1173dcae93..b5e3b231eb 100644
+index 3dc755fe04..84419e8594 100644
 --- a/packages/client/ui-sidebar-right/src/client/tab-registry.ts
 +++ b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
 @@ -179,7 +179,10 @@ interface Ranked {
@@ -1276,7 +1266,7 @@ index 4a13fecee4..353dd4f856 100644
      if (navigation.aborted) return
      this.replaceMain(sessionId, navigation, 'reveal', beforeOpen)
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index 929fdffe89..e05f2a0718 100644
+index 8ab38b8aca..7c35f49633 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -584,8 +584,10 @@ describe('UiWorkspaceService', () => {
@@ -1312,10 +1302,10 @@ index a18ae7635f..fd7ea23499 100644
      return false
    }
 diff --git a/packages/deliverables/workspace-changes/src/index.ts b/packages/deliverables/workspace-changes/src/index.ts
-index 5e7ab957a9..f7898bab5e 100644
+index 71ad1ac4f3..a59514736a 100644
 --- a/packages/deliverables/workspace-changes/src/index.ts
 +++ b/packages/deliverables/workspace-changes/src/index.ts
-@@ -142,6 +142,9 @@ export function apply(ctx: Context, config: Config): void {
+@@ -149,6 +149,9 @@ export function apply(ctx: Context, config: Config): void {
    }
    ctx.on('session/event', (session, event) => {
      if (event.type === 'turn/start') {
@@ -2216,7 +2206,7 @@ index 4853b49473..aeaeaaa961 100644
     * Fetch the lazy archive that supplies a registered path.
     * @returns A promise that settles once the path's archive arrived, or undefined when the path needs no fetch.
 diff --git a/packages/experimental/webworker-runtime/src/worker-host.ts b/packages/experimental/webworker-runtime/src/worker-host.ts
-index 9c920e7744..2b7bba5efe 100644
+index 738ee4b7bf..aa9ccf8a47 100644
 --- a/packages/experimental/webworker-runtime/src/worker-host.ts
 +++ b/packages/experimental/webworker-runtime/src/worker-host.ts
 @@ -15,6 +15,7 @@ import type { RequestListener } from './transport/synthetic-http.ts'
@@ -2376,12 +2366,18 @@ index 9c920e7744..2b7bba5efe 100644
    }
  }
  
-@@ -408,15 +443,16 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+@@ -403,7 +438,9 @@ function deferLazyArchives(vfs: MemoryVfs, manifest: ImageManifest, root: string
+  * @param vfs - Filesystem holding the profile.
+  * @param manifest - Validated image manifest naming the profile and installation.
+  * @param root - Virtual root, the process working directory.
++ * @param home - The mounted profile home.
+  * @param env - The process shim's environment, after the launch layers applied.
++ * @param overlayPaths - Additional browser profile overlays.
+  * @returns Effective boot patches, the profile context, and the launch environment snapshot.
+  * @throws When the image names no installation manifest to anchor bundle resolution.
   */
- function prepareProfile(
-   appBoot: AppBootFace,
--  vfs: MemoryVfs,
-+  vfs: Vfs,
+@@ -412,12 +449,13 @@ export function prepareProfile(
+   vfs: Pick<MemoryVfs, 'writeFileSync'>,
    manifest: ImageManifest,
    root: string,
 +  home: string,
@@ -2395,12 +2391,12 @@ index 9c920e7744..2b7bba5efe 100644
    const installAnchor = join(root, 'node_modules', manifest.installation, 'package.json')
    const environment = appBoot.loadLayeredEnv(BIN_NAME, root)
    const loaded = appBoot.loadProfile(BIN_NAME, manifest.profile, installAnchor, home)
-@@ -426,7 +462,7 @@ function prepareProfile(
+@@ -429,7 +467,7 @@ export function prepareProfile(
    const profile: ProfileContext = {
      name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
      startedBundles: loaded.layers.map(layer => layer.packageName),
--    overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
-+    overlayPaths, telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
+-    overlayPaths: [overlay], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
++    overlayPaths: [overlay, ...overlayPaths], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED, telemetryModeEnv: env.DSH_TELEMETRY_MODE,
    }
    return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded, console.warn), profile, environment }
  }
@@ -2416,8 +2412,38 @@ index c6f57311f3..8d9bc734fd 100644
      provide: () => {},
      plugin: async () => undefined,
      fiber: { dispose: async () => {} },
+diff --git a/packages/experimental/webworker-runtime/tests/worker-profile.spec.ts b/packages/experimental/webworker-runtime/tests/worker-profile.spec.ts
+index 42558f9ddc..112c3b9f21 100644
+--- a/packages/experimental/webworker-runtime/tests/worker-profile.spec.ts
++++ b/packages/experimental/webworker-runtime/tests/worker-profile.spec.ts
+@@ -40,6 +40,8 @@ describe('prepareProfile', () => {
+       root, profile: 'web', installation: '@deepseek-ai/dsh', lowered: 'test',
+       javascriptEntries: 0, visitedEntries: 0, rewrittenEntries: 0, lazy: [],
+     }
++    const browser = join(root, 'browser.patch.yml')
++    writeFileSync(browser, '- id: session-search-sqlite\n  config: { warmup: false }\n')
+     const { patches, profile } = prepareProfile({
+       ...appBoot,
+       boot: () => Promise.reject(new Error('prepareProfile does not boot')),
+@@ -47,13 +49,13 @@ describe('prepareProfile', () => {
+       readProfilePatches: (binName, context, _initial, warn) => appBoot.readProfilePatches(binName, context, loaded, warn),
+       loadLayeredEnv: () => ({}),
+       reportSkippedBundles: () => {},
+-    }, { writeFileSync: (path, data) => { writeFileSync(path, data) } }, manifest, root, {})
++    }, { writeFileSync: (path, data) => { writeFileSync(path, data) } }, manifest, root, join(root, 'home'), {}, [browser])
+
+     // The Worker joins virtual paths with POSIX separators on every host.
+     const overlay = virtualJoin(dir, 'webworker.overlay.patch.yml')
+-    expect(profile.overlayPaths).toEqual([overlay])
++    expect(profile.overlayPaths).toEqual([overlay, browser])
+     expect(profile.startedBundles).toEqual(['@deepseek-ai/dsh-bundle-base'])
+     expect(appBoot.composeEntries([patches as Parameters<typeof appBoot.composeEntries>[0][number]]).find(row => row.id === 'session-search-sqlite'))
+-      .toMatchObject({ name: '@deepseek-ai/dsh-session-search-sqlite', disabled: true })
++      .toMatchObject({ name: '@deepseek-ai/dsh-session-search-sqlite', disabled: true, config: { warmup: false } })
+   })
+ })
 diff --git a/packages/extensions/cordis-host-runner/src/guard.ts b/packages/extensions/cordis-host-runner/src/guard.ts
-index db37a47f23..97480a52f6 100644
+index 709f6ffea4..363deb92c6 100644
 --- a/packages/extensions/cordis-host-runner/src/guard.ts
 +++ b/packages/extensions/cordis-host-runner/src/guard.ts
 @@ -40,7 +40,7 @@ function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): b
@@ -2483,10 +2509,10 @@ index d9fdbabf3f..8cc42a2b6f 100644
      const policyService = this.ctx.get('sandboxPolicy')
      let policy: SandboxExecutionPolicy | undefined
 diff --git a/packages/util/file-operations/src/index.ts b/packages/util/file-operations/src/index.ts
-index d9ad570be2..7c1b058059 100644
+index b64c678281..0d5b80c840 100644
 --- a/packages/util/file-operations/src/index.ts
 +++ b/packages/util/file-operations/src/index.ts
-@@ -465,13 +465,25 @@ export async function fileOperation(
+@@ -474,13 +474,25 @@ export async function fileOperation(
     */
    const publish = async (
      path: string, display: string, content: string | Uint8Array, mode: number | undefined,
@@ -2513,7 +2539,7 @@ index d9ad570be2..7c1b058059 100644
      const directory = P.dirname(path)
      try { await fs.mkdir(directory, { recursive: true }) } catch (error) { throw writeFailure(display, error) }
      check()
-@@ -737,7 +749,7 @@ export async function fileOperation(
+@@ -780,7 +792,7 @@ export async function fileOperation(
          ? await basis(path, basisMaxBytes)
          : null
        await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
@@ -2522,7 +2548,7 @@ index d9ad570be2..7c1b058059 100644
        })
        return result('write', { operation: existing === null ? 'create' : 'update', version: await versionAfter(path), before })
      }
-@@ -749,7 +761,7 @@ export async function fileOperation(
+@@ -792,7 +804,7 @@ export async function fileOperation(
        const { content: before, crlf } = await readForEdit(path, display)
        const after = literalEdit(before, edit, display)
        if (!fits(before.length + after.length)) throw tooLarge('edit', display)
@@ -2531,7 +2557,7 @@ index d9ad570be2..7c1b058059 100644
        return result('edit', { version: await versionAfter(path), before, after })
      }
      case 'load': {
-@@ -762,7 +774,7 @@ export async function fileOperation(
+@@ -805,7 +817,7 @@ export async function fileOperation(
      case 'store': {
        const { path, display, verb, content, crlf, version } = request
        const existing = await requireFile(path, display, verb, version)
@@ -2540,7 +2566,7 @@ index d9ad570be2..7c1b058059 100644
        return result('store', { version: await versionAfter(path) })
      }
      case 'delete': {
-@@ -789,7 +801,7 @@ export async function fileOperation(
+@@ -832,7 +844,7 @@ export async function fileOperation(
        checkAborted('move')
        // After this checkpoint both effects complete and are reported, even if cancellation arrives.
        await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
@@ -2578,10 +2604,10 @@ index 525b170250..60dcab7aa1 100644
    '@deepseek-ai/dsh-experimental-terminal-bundle',
    '@deepseek-ai/dsh-experimental-voice-input-bundle',
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 65f1cf9140..64a5fbe2aa 100644
+index fed797a298..6942486f5c 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
-@@ -8073,6 +8073,9 @@ importers:
+@@ -8250,6 +8250,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-renderer':
          specifier: workspace:*
          version: link:../ui-renderer

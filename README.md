@@ -5,7 +5,7 @@
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
 [![Live](https://img.shields.io/badge/Live-web.dpsk.dev-0969da?style=flat-square)](https://web.dpsk.dev/)
-[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.4.0--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.4.0--rc.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
 </div>
@@ -149,7 +149,7 @@ Use an explicit path under `/tmp` or the workspace to exchange files with Node, 
 
 SSH agent tools follow the session permission selector beside the message box. There is no separate prompt for each remote command. **Read-only** blocks file changes. **Workspace write** permits writes in the selected remote directory and temporary storage. Both modes require a working `bwrap` on Linux or `sandbox-exec` on macOS. If the host cannot enforce the selected mode, the tool stops. **Full access** runs directly with the SSH account's permissions. Files outside the workspace may be readable in all modes. A terminal you open yourself runs as the SSH account.
 
-In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible.
+In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible. Local session search in the browser matches titles only.
 
 If a tab closes during a turn, **Session recovery** lets you choose which tasks to continue when you return. Continuing sends a new model request and may incur charges. Choosing **Don't continue** keeps saved history. Check any work already done before repeating it. Terminal processes are not restored.
 
@@ -313,7 +313,7 @@ ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
-vendor/deepseek-harness/     git submodule at e018ed8b9 (0.4.0-alpha.1, patched via patches/)
+vendor/deepseek-harness/     git submodule at a27af8b27 (0.4.0-rc.1, patched via patches/)
 vendor/unkernel/             browser VM host and guest tools at 0f20c07, kernel WASM from unkernel@0.3.0-261211-8c60aa6
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
@@ -354,7 +354,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **Chromium prebuild** — `npm run prebuilds:chromium` extracts the Alpine headless shell, shared libraries and ICU data inside unkernel and bundles the Edge.js and Python clients. The build joins the two tracked parts in `prebuilds/` into one on-demand archive (~142 MiB). Run `npm run build` after refreshing it.
 - **CI (`.github/workflows/ci.yml`)** runs type checking, unit and Cloudflare tests, and Chrome and WebKit end-to-end tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Chrome compatibility** runs on pinned Chrome for Testing builds in CI. Chrome 116 covers Chat, history, model selection and workspace export. Chrome 126 with JSPI and unmodified Chrome 137 exercise Linux, OPFS persistence, multi-folder export, code previews, Node.js, Office, FFmpeg and ONNX. To reproduce locally, build the app, download the matching [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) binary, then run `DSH_TEST_CHROME=126 CHROME_EXECUTABLE=/path/to/chrome npm test -- --project chrome --workers=1`. Use `116`, `126` or `137` with the corresponding executable. Playwright enables JSPI only for 126 and checks the actual browser version and API availability.
-- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `e018ed8b9` (`0.4.0-alpha.1`), applied via `npm run patch:upstream`.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `a27af8b27` (`0.4.0-rc.1`), applied via `npm run patch:upstream`.
 
 </details>
 

@@ -798,7 +798,7 @@ function FinishSignInModal() {
 
 // ── Files panel: folder menu → upload here / download as ZIP ───────
 type Unregister = () => void
-interface DirectoryTarget { sessionId: string; path: string }
+interface DirectoryTarget { sessionId: string; path: string; hostId?: string }
 interface ContextMenus {
   register(input: {
     id: string; target: 'directory'; order: number
@@ -1565,6 +1565,7 @@ export function apply(ctx: Context): void {
     effect(() => contextMenus.register({
       id: 'dsh-browser.directory-transfer', target: 'directory', order: 800,
       resolve: (target) => {
+        if (target.hostId !== undefined) return []
         const dir = absoluteDirectory(sessions, target)
         if (!inBrowserStorage(dir)) return []
         const name = dir.split('/').filter(Boolean).at(-1) ?? 'folder'
