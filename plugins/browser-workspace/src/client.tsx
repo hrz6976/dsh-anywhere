@@ -1276,22 +1276,6 @@ interface SshSessionProps {
   useSessions<T>(select: (s: { byId: Record<string, { cwd: string; blank: boolean; projectionValues?: { agentPreset?: string } }> }) => T): T
 }
 
-function SshTerminal({ path, close }: { path: string; close(): void }) {
-  const container = useRef<HTMLDivElement>(null)
-  const [status, setStatus] = useState('')
-  useEffect(() => {
-    const ac = new AbortController()
-    void api()!.remoteHosts!.terminal(path, container.current!, ac.signal)
-      .then(() => setStatus(zh ? '已断开' : 'Disconnected'), err => { if (!ac.signal.aborted) setStatus(String(err)) })
-    return () => ac.abort()
-  }, [path])
-  return <>
-    <div ref={container} style={{ background: '#000', height: '45vh', width: '100%', padding: 6 }} />
-    {status && <p role="status">{status}</p>}
-    <Button variant="outline" onClick={close}>{zh ? '断开终端' : 'Disconnect terminal'}</Button>
-  </>
-}
-
 interface ComposerBlocks {
   set(id: string, block: { reason: string } | undefined): void
   storeFor(id: string): { getSnapshot(): { reason: string } | undefined }
@@ -1346,17 +1330,21 @@ function SshEnvironment({ path }: { path: string }) {
   </div>
 }
 
-function SshWorkspace({ session, path, blank, blocks }: { session: string; path: string; blank: boolean; blocks: ComposerBlocks }) {
+function SshWorkspace({ session, path, blank, blocks, openTab }: {
+  session: string
+  path: string
+  blank: boolean
+  blocks: ComposerBlocks
+  openTab(kind: 'files' | 'terminal'): void
+}) {
   const ssh = api()!.remoteHosts!
-  const [folder, setFolder] = useState<{ path: string[]; items: string[] } | null>(null)
-  const [terminal, setTerminal] = useState(false)
   const [editor, setEditor] = useState<HostFormDraft | null>(null)
   const [open, setOpen] = useState(false)
   const [output, setOutput] = useState('')
   const [controller, setController] = useState<AbortController | null>(null)
   const { busy, message, run } = useAction()
   useEffect(() => () => controller?.abort(), [controller])
-  const close = () => { controller?.abort(); setTerminal(false); setOpen(false) }
+  const close = () => { controller?.abort(); setOpen(false) }
   const { target, current, stale, missingSecret } = useSshBinding(path, open)
   const unavailable = zh ? '主机已删除或配置已更改' : 'Host deleted or configuration changed'
   const credentials = zh ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.'
@@ -1372,23 +1360,17 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
     }
   }, [blocks, session, reason])
   const edit = (host: RemoteHostConfig) => setEditor(emptyDraft({ ...host, port: String(host.port) }))
-  const quote = (path: string[]) => "'./" + path.join('/').replaceAll("'", "'\\''") + "'"
-  const browse = (path: string[]) => execute("cd " + quote(path) + " || exit 1\n"
-    + 'for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; '
-    + 'if [ -d "$f" ]; then printf "%s/\\0" "$f"; elif [ -f "$f" ]; then printf "%s\\0" "$f"; fi; done', path)
-  const execute = (command: string, segments?: string[]) => {
+  const openPanel = (kind: 'files' | 'terminal') => {
+    close()
+    openTab(kind)
+  }
+  const diff = () => {
     const ac = new AbortController()
     setController(ac)
     run(async () => {
-      const result = await ssh.run(path, command, ac.signal)
+      const result = await ssh.run(path, 'git --no-pager diff --no-ext-diff HEAD -- .', ac.signal)
       if (result.exitCode) throw new Error(result.stderr || 'Exit ' + result.exitCode)
-      if (segments) {
-        const items = result.stdout.split('\0').filter(item => /^[^/]+\/?$/.test(item) && item !== '../' && item !== './')
-        setFolder({ path: segments, items })
-        setOutput('')
-      } else {
-        setOutput(result.stdout + result.stderr || (zh ? '无输出' : 'No output'))
-      }
+      setOutput(result.stdout + result.stderr || (zh ? '无输出' : 'No output'))
     })
   }
   if (blank && !reason) return null
@@ -1425,7 +1407,7 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
       <style>{'.ssh-workspace[role=dialog]{width:min(720px,100%);max-height:100%}.ssh-workspace .ssh-workspace-content{min-height:0;overflow:auto;overflow-wrap:anywhere}.ssh-workspace button{max-width:100%}'}</style>
       {message && <p role="alert" style={note(true)}>{message.text}</p>}
       {busy && <div role="status" style={desc}>{T.working}</div>}
-      {target && !terminal && <div style={{ display: 'grid', gap: 8, marginBottom: 12, justifyItems: 'start' }}>
+      {target && <div style={{ display: 'grid', gap: 8, marginBottom: 12, justifyItems: 'start' }}>
         {stale ? <div role="alert" style={note(true)}>{unavailable}</div> : current && <>
           <div style={title}>{current.label} · {hostLine(current)}</div>
           <code>{target.cwd}</code>
@@ -1435,23 +1417,12 @@ function SshWorkspace({ session, path, blank, blocks }: { session: string; path:
           </>}
         </>}
       </div>}
-      {!target || stale || missingSecret ? null : terminal ? <SshTerminal path={path} close={() => setTerminal(false)} /> : <>
+      {!target || stale || missingSecret ? null : <>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <Button variant="outline" disabled={busy} onClick={() => browse([])}>{zh ? '文件' : 'Files'}</Button>
-        <Button variant="outline" disabled={busy} onClick={() => execute('git --no-pager diff --no-ext-diff HEAD -- .')}>Git Diff</Button>
-        <Button variant="outline" disabled={busy} onClick={() => setTerminal(true)}>{zh ? 'SSH 终端' : 'SSH terminal'}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => openPanel('files')}>{zh ? '文件' : 'Files'}</Button>
+          <Button variant="outline" disabled={busy} onClick={diff}>Git Diff</Button>
+          <Button variant="outline" disabled={busy} onClick={() => openPanel('terminal')}>{zh ? 'SSH 终端' : 'SSH terminal'}</Button>
         </div>
-        {folder && <div style={{ maxHeight: '22vh', overflow: 'auto', marginTop: 8 }}>
-          <div style={desc}>./{folder.path.join('/')}</div>
-          {folder.path.length > 0 && <Button variant="outline" disabled={busy}
-            onClick={() => browse(folder.path.slice(0, -1))}>{zh ? '上级目录' : 'Parent directory'}</Button>}
-          {folder.items.map(name => <div key={name}>
-            <Button variant="outline" disabled={busy} onClick={() => name.endsWith('/')
-              ? browse([...folder.path, name.slice(0, -1)])
-              : execute('head -c 65536 ' + quote([...folder.path, name]))}>{name}</Button>
-          </div>)}
-          <div style={desc}>{zh ? '文本预览最多 64 KiB，不列出符号链接。' : 'Text previews show up to 64 KiB. Symlinks are hidden.'}</div>
-        </div>}
         <pre style={{ whiteSpace: 'pre-wrap', maxHeight: '32vh', overflow: 'auto' }}>{output}</pre>
       </>}
     </Modal>
@@ -1537,7 +1508,8 @@ export function apply(ctx: Context): void {
     const summary = useSessions(s => s.byId[sessionId])
     return summary && summary.projectionValues?.agentPreset !== 'chat' && isSshWorkspace(summary.cwd)
       ? <SshWorkspace key={sessionId + summary.cwd} session={sessionId} path={summary.cwd} blank={summary.blank}
-      blocks={ctx.get('conversation').blocks} /> : null
+        blocks={ctx.get('conversation').blocks} openTab={kind => ctx.get('sidebarRight').openTabIn(sessionId, kind)} />
+      : null
   }))
   slots.inject('shell.overlay', function* () {
     yield slots.register({ name: 'shell.overlay', id: 'dsh-browser-finish-sign-in' }, FinishSignInModal)

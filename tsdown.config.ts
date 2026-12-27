@@ -327,7 +327,7 @@ export default defineConfig([
     fixedExtension: false,
     dts: false,
     clean: false,
-    deps: { neverBundle: [/^@deepseek-ai\//, /^node:/, '@dsh-browser/vm-bridge', /^unkernel(?:\/|$)/] },
+    deps: { neverBundle: [/^@deepseek-ai\//, /^node:/, '@dsh-browser/vm-bridge', '@dsh-browser/ssh-tool', /^unkernel(?:\/|$)/] },
     outputOptions: { codeSplitting: false },
   },
 ])

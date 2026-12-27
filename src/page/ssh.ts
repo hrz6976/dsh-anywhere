@@ -1,8 +1,7 @@
 import { quote, sshRoot, sshScript } from '../shared/ssh-workspace.ts'
-import { displayTerminal } from './ssh-terminal.ts'
 import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
-import type { HostPreferencesStatus } from '../shared/protocol.ts'
+import type { ControlEvent, HostPreferencesStatus } from '../shared/protocol.ts'
 import { RemoteSshWorkerClient } from '../worker/remote/client.ts'
 import { isTailnetHost } from '../worker/net/address.ts'
 import { ipv4InCidr } from '../worker/easytier/protocol.ts'
@@ -148,6 +147,13 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
   }
   return {
     binding,
+    displayPath(path: string) {
+      if (!path.startsWith(sshRoot)) return path
+      const parts = path.slice(sshRoot.length).split('/')
+      const saved = binding(sshRoot + parts.slice(0, 2).join('/'))
+      if (!saved) return path
+      return parts.length === 2 ? saved.cwd : saved.cwd.replace(/\/$/, '') + '/' + parts.slice(2).join('/')
+    },
     async directory(id: string, path?: string, signal?: AbortSignal) {
       const ssh = await open(id, signal, path)
       try {
@@ -191,9 +197,23 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
       localStorage.setItem(bindingKey(path), JSON.stringify({ ...value, label: host.label }))
       return path
     },
-    async terminal(workspace: string, container: HTMLElement, signal: AbortSignal) {
-      const ssh = await verified(workspace, signal)
-      try { await displayTerminal(container, ssh.terminal, ssh.disconnected) } finally { ssh.close() }
+    async terminal({ workspace, cols, rows, io, reply }: Extract<ControlEvent, { event: 'ssh-terminal' }>) {
+      const controller = new AbortController()
+      reply.onmessage = () => controller.abort()
+      try {
+        const ssh = await verified(workspace, controller.signal)
+        await ssh.terminal(cols, rows, io)
+        ssh.disconnected.throwIfAborted()
+        reply.postMessage({ ready: true })
+        await new Promise<void>(resolve => ssh.disconnected.addEventListener('abort', () => resolve(), { once: true }))
+        if (!controller.signal.aborted) reply.postMessage({ error: 'SSH disconnected' })
+      } catch (error) {
+        reply.postMessage({ error: String(error) })
+      } finally {
+        controller.abort()
+        reply.close()
+        io.close()
+      }
     },
     target,
     async check(id: string, signal?: AbortSignal) {

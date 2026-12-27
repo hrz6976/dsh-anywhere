@@ -1,10 +1,10 @@
 /**
- * `LinuxSubprocessRuntime` (`ctx.subprocess`): Cordis SubprocessRuntime backed by `unkernel` `kwtty`.
+ * `LinuxSubprocessRuntime` (`ctx.subprocess`): Cordis runtime for local Linux and user-opened SSH terminals.
  *
  * - `spawn()`: synchronous handle return wrapping `kernel.spawn(..., { pty: false })` pipes,
  *   bounded tail-keep output collection with shared spill files under `/tmp`, and
  *   SIGTERM → graceMs → SIGKILL cancellation.
- * - `spawnTerminal()`: raw PTY over `kwtty` (`detachable: true`) with `unkernel.dev`-grade
+ * - `spawnTerminal()`: the verified SSH account shell for SSH workspaces, otherwise a raw PTY over `kwtty` (`detachable: true`) with `unkernel.dev`-grade
  *   smoothness: 64 KiB pre-open input buffer, always-drain output loop yielding every 16 ms or
  *   256 KiB, and direct `resize()` / `SIGWINCH` forwarding.
  */
@@ -15,6 +15,10 @@ import { appendFile, mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { PassThrough, Readable, Writable } from 'node:stream'
+import { terminal } from '@dsh-browser/ssh-tool'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { isSshWorkspace } from '../../../src/shared/ssh-workspace.ts'
 import { Context } from '@deepseek-ai/cordis'
 import {
   SubprocessError,
@@ -159,7 +163,7 @@ function nextMacrotask(): Promise<void> {
 
 export class LinuxSubprocessRuntime extends SubprocessRuntime {
   private readonly liveProcs = new Set<{ terminate(): void }>()
-  private readonly liveTerminals = new Set<LinuxTerminalHandle>()
+  private readonly liveTerminals = new Set<SubprocessTerminalHandle>()
 
   constructor(ctx: Context) {
     super(ctx)
@@ -169,12 +173,22 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     }, 'linux subprocess teardown')
   }
 
+  // The terminal controller resolves its subprocess service through the session's agent context.
+  private sshSession() {
+    const agent = scopeOf(this.ctx) as Agent | undefined
+    return isSshWorkspace(agent?.session?.header.cwd) ? agent : undefined
+  }
+
   override async resolveExecutable(
     command: string,
     env?: Readonly<Record<string, string>>,
     signal?: AbortSignal,
   ): Promise<string> {
     if (signal?.aborted) throw new SubprocessError('resolveExecutable aborted', 'SUBPROCESS_SPAWN_FAILED')
+    if (this.sshSession()) {
+      if (command === 'SSH') return command
+      throw new SubprocessExecutableNotFoundError(command)
+    }
     if (command === ptcExecutable) return command
     if (command.length === 0) throw new SubprocessExecutableNotFoundError(command, 'command is empty')
     if (!isAbsolute(command) && command.includes('/')) {
@@ -191,6 +205,7 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
 
   override async terminalEnvironment(signal?: AbortSignal): Promise<SubprocessTerminalEnvironment> {
     if (signal?.aborted) throw new SubprocessError('terminalEnvironment aborted', 'SUBPROCESS_SPAWN_FAILED')
+    if (this.sshSession()) return { platform: 'posix', defaultShell: 'SSH' }
     const hasBash = await execInVm('sh', ['-c', 'test -x /bin/bash && echo /bin/bash || echo /bin/sh'])
     const shell = hasBash.stdout.trim() || '/bin/sh'
     return { platform: 'posix', defaultShell: shell }
@@ -375,6 +390,18 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     if (!Array.isArray(spec.argv) || spec.argv.length === 0) {
       throw new SubprocessError('spawnTerminal requires non-empty argv', 'SUBPROCESS_INVALID_ARGV')
     }
+    const agent = this.sshSession()
+    if (agent || isSshWorkspace(spec.cwd) || spec.argv[0] === 'SSH') {
+      if (!agent || agent.id !== spec.env?.DSH_SESSION_ID || spec.cwd !== agent.session.header.cwd
+        || spec.argv.length !== 2 || spec.argv[0] !== 'SSH' || spec.argv[1] !== '-i') {
+        throw new SubprocessError('Invalid SSH terminal target', 'SUBPROCESS_SPAWN_FAILED')
+      }
+      const handle = await sshTerminal(spec)
+      this.liveTerminals.add(handle)
+      const release = () => this.liveTerminals.delete(handle)
+      void handle.done.then(release, release)
+      return handle
+    }
     const launcher = await getLinuxLauncher(commandWriteRoots(spec.argv))
     const pty = await launcher.spawnTerminal(spec.argv[0], spec.argv.slice(1), {
       pty: true,
@@ -391,6 +418,30 @@ export class LinuxSubprocessRuntime extends SubprocessRuntime {
     })
     this.liveTerminals.add(handle)
     return handle
+  }
+}
+
+async function sshTerminal(spec: SubprocessTerminalSpawnSpec): Promise<SubprocessTerminalHandle> {
+  const output = new PassThrough()
+  let revision = 0
+  const pty = await terminal(spec.cwd, spec.cols, spec.rows, (data: Uint8Array) => {
+    revision++
+    output.write(Buffer.from(data))
+  }, spec.signal)
+  return {
+    pid: 0, // SSH does not expose the remote process id.
+    output,
+    done: pty.done.then((error: string) => {
+      output.end()
+      if (error) throw new Error(error)
+      return { exitCode: 0, signal: null }
+    }),
+    async write(data) { pty.write(data) },
+    async resize(cols, rows) { pty.resize(cols, rows) },
+    async inspectForeground() { return undefined },
+    async inspectActivity() { return { state: 'unknown', revision } },
+    async signalForeground() { throw new Error('SSH foreground process signals are unavailable') },
+    async terminate() { pty.close() },
   }
 }
 

@@ -112,6 +112,10 @@ async function startBrowser() {
     meshes: networks.getSnapshot,
   }, remoteWorkerUrl, path => ctrl.call<void>('ensureSshWorkspace', { path }))
   ctrl.onEvent(event => {
+    if (event.event === 'ssh-terminal') {
+      void ssh.terminal(event)
+      return
+    }
     if (event.event !== 'ssh-command') return
     const { workspace, command, reply } = event
     const controller = new AbortController()

@@ -6,7 +6,6 @@
     "lib": ["ES2024", "ESNext.Disposable", "DOM", "WebWorker"],
     "paths": {
       "@deepseek-ai/dsh-fs": ["./vendor/deepseek-harness/packages/fs/fs"],
-      "@xterm/*": ["./vendor/deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/*"],
       "#dsh-runtime/*": ["./vendor/deepseek-harness/packages/experimental/webworker-runtime/src/*"]
     },
     "strict": true,

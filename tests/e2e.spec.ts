@@ -809,6 +809,28 @@ test('Files opens browser workspace code in the read-only viewer', { tag: '@sand
   await expect(editor).toHaveAttribute('contenteditable', 'false')
 })
 
+test('SSH opens the account shell directly from the right sidebar', async ({ page }) => {
+  const server = await startMockRemoteHost()
+  const relay = await startLoopbackWispServer()
+  const assets: string[] = []
+  page.on('request', request => { if (/alpine-core|unkernel/.test(request.url())) assets.push(request.url()) })
+  try {
+    await onboard(page, 'chat')
+    await selectSshDemo(page, relay.url, server.info)
+    const open = page.getByRole('button', { name: '打开右侧边栏', exact: true })
+    const guide = page.locator('[data-sidebar-right-guide-entry="terminal"]')
+    await open.or(guide).first().waitFor()
+    if (await open.isVisible()) await open.click()
+    await guide.locator('button[aria-haspopup="menu"]').click()
+    await page.getByRole('menuitem', { name: 'SSH', exact: true }).click()
+    await expect(page.locator('.xterm-rows')).toContainText('PTY-ready')
+    expect(assets).toEqual([])
+  } finally {
+    server.close()
+    await relay.close()
+  }
+})
+
 test('Files panel updates for guest files and symlinks', async ({ page, browserName }) => {
   if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'ready' }]])
   await onboard(page)
@@ -1630,7 +1652,7 @@ test.describe('chrome-only', () => {
       await send(page, 'list the remote files')
       await page.getByText('remote finished').first().waitFor()
       expect(result[0]?.text).toContain('demo.txt')
-      await expect(page.locator('[data-conversation-header-corner] button:visible')).toHaveCount(0)
+      await expect(page.locator('[data-conversation-header-corner] button:visible').first()).toBeVisible()
       expect(result[2]?.text).toContain('changed')
       expect(result[3]?.error).toBe(true)
       expect(result[3]?.text).toContain('Read-only file system')
@@ -1642,16 +1664,27 @@ test.describe('chrome-only', () => {
         return { path, ...await ssh.run(path, 'cat demo.txt') }
       })
       expect(otherFile.stdout).toBe('original\n')
+      await openWorkspaceFiles(page)
+      await expect(page.locator('[data-files-path][data-path-label]')).toHaveAttribute('title', '/srv/demo project')
+      await page.locator('[data-files-path$="/src"]').click()
+      await page.locator(`[data-files-path$="/src/a'b.txt"]`).click()
+      await expect(page.locator('[data-textpreview-content]:visible')).toContainText('remote source')
+      const previewPath = page.locator('[data-textpreview-path]:visible')
+      await expect(previewPath).toHaveAttribute('title', "/srv/demo project/src/a'b.txt")
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: {
+          writeText: async (value: string) => sessionStorage.setItem('copied', value),
+        } })
+      })
+      await previewPath.click({ button: 'right' })
+      await page.getByText('复制文件路径', { exact: true }).click()
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('copied'))).toBe("/srv/demo project/src/a'b.txt")
+      await page.getByRole('tab', { name: '文件 关闭' }).click()
+      await page.locator('[data-files-path$="/demo.txt"]').click()
+      await expect(page.locator('[data-textpreview-content]:visible')).toContainText('changed')
       await target.click()
       const workspace = page.getByRole('dialog')
       await expect(workspace.getByRole('button', { name: '重新选择主机' })).toHaveCount(0)
-      await workspace.getByRole('button', { name: '文件', exact: true }).click()
-      await workspace.getByRole('button', { name: 'src/', exact: true }).click()
-      await workspace.getByRole('button', { name: "a'b.txt", exact: true }).click()
-      await expect(workspace).toContainText('remote source')
-      await workspace.getByRole('button', { name: '上级目录' }).click()
-      await workspace.getByRole('button', { name: 'demo.txt', exact: true }).click()
-      await expect(workspace).toContainText('changed')
       await workspace.getByRole('button', { name: 'Git Diff' }).click()
       await expect(page.getByRole('dialog')).toContainText('+changed')
       expect(await page.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.includes('/xterm.')))).toBe(false)
@@ -1668,7 +1701,10 @@ test.describe('chrome-only', () => {
         }
       })
       await page.getByRole('button', { name: 'SSH 终端' }).click()
-      const screen = page.locator('.xterm-accessibility-tree')
+      const screen = page.locator('.xterm-rows')
+      await expect(screen).toContainText('PTY-ready')
+      await page.getByRole('button', { name: '收起右侧边栏', exact: true }).click()
+      await page.getByRole('button', { name: '打开右侧边栏', exact: true }).click()
       await expect(screen).toContainText('PTY-ready')
       // The terminal stays on the old socket, but another host must use the newly saved exit.
       const firstCount = relay.connections
@@ -1682,12 +1718,11 @@ test.describe('chrome-only', () => {
       expect(afterSwitch.stdout).toBe('original\n')
       expect(nextRelay.connections).toBeGreaterThan(0)
       expect(relay.connections).toBe(firstCount)
+      await page.locator('.xterm-helper-textarea').focus()
       await page.keyboard.type('hello')
       await expect(screen).toContainText('hello')
       await page.evaluate(() => { window.dispatchEvent(new Event('test-ssh-crash')) })
-      await expect(workspace.getByRole('status')).toHaveText('已断开')
-      await expect(screen).toHaveCount(0)
-      await page.getByRole('button', { name: '断开终端' }).click()
+      await expect(page.getByText(/SSH disconnected/).first()).toBeVisible()
       await page.reload()
       await expect(target).toBeVisible()
       const panel = page.locator('[data-session-panel-toggle]')
@@ -1705,6 +1740,13 @@ test.describe('chrome-only', () => {
       await expect(workspace).toContainText('主机已删除或配置已更改')
       await expect(workspace.getByRole('button', { name: 'SSH 终端' })).toHaveCount(0)
       await expect(page.locator('[data-composer-input]')).not.toBeEditable()
+      await page.keyboard.press('Escape')
+      const open = page.getByRole('button', { name: '打开右侧边栏', exact: true })
+      if (await open.isVisible()) await open.click()
+      const guide = page.getByRole('button', { name: '新建终端 在会话工作区运行命令' })
+      if (!(await guide.isVisible())) await page.getByRole('button', { name: '新标签页', exact: true }).click()
+      await guide.click()
+      await expect(page.getByRole('alert').filter({ hasText: 'SSH target changed' })).toBeVisible()
       expect(assets).toEqual([])
     } finally {
       other.close()

@@ -4,6 +4,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,14 +140,44 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						}
 						exec.Command = cwd + strings.ReplaceAll(body, `'\''`, "'")
 					}
-					const list = " || exit 1\n" + `for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; if [ -d "$f" ]; then printf "%s/\0" "$f"; elif [ -f "$f" ]; then printf "%s\0" "$f"; fi; done`
+					const root = cwd + "f='.'\n"
+					const src = cwd + "f='./src'\n"
+					const file = cwd + "f='./demo.txt'\n"
+					const nested = cwd + `[ ! -L './src' ] && cd './src' || exit 1
+f='./a'\''b.txt'
+`
+					const guard = `[ ! -L "$f" ] || exit 1
+`
+					const list = guard + `cd "$f" || exit 1
+for f in * .[!.]* ..?*; do [ -L "$f" ] && continue; if [ -d "$f" ]; then printf "%s/\0" "$f"; elif [ -f "$f" ]; then printf "%s\0" "$f"; fi; done; :`
+					const stat = guard + `if [ -d "$f" ]; then echo directory
+elif [ -f "$f" ]; then stat -c '%s:%Y:%i' "$f" 2>/dev/null || stat -f '%z:%m:%i' "$f"
+fi`
+					const read = guard + `[ -f "$f" ] && [ -r "$f" ] || exit 1
+tail -c +1 < "$f" | head -c 524288 | base64`
 					switch exec.Command {
-					case cwd + "cd './'" + list:
+					case root + list:
 						_, _ = io.WriteString(ch, "demo.txt\x00src/\x00")
-					case cwd + "cd './src'" + list:
+					case src + list:
 						_, _ = io.WriteString(ch, "a'b.txt\x00")
-					case cwd + `head -c 65536 './src/a'\''b.txt'`:
-						_, _ = io.WriteString(ch, "remote source")
+					case root + stat, src + stat:
+						_, _ = io.WriteString(ch, "directory\n")
+					case nested + stat:
+						_, _ = io.WriteString(ch, "13:1:2\n")
+					case file + stat:
+						info, err := os.Stat(demo)
+						if err != nil {
+							return
+						}
+						_, _ = fmt.Fprintf(ch, "%d:1:1\n", info.Size())
+					case nested + read:
+						_, _ = io.WriteString(ch, base64.StdEncoding.EncodeToString([]byte("remote source")))
+					case file + read:
+						content, err := os.ReadFile(demo)
+						if err != nil {
+							return
+						}
+						_, _ = io.WriteString(ch, base64.StdEncoding.EncodeToString(content))
 					case cwd + `exec "${SHELL:-/bin/sh}" -i`:
 						go ssh.DiscardRequests(chReqs)
 						_, _ = io.WriteString(ch, "PTY-ready\r\n")
@@ -174,7 +205,7 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 						if err := os.WriteFile(demo, []byte("changed\n"), 0600); err != nil {
 							return
 						}
-					case cwd + "sed -n '1,2000p' < 'demo.txt'", cwd + "cat demo.txt", cwd + "head -c 65536 './demo.txt'":
+					case cwd + "sed -n '1,2000p' < 'demo.txt'", cwd + "cat demo.txt":
 						content, err := os.ReadFile(demo)
 						if err != nil {
 							return

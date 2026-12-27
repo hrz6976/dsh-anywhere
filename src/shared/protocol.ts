@@ -43,6 +43,7 @@ export interface ComponentDownload {
 export type ControlEvent =
   | { readonly event: 'vm-component'; readonly name: string; readonly progress: ComponentDownload | null }
   | { readonly event: 'local-mount-denied'; readonly id: string }
+  | { readonly event: 'ssh-terminal'; readonly workspace: string; readonly cols: number; readonly rows: number; readonly io: MessagePort; readonly reply: MessagePort }
   | { readonly event: 'ssh-command'; readonly workspace: string; readonly command: string; readonly reply: MessagePort }
   | { readonly event: 'boot'; readonly phase: 'storage' | 'download' | 'unpack' | 'restore' | 'host'; readonly bytes?: number }
   | { readonly event: 'vm-asset'; readonly asset: 'kernel' | 'alpine'; readonly state: 'loading' | 'cached' | 'ready' | 'failed'; readonly loaded: number; readonly total: number }

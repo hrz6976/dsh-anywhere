@@ -343,27 +343,6 @@ index 8ddbba8688..032af6e860 100644
        ? {
          disabled: true,
          placeholder: t('placeholder.workspace'),
-diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
-index d2941356a5..3b0f2d8a3c 100644
---- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
-+++ b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
-@@ -112,6 +112,7 @@ export function ConversationSessionHeader({
-   renderSlot, renderFactorySlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
- }: ConversationSessionHeaderProps) {
-   const { getTriggerProps } = useContextMenu()
-+  const ssh = useSessions(s => s.byId[sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
-   const tabs = useConversationViews(value => value)
-   const selectedId = useStore(s => s.view)
-   const active = resolveActiveView(tabs, selectedId)
-@@ -225,7 +226,7 @@ export function ConversationSessionHeader({
-           </>
-         )}
-         <div className={css.headerCorner} data-conversation-header-corner="">
--          {renderSlot('conversation.session.header.corner', {})}
-+          {ssh ? null : renderSlot('conversation.session.header.corner', {})}
-         </div>
-       </div>
-       {showTabs && (
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx b/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
 index bea761a6e3..cbfa9c4ce0 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx
@@ -578,9 +557,17 @@ index 6e99e6f910..c074e06cdd 100644
   * LG breakpoint); a manual toggle below it re-expands over the squeezed center
   * (stores.ts narrowExpanded). */
 diff --git a/packages/client/ui-open-in-app/src/client/context-menus.tsx b/packages/client/ui-open-in-app/src/client/context-menus.tsx
-index 42e0dd8af6..1e1358fb99 100644
+index 42e0dd8af6..19bb4b03af 100644
 --- a/packages/client/ui-open-in-app/src/client/context-menus.tsx
 +++ b/packages/client/ui-open-in-app/src/client/context-menus.tsx
+@@ -1,6 +1,6 @@
+ /** Native path and URL menu contributions, independent of their trigger components. */
+ import { useState } from 'react'
+-import { IconRightUpOutlineRegular, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
++import { IconRightUpOutlineRegular, displayWorkspacePath, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+ import type { Context } from '@deepseek-ai/cordis'
+ import type { ContextMenuTargetMap, MenuAction } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 @@ -91,12 +91,13 @@ export function registerContextMenus(
        await directories.load()
        signal.throwIfAborted()
@@ -598,7 +585,7 @@ index 42e0dd8af6..1e1358fb99 100644
      },
    }), 'open-in-app: Workspace context menu')
    ctx.effect(() => ctx.contextMenus.register({
-@@ -107,8 +108,8 @@ export function registerContextMenus(
+@@ -107,11 +108,11 @@ export function registerContextMenus(
        const absolutePath = requestedPath(sessionId, hostId, path)
        signal.throwIfAborted()
        return [
@@ -608,7 +595,11 @@ index 42e0dd8af6..1e1358fb99 100644
 +          id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(),
            run: () => open(absolutePath, 'reveal'),
          }] : [],
-         { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
+-        { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(absolutePath) },
++        { id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyDirectoryPath'), run: () => copy(displayWorkspacePath(absolutePath)) },
+       ]
+     },
+   }), 'open-in-app: directory context menu')
 @@ -136,7 +137,7 @@ export function registerContextMenus(
        { id: 'sidebar', icon: { key: 'open-in-app.sidebar' }, label: t('menu.openInSidebar'), disabled: !available, run: openIn('sidebar') },
        { id: 'float', icon: { key: 'open-in-app.float' }, label: t('menu.openInFloat'), disabled: !available, run: openIn('float') },
@@ -618,6 +609,15 @@ index 42e0dd8af6..1e1358fb99 100644
        items.push(
          { id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: !desktop,
            ...absolutePath === undefined ? {} : { run: () => open(absolutePath, 'reveal') } },
+@@ -146,7 +147,7 @@ export function registerContextMenus(
+       )
+     }
+     items.push({ id: 'copyPath', icon: { key: 'open-in-app.copy' }, label: t('menu.copyPath'),
+-      run: () => copy(absolutePath ?? requestedPath(sessionId, hostId, path)) })
++      run: () => copy(displayWorkspacePath(absolutePath ?? requestedPath(sessionId, hostId, path))) })
+     return items
+   }
+   // The Host path from each file target's latest successful stat and the answer its menu showed, shared by menus open
 diff --git a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx b/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
 index 42e752f5e7..75426d39ee 100644
 --- a/packages/client/ui-plugin-manager/src/client/PluginDetailShell.tsx
@@ -676,6 +676,52 @@ index 4abaf53fb0..3324ce99bf 100644
 +  }, desktop)), [state.packages, desktop, ownedBySections])
 +  const listedByName = useMemo(() => new Map(listed.map(pkg => [pkg.name, pkg])), [listed])
    const mine = useMemo(() => listed.filter(pkg => !pkg.official), [listed])
+diff --git a/packages/client/ui-primitives/src/client/PathLabel.tsx b/packages/client/ui-primitives/src/client/PathLabel.tsx
+index ed500f738e..7348d7c50b 100644
+--- a/packages/client/ui-primitives/src/client/PathLabel.tsx
++++ b/packages/client/ui-primitives/src/client/PathLabel.tsx
+@@ -4,6 +4,16 @@ import clsx from 'clsx'
+ import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
+ import css from './PathLabel.module.css'
+
++/**
++ * Resolve the user-facing path of a browser workspace without changing its resource address.
++ * @param path - the absolute workspace path.
++ * @returns the path shown in labels and copied from file menus.
++ */
++export function displayWorkspacePath(path: string): string {
++  const browser = (globalThis as { __DSH_BROWSER__?: { remoteHosts?: { displayPath(path: string): string } } }).__DSH_BROWSER__
++  return browser?.remoteHosts?.displayPath(path) ?? path
++}
++
+ /**
+  * Render subdued directories and a primary filename, with the complete path on hover.
+  * Fitting text is left-aligned; overflow clips and fades at the left edge.
+@@ -11,9 +21,10 @@ import css from './PathLabel.module.css'
+  * @param props - File path and attributes for its outer span; callers own toolbar spacing.
+  * @returns the path label.
+  */
+-export function PathLabel({ path, className, ...attributes }: {
++export function PathLabel({ path: address, className, ...attributes }: {
+   path: string
+ } & Omit<HTMLAttributes<HTMLSpanElement>, 'children' | 'title'>) {
++  const path = displayWorkspacePath(address)
+   const boxRef = useRef<HTMLSpanElement>(null)
+   const textRef = useRef<HTMLSpanElement>(null)
+   const { directory, name } = pathPartsOf(path)
+diff --git a/packages/client/ui-primitives/src/client/index.ts b/packages/client/ui-primitives/src/client/index.ts
+index a3bffe2075..f49803414c 100644
+--- a/packages/client/ui-primitives/src/client/index.ts
++++ b/packages/client/ui-primitives/src/client/index.ts
+@@ -28,7 +28,7 @@ export { SegmentedTabs } from './SegmentedTabs.tsx'
+ export type { SegmentedTab } from './SegmentedTabs.tsx'
+ export { Tag } from './Tag.tsx'
+ export type { TagTone } from './Tag.tsx'
+-export { PathLabel } from './PathLabel.tsx'
++export { PathLabel, displayWorkspacePath } from './PathLabel.tsx'
+ export { MarqueeText, useHoverMarquee } from './Marquee.tsx'
+ export type { HoverMarquee, HoverMarqueeOptions, MarqueeTextProps } from './Marquee.tsx'
+ export { Switch } from './Switch.tsx'
 diff --git a/packages/client/ui-session-panel/src/client/ProjectRow.tsx b/packages/client/ui-session-panel/src/client/ProjectRow.tsx
 index 727ee8bf47..802e46d3fa 100644
 --- a/packages/client/ui-session-panel/src/client/ProjectRow.tsx
@@ -1087,7 +1133,7 @@ index 6e20623524..9c74d327c6 100644
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index d577607a38..a1b4c7b52a 100644
+index d577607a38..491bb44624 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -46,7 +46,7 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
@@ -1099,20 +1145,6 @@ index d577607a38..a1b4c7b52a 100644
  }
  
  /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
-@@ -382,7 +382,12 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
-  * names the on-screen Session itself; this seat reports only what it renders
-  * with: the room its kit measured.
-  */
--export function RightbarSeat({
-+export function RightbarSeat(props: RightbarSeatProps): ReactNode {
-+  const ssh = props.useSessions(s => s.byId[props.sessionId]?.cwd?.startsWith('/root/.dsh/ssh-workspaces/'))
-+  return ssh ? null : <LocalRightbar {...props} />
-+}
-+
-+function LocalRightbar({
-   sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom,
-   openTab, closeTab, dropOutside, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
-   active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 diff --git a/packages/client/ui-sidebar-right/src/client/tab-registry.ts b/packages/client/ui-sidebar-right/src/client/tab-registry.ts
 index 3dc755fe04..84419e8594 100644
 --- a/packages/client/ui-sidebar-right/src/client/tab-registry.ts
