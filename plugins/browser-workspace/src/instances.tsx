@@ -19,9 +19,10 @@ const errorStyle: CSSProperties = { ...hint, color: 'var(--dsw-alias-state-error
 const wrap: CSSProperties = { overflowWrap: 'anywhere', userSelect: 'text' }
 const addLabel = zh ? '添加实例' : 'Add instance'
 const copyAddress = zh ? '复制地址' : 'Copy address'
+const tryDirect = zh ? '尝试直连' : 'Try direct link'
 const pasteHint = zh
-  ? '跨站直连可能返回 403 或要求重新登录。建议复制后粘贴到新标签页的地址栏，再按回车。'
-  : 'Cross-site links may return 403 or ask you to sign in again. Copy and paste into a new tab’s address bar, then press Enter.'
+  ? '请复制后粘贴到新标签页的地址栏，再按回车。dsh web 会拒绝跨站直连（403）。'
+  : 'Copy and paste into a new tab’s address bar, then press Enter. dsh web blocks cross-site navigation (403).'
 
 // dsh web rejects Sec-Fetch-Site: cross-site and uses SameSite=Strict
 // cookies. Prefer address-bar navigation unless only the port changes.
@@ -177,7 +178,7 @@ function Editor({ existing, instances, back, close, save, copy }: EditorProps) {
       {instances.length > 0 && <Button onClick={back}>{cancel}</Button>}
       <Button variant={paste ? 'outline' : 'primary'} type={paste ? 'button' : 'submit'}
         onClick={paste ? () => void submit(false) : undefined} disabled={disabled} icon={!existing && <IconRightUpOutlineRegular size={16} />}>
-        {existing ? zh ? '保存' : 'Save' : zh ? '连接' : 'Connect'}
+        {paste ? tryDirect : existing ? zh ? '保存' : 'Save' : zh ? '连接' : 'Connect'}
       </Button>
       {paste && <Button variant="primary" disabled={disabled} icon={<IconCopyOutlineRegular size={16} />} onClick={() => void submit(true)}>
         {login ? zh ? '复制登录链接' : 'Copy sign-in link' : copyAddress}
@@ -262,7 +263,7 @@ function Manager({ close }: { close(): void }) {
             <div style={{ ...line, marginLeft: 'auto', gap: 2 }}>
               <Button size="sm" onClick={() => setEditing(item)}>{zh ? '编辑' : 'Edit'}</Button>
               <Button size="sm" onClick={() => setRemoving(item)}>{zh ? '移除' : 'Remove'}</Button>
-              <Button size="sm" variant={preferPaste(item.address) ? 'ghost' : 'outline'} icon={<IconRightUpOutlineRegular size={14} />} onClick={() => openInstance(item.address)}>{zh ? '打开' : 'Open'}</Button>
+              <Button size="sm" variant={preferPaste(item.address) ? 'ghost' : 'outline'} icon={<IconRightUpOutlineRegular size={14} />} onClick={() => openInstance(item.address)}>{preferPaste(item.address) ? tryDirect : zh ? '打开' : 'Open'}</Button>
               <Button size="sm" variant={preferPaste(item.address) ? 'outline' : 'ghost'} icon={<IconCopyOutlineRegular size={14} />} onClick={() => void copy(item.address)}>{copyAddress}</Button>
             </div>
           </div>)}

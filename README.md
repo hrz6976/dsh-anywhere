@@ -81,7 +81,7 @@ Already running `dsh web`? Choose **Connect to a DSH instance** on the welcome s
 
 - Paste the server address and request pairing. On a signed-in device, open **Settings → Remote connection** on that server, match the code and approve. Approval grants full access to the instance. You can revoke a device there later.
 - Alternatively, paste a sign-in link or choose **QR image** to read a single-use login QR code locally. Check the destination before connecting. Prefer HTTPS and keep sign-in links private.
-- For another site, choose **Copy address** or **Copy sign-in link** and paste into a new tab’s address bar. Direct links from another site can return 403 or show a sign-in screen despite an existing login. **Connect** and **Open** launch a new tab directly where supported.
+- For another site, choose **Copy address** or **Copy sign-in link** and paste into a new tab’s address bar. **Try direct link** can return 403 when `dsh web` blocks cross-site navigation. If only the port differs, use **Connect** or **Open** to launch a new tab directly.
 - Your browser must be able to reach the server directly. Anywhere’s Wisp, Tailscale, EasyTier and SSH settings apply to the local runtime. Only the name and clean address are saved in this browser. Removing an instance just removes the bookmark.
 
 For a local Anywhere workspace, choose either sign-in method below.
