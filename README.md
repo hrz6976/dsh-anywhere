@@ -93,7 +93,7 @@ For a local Anywhere workspace, choose either sign-in method below.
 - **Chat** is the initial default. To change the default for new tasks, choose a mode in **Settings → Agent presets**. Selecting a mode before your first message changes only that conversation.
 - **Agent presets** choose the way the agent works. Use the host icon beside the preset to select a host and directory. Changing presets keeps the workspace. Once the task starts, use a new task to change targets.
 - **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. Choose **Download in background** to keep your current workspace and track progress in the sidebar or, when it’s closed, above the message box. The VM starts only when needed. Check its status in **Settings → Hosts**.
-- **SSH** uses a saved host or one you add in the workspace picker. Manage SSH connections in **Settings → Hosts**. Check the fingerprint against a trusted record. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
+- **SSH** uses a saved host or one you add in the workspace picker. Choose **Manage hosts…** to open **Settings → Hosts**. Check the fingerprint against a trusted record. Use the SSH workspace button to browse files, view Git changes or open a terminal. The terminal needs a POSIX shell and PTY support.
 
 The local VM runs Alpine Linux. In **Workspace write** mode, use `pip install --user <package>` or a virtual environment for Python packages. For system packages, use `apk add <package>`. If the agent gets a read-only filesystem error, it can request approval for that command alone.
 

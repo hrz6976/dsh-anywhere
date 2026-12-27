@@ -1199,11 +1199,7 @@ interface PickerProps {
 }
 type WorkspacePickerProps = PickerProps & { Browser: ComponentType<PickerProps> }
 
-function WorkspaceDirectory(props: WorkspacePickerProps) {
-  return props.open ? <HostDirectory {...props} /> : null
-}
-
-function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
+function HostDirectory({ Browser, manageHosts, ...props }: WorkspacePickerProps & { manageHosts?: () => void }) {
   const selectedPath = useContext(WorkspacePath)
   const ssh = api()!.remoteHosts!
   const hosts = useHosts()
@@ -1243,6 +1239,10 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
         setError('')
         const id = event.currentTarget.value
         if (id === 'add') setEditor(emptyDraft())
+        else if (id === 'manage' && manageHosts) {
+          props.onClose()
+          manageHosts()
+        }
         else if (id === '') setLocal({})
         else setHost(id)
       }}>
@@ -1250,6 +1250,7 @@ function HostDirectory({ Browser, ...props }: WorkspacePickerProps) {
       {host && !hosts.some(h => h.id === host) && <option value={host} disabled>{unavailableHost}</option>}
       {hosts.map(h => <option key={h.id} value={h.id}>{h.label}</option>)}
       <option value="add">＋ {T.addHost}</option>
+      {manageHosts && <option value="manage">{zh ? '管理主机…' : 'Manage hosts…'}</option>}
     </select>
     {error && <span role="alert" style={note(true)}>{error}</span>}
   </div>
@@ -1589,6 +1590,11 @@ export function apply(ctx: Context): void {
 
   const browser = api()
   if (browser === undefined) return
+  function WorkspaceDirectory(props: WorkspacePickerProps) {
+    if (!props.open) return null
+    const settings = ctx.get('settingsNavigation')
+    return <HostDirectory {...props} manageHosts={settings && (() => settings.open({ section: 'hosts' }))} />
+  }
   Object.assign(browser, { WorkspaceDirectory, WorkspaceHost, workspaceLabel, PrepareLocalVm })
   // On iPhone, keep instance management in the sidebar and Hosts settings.
   if (!IOS_APP) Object.assign(browser, { ConnectInstance })
