@@ -153,7 +153,7 @@ SSH agent tools follow the session permission selector beside the message box. T
 
 The **Files** tab shows the selected SSH directory. Use Refresh to see remote changes. File previews skip symbolic links and use `base64` on the server. File search requires `rg` on the server.
 
-In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible. Local session search in the browser matches titles only.
+In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. Use the arrow at the end of the row to open the subagent in the right sidebar and keep the parent conversation visible. Local session search in the browser matches titles only.
 
 If a tab closes during a turn, **Session recovery** lets you choose which tasks to continue when you return. Continuing sends a new model request and may incur charges. Choosing **Don't continue** keeps saved history. Check any work already done before repeating it. Terminal processes are not restored.
 

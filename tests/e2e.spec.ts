@@ -1492,14 +1492,16 @@ test.describe('chrome-only', () => {
         await expect(environment.locator('[data-session-panel-project]')).toHaveCount(0)
         await environment.getByRole('button', { name: '复制远程目录' }).click()
         await expect(environment.getByRole('button', { name: '已复制' })).toBeVisible()
-        await expect(aside).toHaveCount(0)
-        await row.getByRole('button', { name: /Check example text/ }).click()
-        await expect(page.getByRole('button', { name: /切换子智能体/ })).toBeVisible()
       } else {
         await expect(environment.locator('[data-session-panel-project]')).toContainText('default')
-        await aside.click()
-        await expect(page.locator('[data-sidebar-chat]')).toContainText('Inspection complete')
-        await expect(page.locator('[data-message-bubble]').getByText('Delegate the inspection', { exact: true })).toBeVisible()
+      }
+      await aside.click()
+      await expect(page.locator('[data-sidebar-chat]')).toContainText('Inspection complete')
+      await expect(page.locator('[data-message-bubble]').getByText('Delegate the inspection', { exact: true })).toBeVisible()
+      if (host === 'SSH') {
+        if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+        await row.getByText('Check example text', { exact: true }).click()
+        await expect(page.getByRole('button', { name: /切换子智能体/ })).toBeVisible()
       }
     } finally {
       server?.close()
