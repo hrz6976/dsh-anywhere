@@ -82,6 +82,13 @@ jobs:
       # Unit tests import the patched Harness sources and their pnpm dependencies.
       - run: npm run test:unit
 
+      # Only the build job has the compiled CLI needed to start an isolated dsh web.
+      - name: Test pairing with dsh web
+        run: |
+          test -f vendor/deepseek-harness/apps/cli/lib/bin.js
+          command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
+          npx playwright test tests/instances-live.spec.ts --project chrome
+
       # Large immutable prebuilds and npm WASM payloads are already present in git/node_modules
       # on every runner and are re-linked by `scripts/link-dist-assets.mjs` after download.
       - uses: actions/upload-artifact@v7.0.1
