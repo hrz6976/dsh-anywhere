@@ -21,6 +21,17 @@ const STORE_HOSTS = 'hosts'
 const STORE_SECRETS = 'secrets'
 const SESSION_SECRET_PREFIX = 'dsh-browser:remote-secret:'
 
+// Tabs can save a host and its credentials at different times. A host ID alone
+// cannot tell us which account a stored password or key belongs to.
+interface StoredSecret {
+  account: string
+  secret: RemoteHostSecret
+}
+
+function account(host: RemoteHostConfig): string {
+  return JSON.stringify([host.transport, host.host, host.port, host.username, host.authMethod])
+}
+
 interface KeyValueEntry<T = unknown> {
   readonly key: string
   readonly value: T
@@ -121,10 +132,13 @@ export class RemoteHostStore {
     if (this.db === null) return
     const [hostEntries, secretEntries] = await Promise.all([
       readAllEntries<RemoteHostConfig>(this.db, STORE_HOSTS),
-      readAllEntries<RemoteHostSecret>(this.db, STORE_SECRETS),
+      readAllEntries<StoredSecret>(this.db, STORE_SECRETS),
     ])
     for (const entry of hostEntries) this.hosts.set(entry.key, entry.value)
-    for (const entry of secretEntries) this.persistedSecrets.set(entry.key, entry.value)
+    for (const { key, value } of secretEntries) {
+      const host = this.hosts.get(key)
+      if (host && value.account === account(host)) this.persistedSecrets.set(key, value.secret)
+    }
   }
 
   private enqueueWrite(fn: () => Promise<void>): Promise<void> {
@@ -149,7 +163,7 @@ export class RemoteHostStore {
     const prev = this.hosts.get(host.id)
     const endpointChanged = prev !== undefined
       && (prev.host !== host.host || prev.port !== host.port || prev.transport !== host.transport)
-    if (prev && (endpointChanged || prev.username !== host.username || prev.authMethod !== host.authMethod)) {
+    if (prev && account(prev) !== account(host)) {
       await this.setHostSecret(host.id, null)
     }
     const normalized: RemoteHostConfig = endpointChanged
@@ -191,18 +205,23 @@ export class RemoteHostStore {
 
   credentialScope(hostId: string): 'browser' | 'tab' | null {
     if (!this.getHostSecret(hostId)) return null
-    return this.persistedSecrets.has(hostId) ? 'browser' : 'tab'
+    return this.memSecrets.has(hostId) ? 'tab' : 'browser'
   }
 
   getHostSecret(hostId: string): RemoteHostSecret | null {
+    const host = this.hosts.get(hostId)
+    if (!host) return null
     const mem = this.memSecrets.get(hostId)
     if (mem !== undefined) return { ...mem }
     try {
       const raw = this.sessionStore?.getItem(`${SESSION_SECRET_PREFIX}${hostId}`)
       if (raw) {
-        const parsed = JSON.parse(raw) as RemoteHostSecret
-        this.memSecrets.set(hostId, parsed)
-        return { ...parsed }
+        const saved = JSON.parse(raw) as StoredSecret
+        if (saved?.account === account(host) && saved.secret) {
+          this.memSecrets.set(hostId, saved.secret)
+          return { ...saved.secret }
+        }
+        this.sessionStore?.removeItem(`${SESSION_SECRET_PREFIX}${hostId}`)
       }
     } catch { /* ignore */ }
     const persisted = this.persistedSecrets.get(hostId)
@@ -220,18 +239,23 @@ export class RemoteHostStore {
       }
       return
     }
-    const copy: RemoteHostSecret = { ...secret }
-    this.memSecrets.set(hostId, copy)
+    const host = this.hosts.get(hostId)
+    if (!host) throw new Error('Unknown SSH host')
+    const saved = { account: account(host), secret: { ...secret } }
     if (persist) {
-      this.persistedSecrets.set(hostId, copy)
+      this.memSecrets.delete(hostId)
+      this.persistedSecrets.set(hostId, saved.secret)
       try { this.sessionStore?.removeItem(`${SESSION_SECRET_PREFIX}${hostId}`) } catch { /* ignore */ }
       if (this.db !== null) {
         const db = this.db
-        await this.enqueueWrite(() => putEntry(db, STORE_SECRETS, hostId, copy))
+        await this.enqueueWrite(() => putEntry(db, STORE_SECRETS, hostId, saved))
       }
     } else {
+      this.memSecrets.set(hostId, saved.secret)
       this.persistedSecrets.delete(hostId)
-      try { this.sessionStore?.setItem(`${SESSION_SECRET_PREFIX}${hostId}`, JSON.stringify(copy)) } catch { /* ignore */ }
+      try {
+        this.sessionStore?.setItem(`${SESSION_SECRET_PREFIX}${hostId}`, JSON.stringify(saved))
+      } catch { /* The in-memory credential remains usable in this page. */ }
       if (this.db !== null) {
         const db = this.db
         await this.enqueueWrite(() => deleteEntry(db, STORE_SECRETS, hostId))

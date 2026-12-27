@@ -27,6 +27,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   const host = store.getHost(id)
   if (!host) throw new Error('Unknown SSH host')
   if (!['auto', 'tailscale', 'easytier'].includes(host.transport)) throw new Error('Select an SSH network')
+  const secret = store.getHostSecret(id)
   const cd = 'cd ' + shellPath(directory ?? host.workingDirectory ?? '')
   const meshes = network.meshes()
   const [prefs, ts, et] = await Promise.all([
@@ -51,7 +52,10 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   const lifetime = transport === 'wisp' ? undefined : meshes[transport]?.signal
   lifetime?.throwIfAborted()
   signal.throwIfAborted()
-  const secret = store.getHostSecret(id)
+  const assertCurrent = () => {
+    if (JSON.stringify(store.getHost(id)) !== JSON.stringify(host)) throw new Error('SSH host changed during connection')
+  }
+  assertCurrent()
   if ((host.authMethod === 'password' && !secret?.password) || (host.authMethod === 'privateKey' && !secret?.privateKeyPem)) {
     throw new Error(/^zh\b/i.test(document.documentElement.lang || navigator.language)
       ? '请编辑主机，重新输入 SSH 凭据。' : 'Edit this host to enter SSH credentials again.')
@@ -83,8 +87,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
       password: secret?.password, privateKeyPem: secret?.privateKeyPem, passphrase: secret?.passphrase,
       expectedFingerprint: host.hostKeyFingerprint, wispUrl: prefs.effectiveWispUrl,
     })
-    const current = store.getHost(id)
-    if (!current || JSON.stringify(current) !== JSON.stringify(host)) throw new Error('SSH host changed during verification')
+    assertCurrent()
     if (!host.hostKeyFingerprint) await store.setHostPin(id, conn.hostKeyType, conn.hostKeyFingerprint)
     const script = (command: string) => sshScript(cd + ' || exit 1\n' + command)
     const exec = (command: string, timeout = 30_000) => client.sshExec(conn.connId, script(command), timeout)

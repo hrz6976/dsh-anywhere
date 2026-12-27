@@ -147,6 +147,8 @@ Linux tools use the VM's ext4 disk for temporary files (`$TMPDIR`) and caches (`
 
 Use an explicit path under `/tmp` or the workspace to exchange files with Node, Office and other host commands. Those shared paths have limited memory mapping support. For memory maps of files opened for writing, use `$TMPDIR`.
 
+**SSH credentials** are tied to the network, host, port, username and authentication method. If you saved a password or key before this update, edit the host and enter it again once. Saved host settings and fingerprints stay in place.
+
 SSH agent tools follow the session permission selector beside the message box. There is no separate prompt for each remote command. **Read-only** blocks file changes. **Workspace write** permits writes in the selected remote directory and temporary storage. Both modes require a working `bwrap` on Linux or `sandbox-exec` on macOS. If the host cannot enforce the selected mode, the tool stops. **Full access** runs directly with the SSH account's permissions. Files outside the workspace may be readable in all modes. A terminal you open yourself runs as the SSH account.
 
 In the **Session panel**, check the SSH host and copy the remote directory without opening a connection. Select a subagent row to open its conversation. In a local workspace, the arrow at the end of the row also opens it in the right sidebar so the parent conversation stays visible. Local session search in the browser matches titles only.

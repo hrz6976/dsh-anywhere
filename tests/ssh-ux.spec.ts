@@ -79,7 +79,7 @@ test.describe('SSH UX (chrome-only)', () => {
     await expect(hosts).toContainText('尚未保存')
   })
 
-  test('connection feedback and cancellation stay on the selected host', async ({ page }) => {
+  test('rejecting a fingerprint leaves the host unpinned and a retry can connect', async ({ page }) => {
     const remote = await startMockRemoteHost()
     const relay = await startLoopbackWispServer()
     try {
@@ -104,8 +104,14 @@ test.describe('SSH UX (chrome-only)', () => {
       await expect(page.locator('#dsh-remote-host-modal')).toContainText(remote.info.fingerprint)
       await expect(button(first, '取消')).toHaveCount(1)
       await expect(button(second, '测试 SSH')).toHaveCount(1)
+      await button(page, '拒绝').click()
+      await expect(first.getByRole('status')).toContainText('rejected')
+      await expect(first.getByText('SSH 指纹')).toHaveCount(0)
+      await button(first, '测试 SSH').click()
+      await expect(page.locator('#dsh-remote-host-modal')).toContainText(remote.info.fingerprint)
       await page.getByRole('button', { name: '信任并继续' }).click()
       await expect(first.getByRole('status')).toContainText('连接成功')
+      await expect(first.getByText('SSH 指纹')).toBeVisible()
       await expect(second.getByRole('status')).toHaveCount(0)
       await page.setViewportSize({ width: 390, height: 760 })
       await expect.poll(() => first.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)

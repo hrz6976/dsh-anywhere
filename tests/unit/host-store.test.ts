@@ -130,6 +130,33 @@ describe('RemoteHostStore', () => {
     await expect(store.saveHost({ ...wispHost, authMethod: 'tailscale' })).rejects.toThrow(/transport="tailscale"/)
   })
 
+  it('drops a tab credential on reload if another tab repointed the host', async () => {
+    const { factory: indexedDB } = createFakeIndexedDB()
+    const sessionStorage = createFakeSessionStorage()
+    const tab = await RemoteHostStore.open({ indexedDB, sessionStorage })
+    await tab.saveHost(wispHost)
+    await tab.setHostSecret(wispHost.id, { password: 'original' })
+    await tab.setHostPin(wispHost.id, 'ssh-ed25519', 'SHA256:pin')
+    const other = await RemoteHostStore.open({ indexedDB, sessionStorage: createFakeSessionStorage() })
+    await other.saveHost({ ...wispHost, host: 'different.example.com' })
+    const reloaded = await RemoteHostStore.open({ indexedDB, sessionStorage })
+    expect(reloaded.getHostSecret(wispHost.id)).toBeNull()
+    expect(reloaded.credentialScope(wispHost.id)).toBeNull()
+  })
+
+  it('ignores a persistent credential written by a stale tab after an account change', async () => {
+    const { factory: indexedDB } = createFakeIndexedDB()
+    const open = () => RemoteHostStore.open({ indexedDB, sessionStorage: null })
+    const first = await open()
+    await first.saveHost(wispHost)
+    const second = await open()
+    await second.saveHost({ ...wispHost, username: 'bob' })
+    await first.setHostSecret(wispHost.id, { password: 'alice-only' }, true)
+    const reloaded = await open()
+    expect(reloaded.getHost(wispHost.id)?.username).toBe('bob')
+    expect(reloaded.getHostSecret(wispHost.id)).toBeNull()
+  })
+
   it('stores ephemeral secrets in sessionStorage and persisted secrets in IndexedDB', async () => {
     const idb = createFakeIndexedDB()
     const ss = createFakeSessionStorage()
