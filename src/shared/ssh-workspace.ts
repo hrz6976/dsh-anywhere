@@ -7,6 +7,13 @@ export function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
+// sshd passes the command to the account's login shell. Keep POSIX syntax and
+// globs inside sh, and escape both ' and \ outside single quotes for fish too.
+export function sshScript(script: string): string {
+  if (script.includes('\0')) throw new Error('NUL is not supported by the shell')
+  return "exec /bin/sh -c '" + script.replace(/['\\]/g, "'\\$&'") + "'"
+}
+
 // The SSH connection starts in the verified physical directory. Resolve grants there:
 // Harness's local workspace path and additional writable roots belong to the browser.
 export function sshCommand(command: string, mode: 'read-only' | 'workspace-write' | 'danger-full-access'): string {

@@ -1,4 +1,4 @@
-import { quote, sshRoot } from '../shared/ssh-workspace.ts'
+import { quote, sshRoot, sshScript } from '../shared/ssh-workspace.ts'
 import { displayTerminal } from './ssh-terminal.ts'
 import type { RemoteHostConfig } from '../remote/types.ts'
 import type { RemoteHostStore } from '../remote/host-store.ts'
@@ -86,12 +86,13 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     const current = store.getHost(id)
     if (!current || JSON.stringify(current) !== JSON.stringify(host)) throw new Error('SSH host changed during verification')
     if (!host.hostKeyFingerprint) await store.setHostPin(id, conn.hostKeyType, conn.hostKeyFingerprint)
-    const exec = (command: string, timeout = 30_000) => client.sshExec(conn.connId, cd + ' || exit 1\n' + command, timeout)
+    const script = (command: string) => sshScript(cd + ' || exit 1\n' + command)
+    const exec = (command: string, timeout = 30_000) => client.sshExec(conn.connId, script(command), timeout)
     const result = await exec('pwd -P')
     const cwd = result.stdout.replace(/\r?\n$/, '')
     if (result.exitCode || !cwd.startsWith('/') || /[\r\n]/.test(cwd)) throw new Error(result.stderr || 'SSH directory unavailable')
     const terminal = (cols: number, rows: number, port: MessagePort) =>
-      client.terminal(conn.connId, cd + ' || exit 1\nexec "${SHELL:-/bin/sh}" -i', cols, rows, port)
+      client.terminal(conn.connId, script('exec "${SHELL:-/bin/sh}" -i'), cols, rows, port)
     const pinned = identity(host.hostKeyFingerprint ? host : { ...host, hostKeyType: conn.hostKeyType, hostKeyFingerprint: conn.hostKeyFingerprint })
     return { cwd, exec, terminal, close, identity: pinned }
   } catch (err) {

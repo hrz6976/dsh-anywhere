@@ -120,6 +120,11 @@ func handleSSH(raw net.Conn, cfg *ssh.ServerConfig) {
 					_ = req.Reply(true, nil)
 					var exec struct{ Command string }
 					_ = ssh.Unmarshal(req.Payload, &exec)
+					script, ok := strings.CutPrefix(exec.Command, "exec /bin/sh -c '")
+					if !ok || !strings.HasSuffix(script, "'") {
+						return
+					}
+					exec.Command = strings.NewReplacer("'\\''", "'", "'\\\\'", "\\").Replace(strings.TrimSuffix(script, "'"))
 					const cwd = "cd '/srv/demo project' || exit 1\n"
 					// Recognize the sandbox envelope, but never evaluate the submitted shell text.
 					mode := "danger-full-access"
