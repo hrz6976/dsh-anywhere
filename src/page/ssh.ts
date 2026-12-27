@@ -63,9 +63,12 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
   // Each connection owns its worker and socket. A settings change only affects new dials.
   const worker = new Worker(workerUrl, { type: 'module', name: 'dsh-ssh-' + id })
   const client = new RemoteSshWorkerClient(worker)
+  // A running PTY uses its own MessagePort. Terminating the worker skips its exit message.
+  const disconnected = new AbortController()
   const close = () => {
     lifetime?.removeEventListener('abort', close)
     signal.removeEventListener('abort', close)
+    disconnected.abort()
     client.close()
   }
   lifetime?.addEventListener('abort', close, { once: true })
@@ -97,7 +100,7 @@ export async function connectSsh(store: RemoteHostStore, id: string, network: Ss
     const terminal = (cols: number, rows: number, port: MessagePort) =>
       client.terminal(conn.connId, script('exec "${SHELL:-/bin/sh}" -i'), cols, rows, port)
     const pinned = identity(host.hostKeyFingerprint ? host : { ...host, hostKeyType: conn.hostKeyType, hostKeyFingerprint: conn.hostKeyFingerprint })
-    return { cwd, exec, terminal, close, identity: pinned }
+    return { cwd, exec, terminal, close, identity: pinned, disconnected: disconnected.signal }
   } catch (err) {
     close()
     signal.throwIfAborted()
@@ -190,7 +193,7 @@ export function sshWorkspaces(store: () => Promise<RemoteHostStore>, network: Ss
     },
     async terminal(workspace: string, container: HTMLElement, signal: AbortSignal) {
       const ssh = await verified(workspace, signal)
-      try { await displayTerminal(container, ssh.terminal, signal) } finally { ssh.close() }
+      try { await displayTerminal(container, ssh.terminal, ssh.disconnected) } finally { ssh.close() }
     },
     target,
     async check(id: string, signal?: AbortSignal) {

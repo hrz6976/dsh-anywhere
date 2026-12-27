@@ -1655,6 +1655,18 @@ test.describe('chrome-only', () => {
       await workspace.getByRole('button', { name: 'Git Diff' }).click()
       await expect(page.getByRole('dialog')).toContainText('+changed')
       expect(await page.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.includes('/xterm.')))).toBe(false)
+      // Stop just the terminal worker after the PTY has started, without a remote exit message.
+      await page.evaluate(() => {
+        const Original = window.Worker
+        window.Worker = class extends Original {
+          constructor(url: string | URL, options?: WorkerOptions) {
+            super(url, options)
+            if (!options?.name?.startsWith('dsh-ssh-')) return
+            window.Worker = Original
+            window.addEventListener('test-ssh-crash', () => this.dispatchEvent(new ErrorEvent('error')), { once: true })
+          }
+        }
+      })
       await page.getByRole('button', { name: 'SSH 终端' }).click()
       const screen = page.locator('.xterm-accessibility-tree')
       await expect(screen).toContainText('PTY-ready')
@@ -1672,8 +1684,10 @@ test.describe('chrome-only', () => {
       expect(relay.connections).toBe(firstCount)
       await page.keyboard.type('hello')
       await expect(screen).toContainText('hello')
-      await page.getByRole('button', { name: '断开终端' }).click()
+      await page.evaluate(() => { window.dispatchEvent(new Event('test-ssh-crash')) })
+      await expect(workspace.getByRole('status')).toHaveText('已断开')
       await expect(screen).toHaveCount(0)
+      await page.getByRole('button', { name: '断开终端' }).click()
       await page.reload()
       await expect(target).toBeVisible()
       const panel = page.locator('[data-session-panel-toggle]')
