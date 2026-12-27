@@ -193,7 +193,8 @@ jobs:
           path: dist
       - run: node scripts/link-dist-assets.mjs
 
-      - if: matrix.project == 'chrome' && !matrix.version
+      # The loopback SSH server runs under Go in both Chrome and WebKit.
+      - if: matrix.shard
         uses: actions/setup-go@v5
         with:
           go-version-file: go/remote-core/go.mod
