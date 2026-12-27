@@ -1,8 +1,10 @@
 import { defineTool, type ToolDefinition, type ParameterSchemaSpec, type InferArgs } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { sshFiles } from './ssh-files.ts'
 import { execute } from '@dsh-browser/ssh-tool'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
+import type {} from '@deepseek-ai/dsh-api-workspace-files'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -72,6 +74,10 @@ class SshTools extends NativeToolRegistry {
 }
 
 export function apply(ctx: Context): void {
+  ctx.on('workspace-files/access', ({ roots }) => {
+    const root = roots.find(binding => binding.host.kind === 'local' && isSshWorkspace(binding.rootDir))
+    return root && sshFiles(root.rootDir, execute)
+  })
   // A tab can close before the first periodic checkpoint. A stale blank row hides the saved conversation.
   ctx.on('session/event', (session, event) => {
     if (event.type === 'session/title' || (event.type === 'turn/start' && event.data.turn === 1)) {

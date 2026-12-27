@@ -1,3 +1,41 @@
+diff --git a/packages/api/workspace-files/src/index.ts b/packages/api/workspace-files/src/index.ts
+index d203e574d7..2d3ec3bd4d 100644
+--- a/packages/api/workspace-files/src/index.ts
++++ b/packages/api/workspace-files/src/index.ts
+@@ -48,6 +48,10 @@ export type * from './types.ts'
+ export type { WorkspaceFileScope } from './scope-auth.ts'
+
+ declare module '@deepseek-ai/cordis' {
++  interface Events {
++    /** Supply read-only access for a virtual workspace rooted on the local host. */
++    'workspace-files/access'(scope: WorkspaceFileScope): HostAccess | undefined
++  }
+   interface Context {
+     /** Host owner of the `workspaceFiles` Remote namespace. */
+     workspaceFiles: WorkspaceFiles
+@@ -360,7 +364,7 @@ export class WorkspaceFiles extends TypertRemoteService {
+     signal: AbortSignal,
+   ): AsyncIterable<WorkspaceFileWatchFrame> {
+     const host = authorizeLocation(workspaceFileScope, location)
+-    if (host.kind === 'exec-host') {
++    if (host.kind === 'exec-host' || this.ctx.bail('workspace-files/access', workspaceFileScope)) {
+       throw new RemoteError(
+         'workspace-file/watch-unsupported',
+         'Watching files or directories on a remote execution host is not supported',
+@@ -475,7 +479,12 @@ export class WorkspaceFiles extends TypertRemoteService {
+     run: (access: HostAccess) => Promise<T>,
+     pathField = 'path',
+   ): Promise<T> {
+-    return this.withHostAccess(authorizeLocation(scope, location, pathField), run)
++    const host = authorizeLocation(scope, location, pathField)
++    if (host.kind === 'local') {
++      const access = this.ctx.bail('workspace-files/access', scope)
++      if (access) return run(access)
++    }
++    return this.withHostAccess(host, run)
+   }
+
+   /** Authorize a directory location on its host and confine it to the Session's authorized roots. */
 diff --git a/packages/boot/app-boot/src/profile.ts b/packages/boot/app-boot/src/profile.ts
 index 11cc5d711a..5536253e05 100644
 --- a/packages/boot/app-boot/src/profile.ts
