@@ -1,4 +1,5 @@
 import type { WorkerHost } from '#dsh-runtime/worker-host.ts'
+import type { FsWriteOptions } from '@deepseek-ai/dsh-fs'
 import { execInVm } from './boot.ts'
 
 export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
@@ -7,14 +8,14 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
 
   const { Context } = await modules.internal.import('@deepseek-ai/cordis') as {
     Context: new () => {
-      plugin(p: unknown, config?: unknown): Promise<{ dispose(): Promise<void> }>
+      use(p: unknown, config?: unknown): Promise<{ dispose(): Promise<void> }>
       fiber: { dispose(): Promise<void> }
       provide(name: string): void
       set(name: string, value: unknown): void
       fs: {
         sandboxMode?: string
         resolve(p: string, o?: { cwd?: string }): Promise<{ targetKey: string; displayPath: string }>
-        writeText(t: unknown, c: string, e?: unknown, s?: AbortSignal, p?: unknown): Promise<{ operation: string; version: string; before: string | null; after: string }>
+        writeText(t: unknown, c: string, options: FsWriteOptions): Promise<{ operation: string; version: string }>
         readText(t: unknown): Promise<string>
         editText(t: unknown, req: { oldString: string; newString: string; replaceAll: boolean }, e?: { version: string }, s?: AbortSignal, p?: unknown): Promise<{ version: string; before: string; after: string }>
         patchText(t: unknown, hunks: unknown[], e?: { version: string }, s?: AbortSignal, p?: unknown): Promise<{ version: string; before: string; after: string }>
@@ -62,15 +63,15 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
   ctx.provide('sandboxPolicy')
   ctx.set('sandboxPolicy', mockPolicy)
   const fsModule = await modules.internal.import('@deepseek-ai/dsh-fs-sandbox') as { default: unknown }
-  await ctx.plugin(fsModule.default, { cwd: root })
-  await ctx.plugin(runtimeMod.LinuxSubprocessRuntime)
-  await ctx.plugin(runtimeMod.LinuxSandboxProvider)
+  await ctx.use(fsModule.default, { cwd: root })
+  await ctx.use(runtimeMod.LinuxSubprocessRuntime)
+  await ctx.use(runtimeMod.LinuxSandboxProvider)
 
   try {
     await execInVm('sh', ['-ec', `rm -rf ${root} && mkdir -p ${root} /root/.dsh/attachments`])
 
     const target = await ctx.fs.resolve('app.txt')
-    const w1 = await ctx.fs.writeText(target, 'line1\nline2\nline3\n', { kind: 'createIfAbsent' })
+    const w1 = await ctx.fs.writeText(target, 'line1\nline2\nline3\n', { createMode: 0o644, expected: { kind: 'createIfAbsent' } })
     const edited = await ctx.fs.editText(target, { oldString: 'line2', newString: 'LINE_TWO', replaceAll: false }, { version: w1.version })
     const parsed = parsePatch('*** Begin Patch\n*** Update File: app.txt\n@@\n line1\n-LINE_TWO\n+PATCHED_TWO\n line3\n*** End Patch')
     await ctx.fs.patchText(target, parsed[0]!.hunks!, { version: edited.version })
@@ -86,7 +87,7 @@ export async function runVmRuntimeProbe(host: WorkerHost | undefined) {
     let deniedCode: string | null = null
     try {
       const outside = await ctx.fs.resolve('/etc/should-fail')
-      await ctx.fs.writeText(outside, 'nope')
+      await ctx.fs.writeText(outside, 'nope', { createMode: 0o644 })
     } catch (e) {
       deniedCode = (e as { code?: string }).code ?? String(e)
     }

@@ -50,11 +50,11 @@ interface BrowserApiWindow {
   }
 }
 
-async function onboard(page: Page, preset: 'chat' | 'standard' = 'standard', url = '/'): Promise<void> {
+async function onboard(page: Page, preset: 'chat' | 'legacy' = 'legacy', url = '/'): Promise<void> {
   await page.goto(url)
   if (process.env.DSH_TEST_CHROME === '116') await page.locator('#chat-only').click()
   await finishOnboarding(page)
-  if (preset === 'standard') await selectStandard(page)
+  if (preset === 'legacy') await selectLegacy(page)
 }
 
 async function finishOnboarding(page: Page, key = 'sk-test-0000000000000000'): Promise<void> {
@@ -68,11 +68,11 @@ async function finishOnboarding(page: Page, key = 'sk-test-0000000000000000'): P
   await page.locator('[data-composer-input]').waitFor()
 }
 
-async function selectStandard(page: Page) {
+async function selectLegacy(page: Page) {
   const chat = page.getByRole('button', { name: '聊天模式' }).first()
   await chat.click()
-  await page.getByText('标准模式', { exact: true }).last().click()
-  await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+  await page.getByText('传统模式', { exact: true }).last().click()
+  await expect(page.getByRole('button', { name: '传统模式' }).first()).toBeVisible()
 }
 
 async function selectDefaultWorkspace(page: Page): Promise<void> {
@@ -91,19 +91,19 @@ async function selectSshDemo(page: Page, url: string, host: { sshPort: number; f
       port: host.sshPort, hostKeyFingerprint: host.fingerprint, workingDirectory: '/srv/demo project', transport: 'auto', authMethod: 'password' })
     await api.remoteHosts.setSecret('remote', { password: 'e2e-ssh-password' })
   }, { url, host })
-  await selectStandard(page)
+  await selectLegacy(page)
   await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click()
   const picker = page.getByRole('dialog', { name: '选择文件夹' })
   await picker.getByLabel('选择主机').selectOption('remote')
   await expect(picker.getByText('src', { exact: true })).toBeVisible()
   await picker.getByRole('button', { name: '打开', exact: true }).click()
   await expect(page.getByRole('button', { name: '工作区主机 · SSH Demo' })).toBeVisible()
-  await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: '传统模式' }).first()).toBeVisible()
 }
 
 async function send(page: Page, text: string): Promise<void> {
   // Workspace controls can briefly mount before the Chat projection arrives.
-  if (await page.getByRole('button', { name: '标准模式' }).first().isVisible()) await selectDefaultWorkspace(page)
+  if (await page.getByRole('button', { name: '传统模式' }).first().isVisible()) await selectDefaultWorkspace(page)
   const editor = page.locator('[data-composer-input]')
   await expect(editor).toBeEditable()
   await editor.click()
@@ -138,11 +138,11 @@ async function openWorkspaceFiles(page: Page): Promise<void> {
 }
 
 // ── Cross-engine scenarios (Chrome + WebKit iPhone 13) ───────────────────────
-test('the browser bundle offers Chat and Standard before the first turn', async ({ page }) => {
+test('the browser bundle offers Chat, Agent and Legacy before the first turn', async ({ page }) => {
   await onboard(page)
-  const preset = page.getByRole('button', { name: /标准模式|聊天模式/ }).first()
+  const preset = page.getByRole('button', { name: /传统模式|聊天模式/ }).first()
   await preset.click()
-  for (const label of ['聊天模式', '标准模式']) {
+  for (const label of ['聊天模式', '智能体模式', '传统模式']) {
     await expect(page.getByText(label, { exact: true }).last()).toBeVisible()
   }
 })
@@ -867,7 +867,7 @@ test('Agent preset settings persist the new task default independently of a one-
     if (browserName === 'webkit') await page.getByRole('button', { name: '打开侧边栏' }).last().click()
     await page.getByText('更多').last().click()
     await page.getByText('设置', { exact: true }).click()
-    await page.getByRole('button', { name: 'Agent 预设', exact: true }).click()
+    await page.getByRole('button', { name: '会话模式', exact: true }).click()
   }
   const preset = (id: string) => page.locator(`[data-agent-preset-id="${id}"] button[aria-pressed]`)
   if (browserName === 'chromium') await mockModel(page, [[{ type: 'text', text: 'One-off Chat reply' }]])
@@ -878,9 +878,9 @@ test('Agent preset settings persist the new task default independently of a one-
   await expect(preset('standard')).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('Escape')
   if (browserName === 'webkit') await page.getByRole('button', { name: '收起侧边栏' }).first().click()
-  const standard = page.getByRole('button', { name: '标准模式', exact: true }).first()
-  await expect(standard).toBeVisible()
-  await standard.click()
+  const legacy = page.getByRole('button', { name: /传统模式/ }).first()
+  await expect(legacy).toBeVisible()
+  await legacy.click()
   await page.getByText('聊天模式', { exact: true }).last().click()
   await expect(page.getByRole('button', { name: '聊天模式', exact: true }).first()).toBeVisible()
   // Only Chromium routes Worker requests to the mock model.
@@ -895,7 +895,7 @@ test('Agent preset settings persist the new task default independently of a one-
   if (browserName === 'chromium') {
     await expect(reply).toBeVisible()
     await page.getByText('新会话', { exact: true }).first().click()
-    await expect(standard).toBeVisible()
+    await expect(legacy).toBeVisible()
   }
   await openPresets()
   await expect(preset('standard')).toHaveAttribute('aria-pressed', 'true')
@@ -1394,7 +1394,7 @@ test.describe('chrome-only', () => {
     await expect(page.getByRole('treeitem', { name: /^Title/ }).first()).toBeVisible()
   })
 
-  test('a started Chat has no Agent task shortcut and a new session still offers Standard', async ({ page }) => {
+  test('a started Chat has no Agent task shortcut and a new session still offers Legacy mode', async ({ page }) => {
     await mockModel(page, [[{ type: 'text', text: 'chat response' }]])
     await onboard(page, 'chat')
     const permissions = page.getByRole('button', { name: /工作区内修改|仅可查看|完全权限/ })
@@ -1403,7 +1403,7 @@ test.describe('chrome-only', () => {
     await expect(page.getByText('chat response', { exact: true }).first()).toBeVisible()
     await expect(page.getByRole('button', { name: '新建 Agent 任务', exact: true })).toHaveCount(0)
     await page.getByText('新会话', { exact: true }).first().click()
-    await selectStandard(page)
+    await selectLegacy(page)
     await expect(permissions.first()).toBeVisible()
     await expect(page.locator('[data-composer-input]')).toBeEmpty()
   })
@@ -1474,7 +1474,7 @@ test.describe('chrome-only', () => {
       ])
       await onboard(page, 'chat')
       if (server && relay) await selectSshDemo(page, relay.url, server.info)
-      else await selectStandard(page)
+      else await selectLegacy(page)
       const modelRequest = page.waitForRequest(req => req.url().includes('/messages') && req.postDataJSON()?.tools?.length > 0)
       await send(page, 'Delegate the inspection')
       expect((await modelRequest).postData()?.includes('apk add <package>')).toBe(host === 'local')
@@ -1758,7 +1758,7 @@ test.describe('chrome-only', () => {
     }
   })
 
-  test('a new Standard session after Chat preserves its draft when switching to SSH and can cancel a running tool', async ({ page }) => {
+  test('a new Legacy mode session after Chat preserves its draft when switching to SSH and can cancel a running tool', async ({ page }) => {
     const server = await startMockRemoteHost()
     const relay = await startLoopbackWispServer()
     try {
@@ -1774,7 +1774,7 @@ test.describe('chrome-only', () => {
       expect(tools[0]).not.toContain('ssh_exec')
       expect(tools[0]).not.toContain('bash')
       await page.getByText('新会话', { exact: true }).first().click()
-      await selectStandard(page)
+      await selectLegacy(page)
       await page.locator('[data-composer-input]').fill('wait at the remote host')
       await page.evaluate(async ({ port, url }) => {
         const api = (window as unknown as BrowserApiWindow).__DSH_BROWSER__
@@ -2024,7 +2024,7 @@ test.describe('chrome-only', () => {
       if (idx === 0) await onboard(page)
       else {
         await page.getByText('新会话', { exact: true }).first().click()
-        await selectStandard(page)
+        await selectLegacy(page)
       }
       await choosePermission(page, mode)
       await send(page, `perm ${mode}`)
@@ -2258,7 +2258,7 @@ PY`,
     await onboard(page)
     await choosePermission(page, '仅可查看')
     await selectDefaultWorkspace(page)
-    await expect(page.getByRole('button', { name: '标准模式' }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: '传统模式' }).first()).toBeVisible()
     await expect(page.getByRole('button', { name: /仅可查看/ }).first()).toBeVisible()
     await send(page, 'commit read-only')
     await expect.poll(() => results.length).toBeGreaterThanOrEqual(1)
@@ -2315,7 +2315,7 @@ PY`,
     ])
     await onboard(page, 'chat')
     await page.getByRole('button', { name: '聊天模式' }).first().click()
-    await page.getByRole('menuitem', { name: /PTC 模式/ }).click()
+    await page.getByRole('menuitem', { name: /智能体模式/ }).click()
     await selectDefaultWorkspace(page)
     await send(page, 'Run a program')
     const progress = page.getByRole('progressbar', { name: /edge/i })
@@ -2337,7 +2337,7 @@ PY`,
     expect(await readText(page, '/workspaces/default/ptc-result.txt')).toBe('42')
   })
 
-  test('Edge.js creation mode installs a local decoration and reloads edits in the composer', async ({ page }) => {
+  test('Edge.js installs a local decoration and reloads edits in the composer', async ({ page }) => {
     test.setTimeout(100_000)
     const results = await mockModel(page, [
       [{ type: 'tool_use', id: 'install', name: 'plugin_manager', input: {
@@ -2345,9 +2345,7 @@ PY`,
       } }],
       [{ type: 'text', text: 'Installed decoration' }],
     ])
-    await onboard(page, 'chat')
-    await page.getByRole('button', { name: '聊天模式' }).first().click()
-    await page.getByText('创造模式', { exact: true }).last().click()
+    await onboard(page)
     const folder = join(ROOT, '../vendor/deepseek-harness/packages/preset/agent-preset/skills/dsh-doc/templates/decoration')
     const files = ['package.json', 'index.js', 'client.js', 'cordis.patch.yml'].map(file => ({
       path: 'my-plugin/' + file,
@@ -2578,7 +2576,7 @@ test('chrome-only: local mount tools share writes with sandboxed Bash and respec
   await expect(page.getByText('Readonly done', { exact: true }).first()).toBeVisible()
   await page.evaluate(() => (window as unknown as BrowserApiWindow).__DSH_BROWSER__.vmExec('mkdir', ['-p', '/workspaces/second']))
   await page.getByText('新会话', { exact: true }).first().click()
-  await selectStandard(page)
+  await selectLegacy(page)
   await page.getByRole('button', { name: '工作区主机 · 本地 VM' }).click({ timeout: 5000 })
   const picker = page.getByRole('dialog', { name: '选择文件夹' })
   await picker.getByRole('button', { name: 'second', exact: true }).click({ timeout: 5000 })

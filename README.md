@@ -5,7 +5,7 @@
 **Run DeepSeek Harness anywhere — 100% in your browser, zero installation required.**
 
 [![Live](https://img.shields.io/badge/Live-web.dpsk.dev-0969da?style=flat-square)](https://web.dpsk.dev/)
-[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.4.0--rc.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)
+[![Upstream](https://img.shields.io/badge/DeepSeek_Harness-v0.4.1--alpha.1-4f46e5?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness/commit/c66d0951286d8351e85186dc50d660ae2703ba4c)
 [![PWA Ready](https://img.shields.io/badge/PWA-Offline_Ready-16a34a?style=flat-square)](#install-as-an-app-pwa)
 
 </div>
@@ -24,7 +24,7 @@
 
 - **Zero Setup, Works Everywhere** — Open the URL and start working immediately. Install it as a standalone app (PWA) on macOS, Windows, Linux, iOS, or Android.
 - **Built-in Linux Sandbox** — Full Alpine Linux environment running directly inside your browser with **Bash, Git, Ripgrep, and interactive terminal** support.
-- **PTC and local plugins** — Run TypeScript in PTC mode, or install a local JavaScript plugin from your workspace in creation mode. Saved plugin edits reload automatically.
+- **PTC and local plugins** — Run TypeScript in Agent Mode or install a local JavaScript plugin from your workspace. Saved plugin edits reload automatically.
 - **Python & Data Science On Demand** — Run Python with `NumPy`, `pandas`, `OpenCV` (headless `cv2`), `openpyxl`, `python-docx`, `python-pptx`, `matplotlib`, and `poppler-utils` (`pdftotext`, `pdftoppm`) without installing anything locally. OpenCV ships in the same on-demand package as NumPy and pandas.
 - **Built-in Office, Media & AI Tools** — Convert `.docx` / `.xlsx` / `.pptx` to PDF or PNG with embedded **LibreOffice** (including CJK fonts), process audio/video with **FFmpeg**, and run local models with **ONNX Runtime** (WebGPU / Wasm SIMD).
 - **Local-First & Private** — Local workspaces and conversations live in browser storage. Remote files stay on the SSH host. Model requests can include messages and approved command output. Check **Settings → Models** to see which model handles auxiliary requests such as session titles and translations.
@@ -90,8 +90,8 @@ For a local Anywhere workspace, choose either sign-in method below.
 
 ### 2. Choose where to work
 
-- **Chat** is the initial default. To change the default for new tasks, choose a mode in **Settings → Agent presets**. Selecting a mode before your first message changes only that conversation.
-- **Agent presets** choose the way the agent works. Use the host icon beside the preset to select a host and directory. Changing presets keeps the workspace. Once the task starts, use a new task to change targets.
+- **Chat** is the initial default. To change the default for new tasks, choose a mode in **Settings → Session modes**. Selecting a mode before your first message changes only that conversation.
+- **Agent Mode** runs programs with PTC. **Legacy mode** calls tools directly. Use the host icon beside the preset to select a host and directory. Changing modes keeps the workspace. Once the task starts, use a new task to change targets.
 - **Local VM** uses a browser workspace. When you select a local workspace, the picker shows how much Linux data is missing from this browser. Confirm to cache the files. Choose **Download in background** to keep your current workspace and track progress in the sidebar or, when it’s closed, above the message box. The VM starts only when needed. Check its status in **Settings → Hosts**.
 - **SSH** uses a saved host or one you add in the workspace picker. Choose **Manage hosts…** to open **Settings → Hosts**. Check the fingerprint against a trusted record. Open the right sidebar to browse remote files or start an interactive terminal. The SSH workspace button also opens these tabs and shows **Git Diff**. Agent commands use a fresh `/bin/sh` for each call. The interactive terminal uses the account’s shell and requires PTY support.
 
@@ -317,7 +317,7 @@ ios/                         SwiftUI app, WKWebView, Go loopback server and Wisp
 plugins/browser-workspace/   native UI plugin (General → Data, Files transfer menu, Sign-in & Wisp settings)
 plugins/linux-runtime/       Cordis plugin bridging ctx.fs, ctx.subprocess (pipes + PTY), and ctx.sandbox
 container/wisp/              standalone Wisp v1 server image for Cloudflare Containers
-vendor/deepseek-harness/     git submodule at a27af8b27 (0.4.0-rc.1, patched via patches/)
+vendor/deepseek-harness/     git submodule at c66d09512 (0.4.1-alpha.1, patched via patches/)
 vendor/unkernel/             browser VM host and guest tools at 3aa13b1, kernel WASM from unkernel@0.3.0-261211-8c60aa6
 scripts/                     patch:upstream, pack-dist, guest prebuild builder, upload-r2, local dev server
 ```
@@ -359,7 +359,7 @@ scripts/                     patch:upstream, pack-dist, guest prebuild builder, 
 - **CI (`.github/workflows/ci.yml`)** runs type checking, unit and Cloudflare tests, and Chrome and WebKit end-to-end tests. Passing pushes to `main` upload immutable artifacts to R2 and deploy to Cloudflare Workers.
 - **Instance pairing** — With the Harness CLI and Anywhere built, run `npm test -- --project chrome tests/instances-live.spec.ts` to exercise pairing, reopening a saved address and signing in by link against an isolated local `dsh web` server.
 - **Chrome compatibility** runs on pinned Chrome for Testing builds in CI. Chrome 116 covers Chat, history, model selection and workspace export. Chrome 126 with JSPI and unmodified Chrome 137 exercise Linux, OPFS persistence, multi-folder export, code previews, Node.js, Office, FFmpeg and ONNX. To reproduce locally, build the app, download the matching [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) binary, then run `DSH_TEST_CHROME=126 CHROME_EXECUTABLE=/path/to/chrome npm test -- --project chrome --workers=1`. Use `116`, `126` or `137` with the corresponding executable. Playwright enables JSPI only for 126 and checks the actual browser version and API availability.
-- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `a27af8b27` (`0.4.0-rc.1`), applied via `npm run patch:upstream`.
+- **Upstream patches (`patches/deepseek-harness.patch`)**: minimal patch against Harness `c66d09512` (`0.4.1-alpha.1`), applied via `npm run patch:upstream`.
 
 </details>
 

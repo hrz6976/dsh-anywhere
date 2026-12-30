@@ -212,7 +212,7 @@ describe('Edge profile plugins', () => {
     watchProfilePlugins(disk, { context: {
       effect: setup => { stop = setup() },
       get: () => ({ runExclusive: (f: () => Promise<void>) => f(), reconcileProfile }),
-      provide() {}, plugin: async () => {}, fiber: { dispose: async () => {} }, logger: { exporter() {} },
+      provide() {}, use: async () => {}, fiber: { dispose: async () => {} }, logger: { exporter() {} },
     } })
     vi.useFakeTimers()
     disk.writeFileSync('/workspaces/default/temp.js', 'export const value = 42')

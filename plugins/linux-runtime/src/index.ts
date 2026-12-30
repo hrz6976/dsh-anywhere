@@ -6,6 +6,6 @@ export const name = 'dsh-browser-linux-runtime'
 export { LinuxSandboxProvider, LinuxSubprocessRuntime }
 
 export function apply(ctx: Context): void {
-  ctx.plugin(LinuxSubprocessRuntime)
-  ctx.plugin(LinuxSandboxProvider)
+  ctx.use(LinuxSubprocessRuntime)
+  ctx.use(LinuxSandboxProvider)
 }

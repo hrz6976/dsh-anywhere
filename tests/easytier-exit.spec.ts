@@ -80,7 +80,7 @@ test('EasyTier exit carries VM terminal HTTP and DNS (chrome-only)', { tag: '@ne
     await page.setViewportSize({ width: 1880, height: 760 })
     await page.getByText('新会话', { exact: true }).first().click()
     await page.getByRole('button', { name: '聊天模式' }).first().click()
-    await page.getByText('标准模式', { exact: true }).last().click()
+    await page.getByText('传统模式', { exact: true }).last().click()
     await page.getByRole('button', { name: '打开右侧边栏' }).click()
     await page.getByRole('button', { name: '新建终端 在会话工作区运行命令' }).click()
     const rows = page.locator('.xterm-rows')
